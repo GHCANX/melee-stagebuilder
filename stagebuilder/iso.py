@@ -11,6 +11,9 @@ def check_vanilla(path):
     """Raise IsoError unless the image is Melee NTSC 1.02 (GALE01, revision 2)."""
     with open(path, "rb") as f:
         head = f.read(8)
+    if head[:4] in (b"CISO", b"RVZ\x01", b"WIA\x01"):
+        fmt = head[:4].rstrip(b"\x01").decode("ascii", "replace")
+        raise IsoError(f"{path}: compressed {fmt} disc image; convert it to an uncompressed .iso in Dolphin first")
     if head[:6] != b"GALE01":
         raise IsoError(f"{path}: not a Melee NTSC disc image (game id {head[:6]!r})")
     if head[7] != 2:

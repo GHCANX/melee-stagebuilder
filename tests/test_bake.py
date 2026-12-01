@@ -190,6 +190,33 @@ class Format(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(stagedoc.DocError):
                 bake.plan(doc(**bad))
 
+    def test_duplicate_polygon_vertices_deduplicated(self):
+        pts = [[-30, 0], [30, 0], [30, 20], [30, 20], [-30, 20]]
+        plan, _ = bake.plan(doc(shapes=[dict(kind="polygon", x=0, y=0, points=pts)]))
+        # 4 unique edges + 1 dummy floor
+        self.assertEqual(plan["stats"]["lines"], 5)
+
+    def test_mover_period_clamped_to_at_least_two(self):
+        plan, _ = bake.plan(doc(shapes=[
+            dict(kind="box", x=0, y=-10, w=80, h=20),
+            dict(kind="slab", solidity="platform", x=0, y=20, w=40, h=4, behaviour=dict(type="move", dx=10, period=1)),
+        ]))
+        self.assertEqual(plan["movers"][0]["anim"]["period"], 2)
+
+    def test_compressed_iso_rejected(self):
+        import tempfile
+        import iso
+        for magic in (b"CISO\x00\x00\x00\x00", b"RVZ\x01\x00\x00\x00\x00"):
+            with tempfile.NamedTemporaryFile(delete=False) as tf:
+                tf.write(magic)
+                path = tf.name
+            try:
+                with self.assertRaises(iso.IsoError) as ctx:
+                    iso.check_vanilla(path)
+                self.assertIn("uncompressed .iso", str(ctx.exception))
+            finally:
+                os.remove(path)
+
 
 if __name__ == "__main__":
     unittest.main()

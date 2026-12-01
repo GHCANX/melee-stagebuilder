@@ -89,6 +89,23 @@ def render(plan, path, size=(960, 540)):
                 rr = 18
                 d.arc([c[0] - rr, c[1] - rr, c[0] + rr, c[1] + rr], 30, 330, fill=(255, 255, 255, 220), width=3)
     f = _font(14)
+    nat = plan.get("native") or {}
+    bh_colors = {"crumble": (245, 158, 11), "bounce": (34, 197, 94), "conveyor": (56, 189, 248), "breakable": (239, 68, 68)}
+    bh_tag = {"crumble": "CR", "bounce": "BN", "conveyor": "CV", "breakable": "BK"}
+    for bh in nat.get("behaviours", []):
+        name = bh.get("name")
+        if name in bh_tag:
+            q = P(bh["x"], bh["y"])
+            col = bh_colors[name]
+            d.rounded_rectangle([q[0] - 13, q[1] - 9, q[0] + 13, q[1] + 9], radius=4,
+                                fill=(15, 18, 28, 210), outline=col + (240,), width=2)
+            d.text((q[0] - 9, q[1] - 7), bh_tag[name], fill=col, font=f)
+    for ob in nat.get("objects", []):
+        q = P(ob["x"], ob["y"] + 6)
+        is_flip = ob.get("name") == "flipper"
+        col = (244, 114, 182) if is_flip else (56, 189, 248)
+        d.ellipse([q[0] - 9, q[1] - 9, q[0] + 9, q[1] + 9], fill=(15, 18, 28, 210), outline=col + (240,), width=2)
+        d.text((q[0] - 4, q[1] - 8), "F" if is_flip else "S", fill=col, font=f)
     for i, (x, y) in enumerate(plan["points"]["spawns"]):
         q = P(x, y + 6)
         d.ellipse([q[0] - 9, q[1] - 9, q[0] + 9, q[1] + 9], fill=(20, 20, 30, 200), outline=(255, 255, 255, 230), width=2)

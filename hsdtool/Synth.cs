@@ -90,7 +90,7 @@ static class Synth
 
         var mh = (SBM_Map_Head)f["map_head"].Data;
         var mgs = mh.ModelGroups.Array;
-        int movers = plan.GetProperty("movers").GetArrayLength();
+        bool hasAnimMover = plan.GetProperty("movers").EnumerateArray().Any(m => m.GetProperty("anim").GetProperty("type").GetString() != "static");
         var mg6 = mgs[6];
         var links = mg6.CollisionLinks?.Array ?? Array.Empty<SBM_Map_GOBJ_CollisionLink>();
         int expectLinks = plan.GetProperty("movers").EnumerateArray().Sum(m => m.GetProperty("groups").GetArrayLength());
@@ -99,11 +99,31 @@ static class Synth
         foreach (var l in links) Check(l.JOBJIndex < tl.Count && (l.JOBJIndex % 2) == 0, $"link joint {l.JOBJIndex}");
         Check(mg6.Lights != null && mg6.Lights.Array.Length == 1, "group 6 keeps its lights");
         var loops = mg6._s.GetReference<HSDAccessor>(0x28);
-        Check((movers > 0) == (loops != null && loops._s.GetByte(0) == 1), "anim_loops");
-        if (movers > 0)
+        Check(hasAnimMover == (loops != null && loops._s.GetByte(0) == 1), "anim_loops");
+        if (hasAnimMover)
         {
             var aj = mg6.JointAnimations.Array[0];
-            Check(aj.Child?.AOBJ != null && aj.Child.AOBJ.EndFrame > 0, "first mover animation");
+            bool anyAobj = false;
+            for (var cur = aj.Child; cur != null; cur = cur.Next)
+                if (cur.AOBJ != null && cur.AOBJ.EndFrame > 0) anyAobj = true;
+            Check(anyAobj, "animated mover has AOBJ");
+        }
+
+        if (plan.TryGetProperty("native", out var nat) && nat.ValueKind == JsonValueKind.Object)
+        {
+            var sb = f["sb_behaviours"]?.Data;
+            Check(sb != null, "sb_behaviours root present");
+            if (sb != null)
+            {
+                var raw = sb._s.GetData();
+                Check(raw.Length >= 36 && raw[0] == 'S' && raw[1] == 'B' && raw[2] == 'B' && raw[3] == '2', "SBB2 magic");
+                int ver = (raw[4] << 8) | raw[5];
+                int nbh = (raw[6] << 8) | raw[7];
+                int nob = (raw[8] << 8) | raw[9];
+                Check(ver == 2, $"SBB2 version {ver}");
+                Check(nbh == nat.GetProperty("behaviours").GetArrayLength(), $"SBB2 behav count {nbh}");
+                Check(nob == nat.GetProperty("objects").GetArrayLength(), $"SBB2 object count {nob}");
+            }
         }
 
         var gps = mh.GeneralPoints.Array[0];
@@ -118,11 +138,38 @@ static class Synth
         int items = plan.GetProperty("points").GetProperty("items").GetArrayLength();
         Check(gps.Points.Count(q => q.Type >= PointType.ItemSpawn1 && q.Type <= PointType.ItemSpawn20) == Math.Min(items, 20), "item spawn points");
 
-        if (plan.GetProperty("music").ValueKind == JsonValueKind.Number && f["grGroundParam"]?.Data is SBM_GroundParam gp)
-            Check(gp.BGMData.All(r => r.MainMusic == plan.GetProperty("music").GetInt32()), "music");
+        if (f["grGroundParam"]?.Data is SBM_GroundParam gp)
+        {
+            if (plan.GetProperty("music").ValueKind == JsonValueKind.Number)
+                Check(gp.BGMData.All(r => r.MainMusic == plan.GetProperty("music").GetInt32()), "music");
+            foreach (var kv in plan.GetProperty("item_rates").EnumerateArray())
+            {
+                int idx = kv[0].GetInt32();
+                short want = (short)kv[1].GetInt32();
+                if (idx >= 0 && idx < Bake.ItemSpawnProperties.Length)
+                {
+                    var prop = typeof(SBM_GroundParam).GetProperty(Bake.ItemSpawnProperties[idx]);
+                    Check(prop != null && (short)prop.GetValue(gp)! == want, $"item_rate[{idx}]");
+                }
+            }
+            if (plan.GetProperty("camera_distance").ValueKind == JsonValueKind.Array)
+            {
+                var camDist = plan.GetProperty("camera_distance");
+                Check(gp.CameraDistanceMin == camDist[0].GetInt32() && gp.CameraDistanceMax == camDist[1].GetInt32(), "camera_distance");
+            }
+        }
 
         foreach (var e in errors) Console.WriteLine("FAIL: " + e);
         Console.WriteLine(errors.Count == 0 ? $"verify OK: {datPath}" : $"verify: {errors.Count} problem(s)");
         return errors.Count == 0 ? 0 : 1;
+    }
+
+    public static int DumpSbb2(string datPath, string outBin)
+    {
+        var f = new HSDRawFile(datPath);
+        var sb = f["sb_behaviours"]?.Data;
+        if (sb == null) { Console.WriteLine("no sb_behaviours root"); return 1; }
+        File.WriteAllBytes(outBin, sb._s.GetData());
+        return 0;
     }
 }
