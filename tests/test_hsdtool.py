@@ -118,6 +118,14 @@ class HsdtoolRoundTrip(unittest.TestCase):
                 st = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(st["ok"] and st["has_iso"])
 
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/stages") as resp:
+                lib = json.loads(resp.read().decode("utf-8"))
+            self.assertIn("starter.json", lib["examples"])
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/stage?name=starter.json") as resp:
+                st_doc = json.loads(resp.read().decode("utf-8"))
+            self.assertIn("shapes", st_doc)
+
             payload = json.dumps({
                 "doc": {"name": "Bridge Stage", "shapes": [{"kind": "box", "x": 0, "y": -15, "w": 140, "h": 30}]},
                 "native": False,
@@ -127,7 +135,12 @@ class HsdtoolRoundTrip(unittest.TestCase):
             with urllib.request.urlopen(req) as resp:
                 res = json.loads(resp.read().decode("utf-8"))
             self.assertTrue(res["ok"])
+            self.assertEqual(res["slug"], "bridge_stage")
             self.assertTrue(os.path.exists(res["zip"]))
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/download?slug=bridge_stage") as resp:
+                zip_bytes = resp.read()
+            self.assertTrue(zip_bytes.startswith(b"PK"))
         finally:
             srv.shutdown()
             srv.server_close()
