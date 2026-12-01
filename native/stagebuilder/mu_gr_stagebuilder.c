@@ -15,6 +15,7 @@
 #include "../common/mu_gr_common.h"
 #include "gr_stagebuilder.h"
 #include "sb_editor.h"
+#include "sb_live_pool.h"
 
 #include <melee/ft/fighter.h>
 #include <melee/ft/ft_081B.h>
@@ -180,31 +181,66 @@ static const SbHostOps k_host_ops = {
     .update_title_card = host_update_title_card,
 };
 
+/* Client-local port index for rendering ONLY this player's private text menu online.
+ * Defaults to port 0 locally; Melee Unlocked online hooks can override via sb_set_local_port(). */
+static uint8_t s_local_port = 0u;
+
+void sb_set_local_port(uint8_t port) {
+    if (port < SB_ED_MAX_PLAYERS) s_local_port = port;
+}
+
+static void pool_set_slot_transform(void* ctx, uint16_t slot, float x, float y, float w, float h, float rot_rad, bool visible) {
+    (void)w; (void)h;
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    HSD_JObj* j = sb_get_joint(rc->mover_gobj, (uint16_t)(1u + 2u * slot));
+    if (!j) return;
+    HSD_JObjSetTranslateX(j, x);
+    HSD_JObjSetTranslateY(j, y);
+    HSD_JObjSetRotationZ(j, rot_rad);
+    if (visible) HSD_JObjClearFlagsAll(j, JOBJ_HIDDEN);
+    else HSD_JObjSetFlagsAll(j, JOBJ_HIDDEN);
+}
+
+static void pool_set_slot_coll_enabled(void* ctx, uint16_t slot, bool enabled) {
+    host_set_group_enabled(ctx, slot, enabled);
+}
+
+static const SbLivePoolOps k_pool_ops = {
+    .set_slot_transform    = pool_set_slot_transform,
+    .set_slot_coll_enabled = pool_set_slot_coll_enabled,
+    .set_cursor_pos        = NULL,
+};
+
 static void sb_proc(HSD_GObj* gobj) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)gobj->user_data;
     if (!rc) return;
 
-    /* Feed P1 controller into the in-game stage editor (L+R+D-Pad Up toggles edit mode). */
-    const HSD_PadStatus* pad = &HSD_PadMasterStatus[0];
-    SbEditorInput in;
-    in.stick_x  = pad->nml_stickX;
-    in.stick_y  = pad->nml_stickY;
-    in.cstick_x = pad->nml_subStickX;
-    in.cstick_y = pad->nml_subStickY;
-    in.held     = pad->button;
-    in.pressed  = pad->trigger;
+    /* Feed all 4 player controllers deterministically in port order (rollback-safe online). */
+    SbEditorInput inputs[SB_ED_MAX_PLAYERS];
+    for (uint32_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
+        const HSD_PadStatus* pad = &HSD_PadMasterStatus[p];
+        inputs[p].stick_x  = pad->nml_stickX;
+        inputs[p].stick_y  = pad->nml_stickY;
+        inputs[p].cstick_x = pad->nml_subStickX;
+        inputs[p].cstick_y = pad->nml_subStickY;
+        inputs[p].held     = pad->button;
+        inputs[p].pressed  = pad->trigger;
+    }
     bool was_active = rc->editor.active;
-    sb_editor_step(&rc->editor, &in);
+    sb_editor_step_multi(&rc->editor, inputs, SB_ED_MAX_PLAYERS);
     if (rc->editor.active) {
+        /* Render ONLY this client's private text menu (never visible to the other online player). */
         char hud[192];
-        if (sb_editor_hud_text(&rc->editor, hud, sizeof(hud)) > 0) {
+        if (sb_editor_hud_text_for_player(&rc->editor, s_local_port, hud, sizeof(hud)) > 0) {
             host_update_title_card(rc, hud, 255, true);
         }
+        sb_live_pool_sync(&rc->editor, SB_ED_MAX_SHAPES, &k_pool_ops, rc);
         return;
     }
     if (was_active && !rc->editor.active) {
-        /* Leaving edit mode: hide editor HUD, save JSON to disk, and rebuild live SBB2 behaviours. */
+        /* Leaving edit mode: hide private HUD, sync live geometry/collision, save JSON, and rebuild SBB2. */
         host_update_title_card(rc, "", 0, false);
+        sb_live_pool_sync(&rc->editor, SB_ED_MAX_SHAPES, &k_pool_ops, rc);
         sb_editor_save_json(&rc->editor, "Mods/StageBuilder/ingame_stage.json");
         uint8_t sbb_buf[4096];
         int n = sb_editor_build_sbb2(&rc->editor, sbb_buf, sizeof(sbb_buf));

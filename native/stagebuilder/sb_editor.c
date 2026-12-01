@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static const char* const k_kinds[] = { "box", "wedge", "circle", "slab" };
+static const char* const k_kinds[] = { "box", "wedge", "circle", "slab", "polygon" };
 static const char* const k_solidity[] = { "deco", "solid", "platform" };
 static const char* const k_textures[] = {
     "grass", "dirt", "stone", "brick", "wood", "metal", "ice", "lava",
@@ -16,12 +16,27 @@ static const char* const k_behaviours[] = {
 static const char* const k_props[] = {
     "tree", "bush", "rock", "crate", "pipe", "column", "flag", "torch"
 };
+static const char* const k_hosts[] = { "battlefield", "finaldestination" };
+static const char* const k_bgs[] = { "sky", "space", "sunset", "night", "host" };
+static const char* const k_music[] = {
+    "mutecity", "battlefield", "finaldestination", "fountain", "yoshistory", "corneria",
+    "bigblue", "brinstar", "peachcastle", "greatbay", "temple", "rainbowcruise"
+};
+static const char* const k_lights[] = {
+    "day", "morning", "dusk", "night", "cave", "ice", "toxic", "inferno"
+};
 static const char* const k_items[] = {
     "capsule", "crate", "barrel", "egg", "party_ball", "barrel_cannon", "bob_omb", "mr_saturn", "heart",
     "tomato", "starman", "bat", "beam_sword", "parasol", "green_shell", "red_shell", "ray_gun", "freezie", "food",
     "mine", "flipper", "super_scope", "star_rod", "lips_stick", "fan", "fire_flower", "mushroom",
     "poison_mushroom", "hammer", "warp_star", "screw_attack", "bunny_hood", "metal_box", "cloaking_device",
     "poke_ball"
+};
+static const char* const k_tools[] = {
+    "BOX", "WEDGE", "CIRCLE", "SLAB", "POLYGON", "PROP", "FLIPPER", "ITEM_SPWN", "ITEM_PT"
+};
+static const char* const k_presets[] = {
+    "Starter", "Battlefield", "Final Dest", "Yoshi's", "Stadium", "Fountain"
 };
 
 static float snap_val(float v, bool snap) {
@@ -35,19 +50,129 @@ static void push_undo(SbEditor* ed) {
         memmove(&ed->undo_stack[0], &ed->undo_stack[1], sizeof(SbEdDoc) * (SB_ED_UNDO_DEPTH - 1u));
         ed->undo_stack[SB_ED_UNDO_DEPTH - 1u] = ed->doc;
     }
+    ed->redo_count = 0;
+}
+
+static void clear_all_selections(SbEditor* ed) {
+    for (uint32_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
+        ed->players[p].sel_kind = SB_SEL_NONE;
+        ed->players[p].sel_index = -1;
+        ed->players[p].sel_pt = -1;
+        ed->players[p].grabbing = false;
+    }
+}
+
+static float orient2d(const float a[2], const float b[2], const float c[2]) {
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+}
+
+static bool seg_cross(const float a[2], const float b[2], const float c[2], const float d[2]) {
+    return orient2d(c, d, a) * orient2d(c, d, b) < 0.0f &&
+           orient2d(a, b, c) * orient2d(a, b, d) < 0.0f;
+}
+
+bool sb_poly_crosses(const float pts[][2], uint8_t n) {
+    for (uint8_t a = 0; a < n; a++) {
+        for (uint8_t b = (uint8_t)(a + 1u); b < n; b++) {
+            uint8_t diff = (uint8_t)((b - a) % n);
+            if (diff == 1u || diff == (uint8_t)(n - 1u)) continue;
+            if (seg_cross(pts[a], pts[(a + 1u) % n], pts[b], pts[(b + 1u) % n])) return true;
+        }
+    }
+    return false;
+}
+
+static void add_preset_shape(SbEdDoc* d, uint8_t kind, uint8_t sol, uint8_t tex, uint8_t flags,
+                             float x, float y, float w, float h) {
+    if (d->shape_count >= SB_ED_MAX_SHAPES) return;
+    SbEdShape* s = &d->shapes[d->shape_count++];
+    memset(s, 0, sizeof(*s));
+    s->kind = kind; s->solidity = sol; s->texture = tex; s->flags = flags;
+    s->x = x; s->y = y; s->w = w; s->h = h;
+}
+
+void sb_editor_load_preset(SbEditor* ed, uint8_t preset) {
+    if (!ed) return;
+    push_undo(ed);
+    SbEdDoc* d = &ed->doc;
+    d->shape_count = 0;
+    d->prop_count = 0;
+    d->obj_count = 0;
+    d->item_pt_count = 0;
+    d->spawns[0][0] = -50.0f; d->spawns[0][1] = 10.0f;
+    d->spawns[1][0] =  50.0f; d->spawns[1][1] = 10.0f;
+    d->spawns[2][0] = -20.0f; d->spawns[2][1] = 10.0f;
+    d->spawns[3][0] =  20.0f; d->spawns[3][1] = 10.0f;
+    d->respawn[0] = 0.0f; d->respawn[1] = 80.0f;
+    d->camera[0] = -170.0f; d->camera[1] = 170.0f; d->camera[2] = 130.0f; d->camera[3] = -70.0f;
+    d->blast[0]  = -224.0f; d->blast[1]  = 224.0f; d->blast[2]  = 200.0f; d->blast[3]  = -108.0f;
+
+    switch (preset % SB_PRESET_COUNT) {
+    case SB_PRESET_BATTLEFIELD:
+        add_preset_shape(d, 0, 1, 2, 1,   0.0f, -15.0f, 136.0f, 30.0f);
+        add_preset_shape(d, 3, 2, 4, 0, -38.0f,  27.0f,  38.0f,  4.0f);
+        add_preset_shape(d, 3, 2, 4, 0,  38.0f,  27.0f,  38.0f,  4.0f);
+        add_preset_shape(d, 3, 2, 4, 0,   0.0f,  54.0f,  38.0f,  4.0f);
+        break;
+    case SB_PRESET_FINAL_DESTINATION:
+        d->host = 1;
+        add_preset_shape(d, 0, 1, 5, 1,   0.0f, -15.0f, 170.0f, 30.0f);
+        break;
+    case SB_PRESET_YOSHIS_STORY:
+        d->blast[0] = -175.0f; d->blast[1] = 175.0f; d->blast[2] = 168.0f; d->blast[3] = -91.0f;
+        add_preset_shape(d, 0, 1, 0, 1,   0.0f, -15.0f, 112.0f, 30.0f);
+        add_preset_shape(d, 3, 2, 4, 0, -35.0f,  23.0f,  30.0f,  4.0f);
+        add_preset_shape(d, 3, 2, 4, 0,  35.0f,  23.0f,  30.0f,  4.0f);
+        add_preset_shape(d, 3, 2, 14, 0,  0.0f,  42.0f,  30.0f,  4.0f);
+        break;
+    case SB_PRESET_POKEMON_STADIUM:
+        add_preset_shape(d, 0, 1, 0, 1,   0.0f, -15.0f, 175.0f, 30.0f);
+        add_preset_shape(d, 3, 2, 5, 0, -40.0f,  25.0f,  30.0f,  4.0f);
+        add_preset_shape(d, 3, 2, 5, 0,  40.0f,  25.0f,  30.0f,  4.0f);
+        break;
+    case SB_PRESET_FOUNTAIN:
+        add_preset_shape(d, 0, 1, 11, 1,  0.0f, -15.0f, 126.0f, 30.0f);
+        add_preset_shape(d, 3, 2, 12, 0, -34.0f, 20.0f,  28.0f,  4.0f);
+        d->shapes[d->shape_count - 1].behav_kind = SB_BH_MOVE;
+        d->shapes[d->shape_count - 1].behav_b = 14.0f;
+        d->shapes[d->shape_count - 1].behav_period = 360;
+        add_preset_shape(d, 3, 2, 12, 0,  34.0f, 28.0f,  28.0f,  4.0f);
+        d->shapes[d->shape_count - 1].behav_kind = SB_BH_MOVE;
+        d->shapes[d->shape_count - 1].behav_b = -14.0f;
+        d->shapes[d->shape_count - 1].behav_period = 360;
+        add_preset_shape(d, 3, 2, 12, 0,   0.0f, 43.0f,  28.0f,  4.0f);
+        break;
+    default: /* SB_PRESET_STARTER */
+        add_preset_shape(d, 0, 1, 0, 1,   0.0f, -15.0f, 180.0f, 30.0f);
+        break;
+    }
+    clear_all_selections(ed);
 }
 
 void sb_editor_init(SbEditor* ed, const char* name) {
     memset(ed, 0, sizeof(*ed));
     ed->active = false;
-    ed->snap = true;
-    ed->tool = SB_TOOL_BOX;
-    ed->sel_kind = SB_SEL_NONE;
-    ed->sel_index = -1;
+    for (uint32_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
+        ed->players[p].joined = (p == 0);
+        ed->players[p].snap = true;
+        ed->players[p].tool = SB_TOOL_BOX;
+        ed->players[p].sel_kind = SB_SEL_NONE;
+        ed->players[p].sel_index = -1;
+        ed->players[p].sel_pt = -1;
+        ed->players[p].cursor_x = (p == 0) ? -30.0f : (p == 1 ? 30.0f : 0.0f);
+        ed->players[p].cursor_y = 20.0f;
+    }
 
     const char* nm = (name && name[0]) ? name : "InGame Stage";
     strncpy(ed->doc.name, nm, 23);
     ed->doc.name[23] = '\0';
+    ed->doc.host = 0;
+    ed->doc.music = 1; /* battlefield */
+    ed->doc.light = 0; /* day */
+    ed->doc.bg_count = 1;
+    ed->doc.backgrounds[0] = 0; /* sky */
+    for (uint32_t i = 0; i < SB_ED_MAX_ITEMS; i++) ed->doc.item_rates[i] = -1;
+    ed->doc.title_card = 1;
 
     ed->doc.spawns[0][0] = -60.0f; ed->doc.spawns[0][1] = 10.0f;
     ed->doc.spawns[1][0] =  60.0f; ed->doc.spawns[1][1] = 10.0f;
@@ -58,193 +183,434 @@ void sb_editor_init(SbEditor* ed, const char* name) {
     ed->doc.camera[2] =  130.0f; ed->doc.camera[3] = -70.0f;
     ed->doc.blast[0]  = -240.0f; ed->doc.blast[1]  = 240.0f;
     ed->doc.blast[2]  =  200.0f; ed->doc.blast[3]  = -140.0f;
-    ed->doc.title_card = 1;
 
-    /* Default starter main platform so fighters can stand immediately. */
-    ed->doc.shape_count = 1;
-    SbEdShape* s = &ed->doc.shapes[0];
-    s->kind = 0; s->solidity = 1; s->texture = 0; s->flags = 1; /* grass box with ledges */
-    s->x = 0.0f; s->y = -15.0f; s->w = 180.0f; s->h = 30.0f;
+    add_preset_shape(&ed->doc, 0, 1, 0, 1, 0.0f, -15.0f, 180.0f, 30.0f);
 }
 
 bool sb_editor_undo(SbEditor* ed) {
     if (ed->undo_count == 0) return false;
+    if (ed->redo_count < SB_ED_UNDO_DEPTH) {
+        ed->redo_stack[ed->redo_count++] = ed->doc;
+    }
     ed->doc = ed->undo_stack[--ed->undo_count];
-    ed->sel_kind = SB_SEL_NONE;
-    ed->sel_index = -1;
-    ed->grabbing = false;
+    clear_all_selections(ed);
     return true;
 }
 
-static void hit_test(SbEditor* ed, float x, float y) {
+bool sb_editor_redo(SbEditor* ed) {
+    if (ed->redo_count == 0) return false;
+    if (ed->undo_count < SB_ED_UNDO_DEPTH) {
+        ed->undo_stack[ed->undo_count++] = ed->doc;
+    }
+    ed->doc = ed->redo_stack[--ed->redo_count];
+    clear_all_selections(ed);
+    return true;
+}
+
+bool sb_editor_mirror_selected(SbEditor* ed, uint8_t port) {
+    if (!ed || port >= SB_ED_MAX_PLAYERS) return false;
+    SbPlayerState* pl = &ed->players[port];
+    if ((pl->sel_kind == SB_SEL_SHAPE || pl->sel_kind == SB_SEL_POLY_PT) &&
+        pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.shape_count) {
+        if (ed->doc.shape_count >= SB_ED_MAX_SHAPES) return false;
+        push_undo(ed);
+        SbEdShape copy = ed->doc.shapes[pl->sel_index];
+        copy.x = -copy.x;
+        copy.rot_deg = -copy.rot_deg;
+        if (copy.kind == 1) copy.flags ^= 2u; /* wedge mirror */
+        if (copy.kind == 4) {
+            for (uint8_t j = 0; j < copy.poly_count; j++) copy.poly_pts[j][0] = -copy.poly_pts[j][0];
+        }
+        if (copy.behav_kind == SB_BH_MOVE || copy.behav_kind == SB_BH_CONVEYOR) copy.behav_a = -copy.behav_a;
+        uint16_t idx = ed->doc.shape_count++;
+        ed->doc.shapes[idx] = copy;
+        pl->sel_kind = SB_SEL_SHAPE;
+        pl->sel_index = (int32_t)idx;
+        return true;
+    }
+    if (pl->sel_kind == SB_SEL_PROP && pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.prop_count) {
+        if (ed->doc.prop_count >= SB_ED_MAX_PROPS) return false;
+        push_undo(ed);
+        SbEdProp copy = ed->doc.props[pl->sel_index];
+        copy.x = -copy.x; copy.rot_deg = -copy.rot_deg;
+        uint16_t idx = ed->doc.prop_count++;
+        ed->doc.props[idx] = copy;
+        pl->sel_index = (int32_t)idx;
+        return true;
+    }
+    if (pl->sel_kind == SB_SEL_OBJECT && pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.obj_count) {
+        if (ed->doc.obj_count >= SB_ED_MAX_OBJECTS) return false;
+        push_undo(ed);
+        SbEdObject copy = ed->doc.objects[pl->sel_index];
+        copy.x = -copy.x;
+        uint16_t idx = ed->doc.obj_count++;
+        ed->doc.objects[idx] = copy;
+        pl->sel_index = (int32_t)idx;
+        return true;
+    }
+    return false;
+}
+
+static bool is_locked_by_other(const SbEditor* ed, uint8_t port, uint8_t kind, int32_t idx) {
+    for (uint32_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
+        if (p == port) continue;
+        if (ed->players[p].grabbing && ed->players[p].sel_kind == kind && ed->players[p].sel_index == idx) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void hit_test_player(SbEditor* ed, uint8_t port, float x, float y) {
+    SbPlayerState* pl = &ed->players[port];
+    /* Check polygon vertex handles first if this player already selected a polygon. */
+    if ((pl->sel_kind == SB_SEL_SHAPE || pl->sel_kind == SB_SEL_POLY_PT) &&
+        pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.shape_count) {
+        const SbEdShape* s = &ed->doc.shapes[pl->sel_index];
+        if (s->kind == 4) {
+            for (uint8_t vi = 0; vi < s->poly_count; vi++) {
+                float wx = s->x + s->poly_pts[vi][0], wy = s->y + s->poly_pts[vi][1];
+                if (fabsf(wx - x) <= 7.0f && fabsf(wy - y) <= 7.0f) {
+                    pl->sel_kind = SB_SEL_POLY_PT;
+                    pl->sel_pt = (int32_t)vi;
+                    return;
+                }
+            }
+        }
+    }
     for (int i = 0; i < 4; i++) {
         if (fabsf(ed->doc.spawns[i][0] - x) <= 8.0f && fabsf(ed->doc.spawns[i][1] - y) <= 8.0f) {
-            ed->sel_kind = SB_SEL_SPAWN;
-            ed->sel_index = i;
-            return;
+            pl->sel_kind = SB_SEL_SPAWN; pl->sel_index = i; return;
         }
     }
     if (fabsf(ed->doc.respawn[0] - x) <= 8.0f && fabsf(ed->doc.respawn[1] - y) <= 8.0f) {
-        ed->sel_kind = SB_SEL_RESPAWN;
-        ed->sel_index = 0;
-        return;
+        pl->sel_kind = SB_SEL_RESPAWN; pl->sel_index = 0; return;
+    }
+    for (int i = (int)ed->doc.item_pt_count - 1; i >= 0; i--) {
+        if (fabsf(ed->doc.item_pts[i][0] - x) <= 8.0f && fabsf(ed->doc.item_pts[i][1] - y) <= 8.0f) {
+            pl->sel_kind = SB_SEL_ITEM_PT; pl->sel_index = i; return;
+        }
     }
     for (int i = (int)ed->doc.obj_count - 1; i >= 0; i--) {
         if (fabsf(ed->doc.objects[i].x - x) <= 10.0f && fabsf(ed->doc.objects[i].y - y) <= 10.0f) {
-            ed->sel_kind = SB_SEL_OBJECT;
-            ed->sel_index = i;
-            return;
+            pl->sel_kind = SB_SEL_OBJECT; pl->sel_index = i; return;
         }
     }
     for (int i = (int)ed->doc.prop_count - 1; i >= 0; i--) {
         if (fabsf(ed->doc.props[i].x - x) <= 14.0f && fabsf(ed->doc.props[i].y + 8.0f - y) <= 16.0f) {
-            ed->sel_kind = SB_SEL_PROP;
-            ed->sel_index = i;
-            return;
+            pl->sel_kind = SB_SEL_PROP; pl->sel_index = i; return;
         }
     }
     for (int i = (int)ed->doc.shape_count - 1; i >= 0; i--) {
         const SbEdShape* s = &ed->doc.shapes[i];
         if (fabsf(s->x - x) <= s->w * 0.5f && fabsf(s->y - y) <= s->h * 0.5f) {
-            ed->sel_kind = SB_SEL_SHAPE;
-            ed->sel_index = i;
-            return;
+            pl->sel_kind = SB_SEL_SHAPE; pl->sel_index = i; return;
         }
     }
-    ed->sel_kind = SB_SEL_NONE;
-    ed->sel_index = -1;
+    pl->sel_kind = SB_SEL_NONE;
+    pl->sel_index = -1;
+    pl->sel_pt = -1;
 }
 
-static void place_active_tool(SbEditor* ed) {
-    float x = snap_val(ed->cursor_x, ed->snap);
-    float y = snap_val(ed->cursor_y, ed->snap);
+static bool commit_polygon_draft(SbEditor* ed, SbPlayerState* pl) {
+    if (pl->poly_draft_n < 3u) {
+        pl->poly_draft_n = 0;
+        return false;
+    }
+    if (sb_poly_crosses(pl->poly_draft, pl->poly_draft_n) || ed->doc.shape_count >= SB_ED_MAX_SHAPES) {
+        pl->poly_draft_n = 0;
+        return false;
+    }
     push_undo(ed);
-    if (ed->tool <= SB_TOOL_SLAB) {
+    float minx = pl->poly_draft[0][0], maxx = minx;
+    float miny = pl->poly_draft[0][1], maxy = miny;
+    for (uint8_t i = 1; i < pl->poly_draft_n; i++) {
+        if (pl->poly_draft[i][0] < minx) minx = pl->poly_draft[i][0];
+        if (pl->poly_draft[i][0] > maxx) maxx = pl->poly_draft[i][0];
+        if (pl->poly_draft[i][1] < miny) miny = pl->poly_draft[i][1];
+        if (pl->poly_draft[i][1] > maxy) maxy = pl->poly_draft[i][1];
+    }
+    float cx = (minx + maxx) * 0.5f, cy = (miny + maxy) * 0.5f;
+    float w = maxx - minx, h = maxy - miny;
+    if (w < 1.0f) w = 1.0f;
+    if (h < 1.0f) h = 1.0f;
+
+    uint16_t idx = ed->doc.shape_count++;
+    SbEdShape* s = &ed->doc.shapes[idx];
+    memset(s, 0, sizeof(*s));
+    s->kind = 4; /* polygon */
+    s->solidity = 1;
+    s->texture = 2; /* stone */
+    s->x = cx; s->y = cy; s->w = w; s->h = h;
+    s->poly_count = pl->poly_draft_n;
+    for (uint8_t i = 0; i < pl->poly_draft_n; i++) {
+        s->poly_pts[i][0] = pl->poly_draft[i][0] - cx;
+        s->poly_pts[i][1] = pl->poly_draft[i][1] - cy;
+    }
+    pl->poly_draft_n = 0;
+    pl->sel_kind = SB_SEL_SHAPE;
+    pl->sel_index = (int32_t)idx;
+    return true;
+}
+
+static void place_active_tool_player(SbEditor* ed, SbPlayerState* pl) {
+    float x = snap_val(pl->cursor_x, pl->snap);
+    float y = snap_val(pl->cursor_y, pl->snap);
+    if (pl->tool == SB_TOOL_POLYGON) {
+        /* Clicking near the first vertex with >= 3 points closes the polygon. */
+        if (pl->poly_draft_n >= 3u &&
+            fabsf(x - pl->poly_draft[0][0]) <= 6.0f && fabsf(y - pl->poly_draft[0][1]) <= 6.0f) {
+            commit_polygon_draft(ed, pl);
+            return;
+        }
+        if (pl->poly_draft_n > 0u &&
+            fabsf(x - pl->poly_draft[pl->poly_draft_n - 1u][0]) < 0.01f &&
+            fabsf(y - pl->poly_draft[pl->poly_draft_n - 1u][1]) < 0.01f) {
+            return;
+        }
+        if (pl->poly_draft_n < SB_ED_MAX_POLY_PTS) {
+            pl->poly_draft[pl->poly_draft_n][0] = x;
+            pl->poly_draft[pl->poly_draft_n][1] = y;
+            pl->poly_draft_n++;
+        }
+        return;
+    }
+    push_undo(ed);
+    if (pl->tool <= SB_TOOL_SLAB) {
         if (ed->doc.shape_count >= SB_ED_MAX_SHAPES) return;
         uint16_t idx = ed->doc.shape_count++;
         SbEdShape* s = &ed->doc.shapes[idx];
         memset(s, 0, sizeof(*s));
-        s->kind = ed->tool;
-        s->solidity = (ed->tool == SB_TOOL_SLAB) ? 2 : 1;
-        s->texture = (ed->tool == SB_TOOL_SLAB) ? 4 : 2;
+        s->kind = pl->tool;
+        s->solidity = (pl->tool == SB_TOOL_SLAB) ? 2 : 1;
+        s->texture = (pl->tool == SB_TOOL_SLAB) ? 4 : 2;
         s->x = x; s->y = y;
-        s->w = (ed->tool == SB_TOOL_SLAB) ? 50.0f : 40.0f;
-        s->h = (ed->tool == SB_TOOL_SLAB) ? 4.0f : 20.0f;
-        ed->sel_kind = SB_SEL_SHAPE;
-        ed->sel_index = (int32_t)idx;
-    } else if (ed->tool == SB_TOOL_PROP) {
+        s->w = (pl->tool == SB_TOOL_SLAB) ? 50.0f : 40.0f;
+        s->h = (pl->tool == SB_TOOL_SLAB) ? 4.0f : 20.0f;
+        pl->sel_kind = SB_SEL_SHAPE;
+        pl->sel_index = (int32_t)idx;
+    } else if (pl->tool == SB_TOOL_PROP) {
         if (ed->doc.prop_count >= SB_ED_MAX_PROPS) return;
         uint16_t idx = ed->doc.prop_count++;
         SbEdProp* p = &ed->doc.props[idx];
         memset(p, 0, sizeof(*p));
         p->kind = 3; /* crate */
         p->x = x; p->y = y; p->scale = 1.0f;
-        ed->sel_kind = SB_SEL_PROP;
-        ed->sel_index = (int32_t)idx;
-    } else if (ed->tool == SB_TOOL_FLIPPER || ed->tool == SB_TOOL_ITEM_SPAWNER) {
+        pl->sel_kind = SB_SEL_PROP;
+        pl->sel_index = (int32_t)idx;
+    } else if (pl->tool == SB_TOOL_FLIPPER || pl->tool == SB_TOOL_ITEM_SPAWNER) {
         if (ed->doc.obj_count >= SB_ED_MAX_OBJECTS) return;
         uint16_t idx = ed->doc.obj_count++;
         SbEdObject* ob = &ed->doc.objects[idx];
         memset(ob, 0, sizeof(*ob));
-        ob->kind = (ed->tool == SB_TOOL_FLIPPER) ? SB_OBJ_FLIPPER : SB_OBJ_ITEM;
+        ob->kind = (pl->tool == SB_TOOL_FLIPPER) ? SB_OBJ_FLIPPER : SB_OBJ_ITEM;
         ob->item_kind = 9; /* tomato */
         ob->period = 600;
         ob->x = x; ob->y = y;
-        ed->sel_kind = SB_SEL_OBJECT;
-        ed->sel_index = (int32_t)idx;
+        pl->sel_kind = SB_SEL_OBJECT;
+        pl->sel_index = (int32_t)idx;
+    } else if (pl->tool == SB_TOOL_ITEM_PT) {
+        if (ed->doc.item_pt_count >= SB_ED_MAX_ITEM_SPAWNS) return;
+        uint16_t idx = ed->doc.item_pt_count++;
+        ed->doc.item_pts[idx][0] = x;
+        ed->doc.item_pts[idx][1] = y;
+        pl->sel_kind = SB_SEL_ITEM_PT;
+        pl->sel_index = (int32_t)idx;
     }
 }
 
-void sb_editor_step(SbEditor* ed, const SbEditorInput* in) {
-    if (!ed || !in) return;
+static void step_private_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInput* in) {
+    if (in->pressed & SB_BTN_DUP) {
+        if (pl->menu_row > 0) pl->menu_row--;
+    }
+    if (in->pressed & SB_BTN_DDOWN) {
+        if (pl->menu_row < 5) pl->menu_row++;
+    }
+    if (in->pressed & SB_BTN_DRIGHT) {
+        pl->menu_page = (uint8_t)((pl->menu_page + 1u) % SB_MENU_COUNT);
+        if (pl->menu_page == SB_MENU_NONE) pl->menu_page = SB_MENU_SHAPE;
+        pl->menu_row = 0;
+    }
+    if (in->pressed & SB_BTN_DLEFT) {
+        pl->menu_page = (pl->menu_page <= 1u) ? (uint8_t)(SB_MENU_COUNT - 1u) : (uint8_t)(pl->menu_page - 1u);
+        pl->menu_row = 0;
+    }
+    if (in->pressed & SB_BTN_B) {
+        pl->menu_page = SB_MENU_NONE;
+        return;
+    }
+    if (in->pressed & SB_BTN_A) {
+        if (pl->menu_page == SB_MENU_STAGE) {
+            push_undo(ed);
+            if (pl->menu_row == 0) ed->doc.host = (uint8_t)((ed->doc.host + 1u) % 2u);
+            else if (pl->menu_row == 1) ed->doc.music = (uint8_t)((ed->doc.music + 1u) % 12u);
+            else if (pl->menu_row == 2) ed->doc.light = (uint8_t)((ed->doc.light + 1u) % 8u);
+            else if (pl->menu_row == 3) ed->doc.backgrounds[0] = (uint8_t)((ed->doc.backgrounds[0] + 1u) % 5u);
+            else if (pl->menu_row == 4) ed->doc.title_card = ed->doc.title_card ? 0u : 1u;
+        } else if (pl->menu_page == SB_MENU_PRESET) {
+            sb_editor_load_preset(ed, pl->menu_row);
+            pl->menu_page = SB_MENU_NONE;
+        }
+    }
+}
 
-    /* Toggle in-game editor with L + R + D-Pad Up (same combo as ISO edition). */
+static void step_one_player(SbEditor* ed, uint8_t port, const SbEditorInput* in) {
+    SbPlayerState* pl = &ed->players[port];
+
+    /* Any player can toggle in-game editor with L + R + D-Pad Up. */
     if ((in->held & SB_BTN_L) && (in->held & SB_BTN_R) && (in->pressed & SB_BTN_DUP)) {
         ed->active = !ed->active;
-        ed->grabbing = false;
+        pl->joined = true;
+        pl->grabbing = false;
+        pl->menu_page = SB_MENU_NONE;
         return;
     }
     if (!ed->active) return;
 
-    /* Start toggles live playtest mode. */
+    /* Auto-join any player port that moves stick or presses a button while editor is active. */
+    if (fabsf(in->stick_x) > 0.18f || fabsf(in->stick_y) > 0.18f || in->pressed != 0u) {
+        pl->joined = true;
+    }
+    if (!pl->joined) return;
+
+    /* Start: finish polygon draft if in progress, otherwise exit edit mode to live playtest. */
     if (in->pressed & SB_BTN_START) {
+        if (pl->poly_draft_n >= 3u) {
+            commit_polygon_draft(ed, pl);
+            return;
+        }
         ed->active = false;
-        ed->grabbing = false;
+        clear_all_selections(ed);
         return;
     }
 
-    /* Z toggles 5-unit grid snap. */
-    if (in->pressed & SB_BTN_Z) ed->snap = !ed->snap;
-
-    /* D-Pad Left / Right cycles placement tool. */
-    if (in->pressed & SB_BTN_DRIGHT) ed->tool = (uint8_t)((ed->tool + 1u) % SB_TOOL_COUNT);
-    if (in->pressed & SB_BTN_DLEFT)  ed->tool = (uint8_t)((ed->tool + SB_TOOL_COUNT - 1u) % SB_TOOL_COUNT);
-
-    /* Move cursor with Left Stick (deadzone 0.18). */
-    if (fabsf(in->stick_x) > 0.18f) ed->cursor_x += in->stick_x * 3.0f;
-    if (fabsf(in->stick_y) > 0.18f) ed->cursor_y += in->stick_y * 3.0f;
-
-    /* Drag grabbed selection. */
-    if (ed->grabbing && ed->sel_index >= 0) {
-        float gx = snap_val(ed->cursor_x, ed->snap), gy = snap_val(ed->cursor_y, ed->snap);
-        if (ed->sel_kind == SB_SEL_SHAPE) { ed->doc.shapes[ed->sel_index].x = gx; ed->doc.shapes[ed->sel_index].y = gy; }
-        else if (ed->sel_kind == SB_SEL_PROP) { ed->doc.props[ed->sel_index].x = gx; ed->doc.props[ed->sel_index].y = gy; }
-        else if (ed->sel_kind == SB_SEL_OBJECT) { ed->doc.objects[ed->sel_index].x = gx; ed->doc.objects[ed->sel_index].y = gy; }
-        else if (ed->sel_kind == SB_SEL_SPAWN && ed->sel_index < 4) { ed->doc.spawns[ed->sel_index][0] = gx; ed->doc.spawns[ed->sel_index][1] = gy; }
-        else if (ed->sel_kind == SB_SEL_RESPAWN) { ed->doc.respawn[0] = gx; ed->doc.respawn[1] = gy; }
+    /* Z + D-Pad Up toggles this player's PRIVATE text menu (never visible to other players online). */
+    if ((in->held & SB_BTN_Z) && (in->pressed & SB_BTN_DUP)) {
+        pl->menu_page = (pl->menu_page == SB_MENU_NONE) ? SB_MENU_STAGE : SB_MENU_NONE;
+        pl->menu_row = 0;
+        pl->grabbing = false;
+        return;
+    }
+    if (pl->menu_page != SB_MENU_NONE) {
+        step_private_menu(ed, pl, in);
+        return;
     }
 
-    /* A: release grab, or select+grab under cursor, or place new item. */
+    /* Z alone toggles this player's grid snap; Z + L = Undo; Z + R = Redo. */
+    if ((in->held & SB_BTN_Z) && (in->pressed & SB_BTN_L)) { sb_editor_undo(ed); return; }
+    if ((in->held & SB_BTN_Z) && (in->pressed & SB_BTN_R)) { sb_editor_redo(ed); return; }
+    if (in->pressed & SB_BTN_Z) pl->snap = !pl->snap;
+
+    /* L + X mirrors this player's selection across X=0. */
+    if ((in->held & SB_BTN_L) && (in->pressed & SB_BTN_X)) {
+        sb_editor_mirror_selected(ed, port);
+        return;
+    }
+
+    /* D-Pad Left / Right cycles this player's independent placement tool. */
+    if (in->pressed & SB_BTN_DRIGHT) {
+        pl->tool = (uint8_t)((pl->tool + 1u) % SB_TOOL_COUNT);
+        pl->poly_draft_n = 0;
+    }
+    if (in->pressed & SB_BTN_DLEFT) {
+        pl->tool = (uint8_t)((pl->tool + SB_TOOL_COUNT - 1u) % SB_TOOL_COUNT);
+        pl->poly_draft_n = 0;
+    }
+
+    /* Move this player's independent cursor with Left Stick. */
+    if (fabsf(in->stick_x) > 0.18f) pl->cursor_x += in->stick_x * 3.0f;
+    if (fabsf(in->stick_y) > 0.18f) pl->cursor_y += in->stick_y * 3.0f;
+
+    /* Drag grabbed selection. */
+    if (pl->grabbing && pl->sel_index >= 0) {
+        float gx = snap_val(pl->cursor_x, pl->snap), gy = snap_val(pl->cursor_y, pl->snap);
+        if (pl->sel_kind == SB_SEL_POLY_PT && pl->sel_pt >= 0 && pl->sel_index < (int32_t)ed->doc.shape_count) {
+            SbEdShape* s = &ed->doc.shapes[pl->sel_index];
+            if (pl->sel_pt < (int32_t)s->poly_count) {
+                s->poly_pts[pl->sel_pt][0] = gx - s->x;
+                s->poly_pts[pl->sel_pt][1] = gy - s->y;
+            }
+        } else if (pl->sel_kind == SB_SEL_SHAPE && pl->sel_index < (int32_t)ed->doc.shape_count) {
+            ed->doc.shapes[pl->sel_index].x = gx; ed->doc.shapes[pl->sel_index].y = gy;
+        } else if (pl->sel_kind == SB_SEL_PROP && pl->sel_index < (int32_t)ed->doc.prop_count) {
+            ed->doc.props[pl->sel_index].x = gx; ed->doc.props[pl->sel_index].y = gy;
+        } else if (pl->sel_kind == SB_SEL_OBJECT && pl->sel_index < (int32_t)ed->doc.obj_count) {
+            ed->doc.objects[pl->sel_index].x = gx; ed->doc.objects[pl->sel_index].y = gy;
+        } else if (pl->sel_kind == SB_SEL_ITEM_PT && pl->sel_index < (int32_t)ed->doc.item_pt_count) {
+            ed->doc.item_pts[pl->sel_index][0] = gx; ed->doc.item_pts[pl->sel_index][1] = gy;
+        } else if (pl->sel_kind == SB_SEL_SPAWN && pl->sel_index < 4) {
+            ed->doc.spawns[pl->sel_index][0] = gx; ed->doc.spawns[pl->sel_index][1] = gy;
+        } else if (pl->sel_kind == SB_SEL_RESPAWN) {
+            ed->doc.respawn[0] = gx; ed->doc.respawn[1] = gy;
+        }
+    }
+
+    /* A: release grab, place polygon vertex, or select+grab (respecting multiplayer locks) / place new item. */
     if (in->pressed & SB_BTN_A) {
-        if (ed->grabbing) {
-            ed->grabbing = false;
+        if (pl->grabbing) {
+            pl->grabbing = false;
+        } else if (pl->tool == SB_TOOL_POLYGON) {
+            place_active_tool_player(ed, pl);
         } else {
-            hit_test(ed, ed->cursor_x, ed->cursor_y);
-            if (ed->sel_kind != SB_SEL_NONE) {
-                push_undo(ed);
-                ed->grabbing = true;
+            hit_test_player(ed, port, pl->cursor_x, pl->cursor_y);
+            if (pl->sel_kind != SB_SEL_NONE) {
+                if (!is_locked_by_other(ed, port, pl->sel_kind, pl->sel_index)) {
+                    push_undo(ed);
+                    pl->grabbing = true;
+                }
             } else {
-                place_active_tool(ed);
+                place_active_tool_player(ed, pl);
             }
         }
     }
 
-    /* B: delete selected item, or undo if nothing selected. */
+    /* B: cancel polygon draft, delete selected item, or undo. */
     if (in->pressed & SB_BTN_B) {
-        ed->grabbing = false;
-        if (ed->sel_kind == SB_SEL_SHAPE && ed->sel_index >= 0 && ed->sel_index < (int32_t)ed->doc.shape_count) {
+        if (pl->poly_draft_n > 0u) {
+            pl->poly_draft_n--;
+            return;
+        }
+        pl->grabbing = false;
+        if (pl->sel_kind == SB_SEL_SHAPE && pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.shape_count) {
+            if (!is_locked_by_other(ed, port, SB_SEL_SHAPE, pl->sel_index)) {
+                push_undo(ed);
+                for (uint16_t i = (uint16_t)pl->sel_index; i + 1u < ed->doc.shape_count; i++)
+                    ed->doc.shapes[i] = ed->doc.shapes[i + 1u];
+                ed->doc.shape_count--;
+                clear_all_selections(ed);
+            }
+        } else if (pl->sel_kind == SB_SEL_PROP && pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.prop_count) {
             push_undo(ed);
-            for (uint16_t i = (uint16_t)ed->sel_index; i + 1u < ed->doc.shape_count; i++)
-                ed->doc.shapes[i] = ed->doc.shapes[i + 1u];
-            ed->doc.shape_count--;
-            ed->sel_kind = SB_SEL_NONE; ed->sel_index = -1;
-        } else if (ed->sel_kind == SB_SEL_PROP && ed->sel_index >= 0 && ed->sel_index < (int32_t)ed->doc.prop_count) {
-            push_undo(ed);
-            for (uint16_t i = (uint16_t)ed->sel_index; i + 1u < ed->doc.prop_count; i++)
+            for (uint16_t i = (uint16_t)pl->sel_index; i + 1u < ed->doc.prop_count; i++)
                 ed->doc.props[i] = ed->doc.props[i + 1u];
             ed->doc.prop_count--;
-            ed->sel_kind = SB_SEL_NONE; ed->sel_index = -1;
-        } else if (ed->sel_kind == SB_SEL_OBJECT && ed->sel_index >= 0 && ed->sel_index < (int32_t)ed->doc.obj_count) {
+            clear_all_selections(ed);
+        } else if (pl->sel_kind == SB_SEL_OBJECT && pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.obj_count) {
             push_undo(ed);
-            for (uint16_t i = (uint16_t)ed->sel_index; i + 1u < ed->doc.obj_count; i++)
+            for (uint16_t i = (uint16_t)pl->sel_index; i + 1u < ed->doc.obj_count; i++)
                 ed->doc.objects[i] = ed->doc.objects[i + 1u];
             ed->doc.obj_count--;
-            ed->sel_kind = SB_SEL_NONE; ed->sel_index = -1;
+            clear_all_selections(ed);
+        } else if (pl->sel_kind == SB_SEL_ITEM_PT && pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.item_pt_count) {
+            push_undo(ed);
+            for (uint16_t i = (uint16_t)pl->sel_index; i + 1u < ed->doc.item_pt_count; i++) {
+                ed->doc.item_pts[i][0] = ed->doc.item_pts[i + 1u][0];
+                ed->doc.item_pts[i][1] = ed->doc.item_pts[i + 1u][1];
+            }
+            ed->doc.item_pt_count--;
+            clear_all_selections(ed);
         } else {
             sb_editor_undo(ed);
         }
     }
 
-    /* Property edits on selected shape. */
-    if (ed->sel_kind == SB_SEL_SHAPE && ed->sel_index >= 0 && ed->sel_index < (int32_t)ed->doc.shape_count) {
-        SbEdShape* s = &ed->doc.shapes[ed->sel_index];
-        if (fabsf(in->cstick_x) > 0.2f) {
-            s->w += in->cstick_x * 2.0f;
-            if (s->w < 4.0f) s->w = 4.0f;
-        }
-        if (fabsf(in->cstick_y) > 0.2f) {
-            s->h += in->cstick_y * 2.0f;
-            if (s->h < 2.0f) s->h = 2.0f;
+    /* Property edits on this player's selected shape / object. */
+    if ((pl->sel_kind == SB_SEL_SHAPE || pl->sel_kind == SB_SEL_POLY_PT) &&
+        pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.shape_count) {
+        SbEdShape* s = &ed->doc.shapes[pl->sel_index];
+        if (s->kind != 4) {
+            if (fabsf(in->cstick_x) > 0.2f) { s->w += in->cstick_x * 2.0f; if (s->w < 4.0f) s->w = 4.0f; }
+            if (fabsf(in->cstick_y) > 0.2f) { s->h += in->cstick_y * 2.0f; if (s->h < 2.0f) s->h = 2.0f; }
         }
         if (in->pressed & SB_BTN_L) s->rot_deg += 15.0f;
         if (in->pressed & SB_BTN_R) s->rot_deg -= 15.0f;
@@ -258,12 +624,24 @@ void sb_editor_step(SbEditor* ed, const SbEditorInput* in) {
                          (s->behav_kind == SB_BH_CONVEYOR) ? SB_DEFAULT_CONVEYOR_SPEED : 0.0f;
             s->behav_b = 0.0f;
         }
-    } else if (ed->sel_kind == SB_SEL_OBJECT && ed->sel_index >= 0 && ed->sel_index < (int32_t)ed->doc.obj_count) {
-        SbEdObject* ob = &ed->doc.objects[ed->sel_index];
-        if (in->pressed & SB_BTN_X) {
-            if (ob->kind == SB_OBJ_ITEM) ob->item_kind = (uint8_t)((ob->item_kind + 1u) % 35u);
+    } else if (pl->sel_kind == SB_SEL_OBJECT && pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.obj_count) {
+        SbEdObject* ob = &ed->doc.objects[pl->sel_index];
+        if (in->pressed & SB_BTN_X && ob->kind == SB_OBJ_ITEM) {
+            ob->item_kind = (uint8_t)((ob->item_kind + 1u) % SB_ED_MAX_ITEMS);
         }
     }
+}
+
+void sb_editor_step_multi(SbEditor* ed, const SbEditorInput* inputs, uint32_t player_count) {
+    if (!ed || !inputs) return;
+    if (player_count > SB_ED_MAX_PLAYERS) player_count = SB_ED_MAX_PLAYERS;
+    for (uint32_t p = 0; p < player_count; p++) {
+        step_one_player(ed, (uint8_t)p, &inputs[p]);
+    }
+}
+
+void sb_editor_step(SbEditor* ed, const SbEditorInput* in) {
+    sb_editor_step_multi(ed, in, 1u);
 }
 
 static void put_be16(uint8_t* p, uint16_t v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
@@ -328,21 +706,45 @@ int sb_editor_save_json(const SbEditor* ed, const char* path) {
     const SbEdDoc* d = &ed->doc;
     fprintf(f, "{\n");
     fprintf(f, "  \"name\": \"%s\",\n", d->name);
-    fprintf(f, "  \"host\": \"battlefield\",\n");
-    fprintf(f, "  \"backgrounds\": [\"sky\"],\n");
+    fprintf(f, "  \"host\": \"%s\",\n", k_hosts[d->host % 2u]);
+    fprintf(f, "  \"music\": \"%s\",\n", k_music[d->music % 12u]);
+    fprintf(f, "  \"light\": \"%s\",\n", k_lights[d->light % 8u]);
+    fprintf(f, "  \"backgrounds\": [");
+    uint8_t nbg = (d->bg_count >= 1u && d->bg_count <= 3u) ? d->bg_count : 1u;
+    for (uint8_t i = 0; i < nbg; i++) {
+        fprintf(f, "\"%s\"%s", k_bgs[d->backgrounds[i] % 5u], (i + 1u < nbg) ? ", " : "");
+    }
+    fprintf(f, "],\n");
     fprintf(f, "  \"title_card\": %s,\n", d->title_card ? "true" : "false");
+    if (d->has_cam_dist) {
+        fprintf(f, "  \"camera_distance\": [%d, %d],\n", d->cam_dist[0], d->cam_dist[1]);
+    }
     fprintf(f, "  \"blast\": [%.2f, %.2f, %.2f, %.2f],\n", d->blast[0], d->blast[1], d->blast[2], d->blast[3]);
     fprintf(f, "  \"camera\": [%.2f, %.2f, %.2f, %.2f],\n", d->camera[0], d->camera[1], d->camera[2], d->camera[3]);
     fprintf(f, "  \"spawns\": [[%.2f, %.2f], [%.2f, %.2f], [%.2f, %.2f], [%.2f, %.2f]],\n",
             d->spawns[0][0], d->spawns[0][1], d->spawns[1][0], d->spawns[1][1],
             d->spawns[2][0], d->spawns[2][1], d->spawns[3][0], d->spawns[3][1]);
     fprintf(f, "  \"respawn\": [%.2f, %.2f],\n", d->respawn[0], d->respawn[1]);
+    fprintf(f, "  \"items\": [");
+    for (uint16_t i = 0; i < d->item_pt_count; i++) {
+        fprintf(f, "[%.2f, %.2f]%s", d->item_pts[i][0], d->item_pts[i][1], (i + 1u < d->item_pt_count) ? ", " : "");
+    }
+    fprintf(f, "],\n");
     fprintf(f, "  \"shapes\": [\n");
     for (uint16_t i = 0; i < d->shape_count; i++) {
         const SbEdShape* s = &d->shapes[i];
-        fprintf(f, "    {\"kind\": \"%s\", \"solidity\": \"%s\", \"texture\": \"%s\", \"x\": %.2f, \"y\": %.2f, \"w\": %.2f, \"h\": %.2f, \"rot\": %.2f",
-                k_kinds[s->kind % 4u], k_solidity[s->solidity % 3u], k_textures[s->texture % 16u],
-                s->x, s->y, s->w, s->h, s->rot_deg);
+        fprintf(f, "    {\"kind\": \"%s\", \"solidity\": \"%s\", \"texture\": \"%s\", \"x\": %.2f, \"y\": %.2f",
+                k_kinds[s->kind % 5u], k_solidity[s->solidity % 3u], k_textures[s->texture % 16u], s->x, s->y);
+        if (s->kind == 4) {
+            fprintf(f, ", \"points\": [");
+            for (uint8_t j = 0; j < s->poly_count; j++) {
+                fprintf(f, "[%.2f, %.2f]%s", s->poly_pts[j][0], s->poly_pts[j][1], (j + 1u < s->poly_count) ? ", " : "");
+            }
+            fprintf(f, "]");
+        } else {
+            fprintf(f, ", \"w\": %.2f, \"h\": %.2f", s->w, s->h);
+        }
+        fprintf(f, ", \"rot\": %.2f", s->rot_deg);
         if (s->flags & 1u) fprintf(f, ", \"ledges\": true");
         if (s->flags & 2u) fprintf(f, ", \"mirror\": true");
         if (s->behav_kind > 0 && s->behav_kind < 7u) {
@@ -370,7 +772,7 @@ int sb_editor_save_json(const SbEditor* ed, const char* path) {
         const SbEdObject* ob = &d->objects[i];
         if (ob->kind == SB_OBJ_ITEM) {
             fprintf(f, "    {\"kind\": \"item\", \"item\": \"%s\", \"respawn\": %.2f, \"x\": %.2f, \"y\": %.2f}%s\n",
-                    k_items[ob->item_kind % 35u], ob->period / 60.0f, ob->x, ob->y,
+                    k_items[ob->item_kind % SB_ED_MAX_ITEMS], ob->period / 60.0f, ob->x, ob->y,
                     (i + 1u < d->obj_count) ? "," : "");
         } else {
             fprintf(f, "    {\"kind\": \"flipper\", \"x\": %.2f, \"y\": %.2f}%s\n",
@@ -447,13 +849,18 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
     char name[24] = "InGame Stage";
     json_extract_str(buf, "name", name, sizeof(name));
     sb_editor_init(ed, name);
+    char tmp[32];
+    int idx;
+    if (json_extract_str(buf, "host", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_hosts, 2)) >= 0) ed->doc.host = (uint8_t)idx;
+    if (json_extract_str(buf, "music", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_music, 12)) >= 0) ed->doc.music = (uint8_t)idx;
+    if (json_extract_str(buf, "light", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_lights, 8)) >= 0) ed->doc.light = (uint8_t)idx;
     bool tc = true;
     if (json_extract_bool(buf, "title_card", &tc)) ed->doc.title_card = tc ? 1u : 0u;
 
-    /* Parse shapes array (one JSON object per line as written by sb_editor_save_json). */
     const char* shapes_sec = strstr(buf, "\"shapes\"");
     const char* props_sec = strstr(buf, "\"props\"");
     const char* objs_sec = strstr(buf, "\"objects\"");
+
     if (shapes_sec) {
         ed->doc.shape_count = 0;
         const char* end = props_sec ? props_sec : (objs_sec ? objs_sec : buf + nread);
@@ -461,7 +868,6 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
         while (cur && cur < end && ed->doc.shape_count < SB_ED_MAX_SHAPES) {
             const char* ob = strchr(cur, '{');
             if (!ob || ob >= end) break;
-            /* Match closing brace accounting for nested "behaviour": {...}. */
             int depth = 0;
             const char* p = ob;
             while (p < end && *p) {
@@ -470,7 +876,7 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
                 p++;
             }
             if (depth != 0 || p >= end) break;
-            char item[512];
+            char item[768];
             size_t ilen = (size_t)(p - ob + 1);
             if (ilen >= sizeof(item)) ilen = sizeof(item) - 1;
             memcpy(item, ob, ilen);
@@ -479,9 +885,7 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
             SbEdShape* s = &ed->doc.shapes[ed->doc.shape_count++];
             memset(s, 0, sizeof(*s));
             s->solidity = 1; s->w = 40.0f; s->h = 20.0f;
-            char tmp[32];
-            int idx;
-            if (json_extract_str(item, "kind", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_kinds, 4)) >= 0) s->kind = (uint8_t)idx;
+            if (json_extract_str(item, "kind", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_kinds, 5)) >= 0) s->kind = (uint8_t)idx;
             if (json_extract_str(item, "solidity", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_solidity, 3)) >= 0) s->solidity = (uint8_t)idx;
             if (json_extract_str(item, "texture", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_textures, 16)) >= 0) s->texture = (uint8_t)idx;
             json_extract_num(item, "x", &s->x);
@@ -492,6 +896,27 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
             bool bval = false;
             if (json_extract_bool(item, "ledges", &bval) && bval) s->flags |= 1u;
             if (json_extract_bool(item, "mirror", &bval) && bval) s->flags |= 2u;
+            if (s->kind == 4) {
+                const char* pts = strstr(item, "\"points\"");
+                if (pts) {
+                    const char* q = strchr(pts, '[');
+                    if (q) q++;
+                    while (q && s->poly_count < SB_ED_MAX_POLY_PTS) {
+                        const char* lp = strchr(q, '[');
+                        if (!lp) break;
+                        float px = 0.0f, py = 0.0f;
+                        if (sscanf(lp + 1, "%f , %f", &px, &py) == 2) {
+                            s->poly_pts[s->poly_count][0] = px;
+                            s->poly_pts[s->poly_count][1] = py;
+                            s->poly_count++;
+                        }
+                        const char* rp = strchr(lp, ']');
+                        if (!rp) break;
+                        q = rp + 1;
+                        if (*q == ']') break;
+                    }
+                }
+            }
             const char* bh = strstr(item, "\"behaviour\"");
             if (bh && json_extract_str(bh, "type", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_behaviours, 7)) >= 0) {
                 s->behav_kind = (uint8_t)idx;
@@ -520,12 +945,9 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
             if (ilen >= sizeof(item)) ilen = sizeof(item) - 1;
             memcpy(item, ob, ilen);
             item[ilen] = '\0';
-
             SbEdProp* pr = &ed->doc.props[ed->doc.prop_count++];
             memset(pr, 0, sizeof(*pr));
             pr->scale = 1.0f;
-            char tmp[32];
-            int idx;
             if (json_extract_str(item, "kind", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_props, 8)) >= 0) pr->kind = (uint8_t)idx;
             bool bval = false;
             if (json_extract_bool(item, "solid", &bval)) pr->solid = bval ? 1u : 0u;
@@ -551,13 +973,10 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
             if (ilen >= sizeof(item)) ilen = sizeof(item) - 1;
             memcpy(item, ob, ilen);
             item[ilen] = '\0';
-
             SbEdObject* o = &ed->doc.objects[ed->doc.obj_count++];
             memset(o, 0, sizeof(*o));
-            char tmp[32];
-            int idx;
             if (json_extract_str(item, "kind", tmp, sizeof(tmp)) && strcmp(tmp, "item") == 0) o->kind = SB_OBJ_ITEM;
-            if (json_extract_str(item, "item", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_items, 35)) >= 0) o->item_kind = (uint8_t)idx;
+            if (json_extract_str(item, "item", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_items, SB_ED_MAX_ITEMS)) >= 0) o->item_kind = (uint8_t)idx;
             float resp = 10.0f;
             if (json_extract_num(item, "respawn", &resp)) o->period = (uint16_t)(resp * 60.0f + 0.5f);
             json_extract_num(item, "x", &o->x);
@@ -582,24 +1001,47 @@ int sb_editor_load_slot(SbEditor* ed, const char* dir, uint32_t slot) {
     return sb_editor_load_json(ed, path);
 }
 
-int sb_editor_hud_text(const SbEditor* ed, char* buf, uint32_t cap) {
-    static const char* const k_tools[] = { "BOX", "WEDGE", "CIRCLE", "SLAB", "PROP", "FLIPPER", "ITEM" };
-    if (!ed || !buf || cap == 0) return -1;
+int sb_editor_hud_text_for_player(const SbEditor* ed, uint8_t local_port, char* buf, uint32_t cap) {
+    if (!ed || !buf || cap == 0 || local_port >= SB_ED_MAX_PLAYERS) return -1;
     if (!ed->active) {
         buf[0] = '\0';
         return 0;
     }
-    const char* tool_name = k_tools[ed->tool % SB_TOOL_COUNT];
-    if (ed->sel_kind == SB_SEL_SHAPE && ed->sel_index >= 0 && ed->sel_index < (int32_t)ed->doc.shape_count) {
-        const SbEdShape* s = &ed->doc.shapes[ed->sel_index];
+    const SbPlayerState* pl = &ed->players[local_port];
+    const char* tool_name = k_tools[pl->tool % SB_TOOL_COUNT];
+    if (pl->menu_page == SB_MENU_STAGE) {
         return snprintf(buf, cap,
-            "EDIT [%s] (%.0f,%.0f) SNAP:%s | SHAPE#%d %s %s %s BH:%s (%.0fx%.0f %.0fdeg)",
-            tool_name, ed->cursor_x, ed->cursor_y, ed->snap ? "ON" : "OFF",
-            ed->sel_index + 1, k_kinds[s->kind % 4u], k_solidity[s->solidity % 3u],
+            "P%u MENU [STAGE] >Row%u | Host:%s Mus:%s Light:%s BG:%s Title:%s | A:Toggle B:Close",
+            (unsigned)(local_port + 1u), (unsigned)pl->menu_row,
+            k_hosts[ed->doc.host % 2u], k_music[ed->doc.music % 12u],
+            k_lights[ed->doc.light % 8u], k_bgs[ed->doc.backgrounds[0] % 5u],
+            ed->doc.title_card ? "ON" : "OFF");
+    }
+    if (pl->menu_page == SB_MENU_PRESET) {
+        return snprintf(buf, cap,
+            "P%u MENU [PRESET] >%s | A:Load Template B:Close",
+            (unsigned)(local_port + 1u), k_presets[pl->menu_row % SB_PRESET_COUNT]);
+    }
+    if (pl->tool == SB_TOOL_POLYGON && pl->poly_draft_n > 0u) {
+        return snprintf(buf, cap,
+            "P%u EDIT [POLYGON] (%u pts) (%.0f,%.0f) | A:AddPt Start:Finish B:UndoPt",
+            (unsigned)(local_port + 1u), (unsigned)pl->poly_draft_n, pl->cursor_x, pl->cursor_y);
+    }
+    if ((pl->sel_kind == SB_SEL_SHAPE || pl->sel_kind == SB_SEL_POLY_PT) &&
+        pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.shape_count) {
+        const SbEdShape* s = &ed->doc.shapes[pl->sel_index];
+        return snprintf(buf, cap,
+            "P%u EDIT [%s] (%.0f,%.0f) SNAP:%s | SHAPE#%d %s %s %s BH:%s (%.0fx%.0f %.0fdeg)",
+            (unsigned)(local_port + 1u), tool_name, pl->cursor_x, pl->cursor_y, pl->snap ? "ON" : "OFF",
+            pl->sel_index + 1, k_kinds[s->kind % 5u], k_solidity[s->solidity % 3u],
             k_textures[s->texture % 16u], k_behaviours[s->behav_kind % 7u], s->w, s->h, s->rot_deg);
     }
     return snprintf(buf, cap,
-        "EDIT [%s] (%.0f,%.0f) SNAP:%s | %u SHAPES %u PROPS %u OBJS | A:Place B:Del/Undo Start:Play",
-        tool_name, ed->cursor_x, ed->cursor_y, ed->snap ? "ON" : "OFF",
+        "P%u EDIT [%s] (%.0f,%.0f) SNAP:%s | %u SHP %u PRP %u OBJ | Z+Up:Menu Start:Play",
+        (unsigned)(local_port + 1u), tool_name, pl->cursor_x, pl->cursor_y, pl->snap ? "ON" : "OFF",
         ed->doc.shape_count, ed->doc.prop_count, ed->doc.obj_count);
+}
+
+int sb_editor_hud_text(const SbEditor* ed, char* buf, uint32_t cap) {
+    return sb_editor_hud_text_for_player(ed, 0u, buf, cap);
 }

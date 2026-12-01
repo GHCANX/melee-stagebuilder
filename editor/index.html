@@ -62,7 +62,15 @@ code { background: var(--bg); padding: 1px 4px; border-radius: 4px; font-size: 1
 <header>
   <h1>Stage Builder</h1>
   <div class="grp">
-    <button id="bNew" title="Start from the starter stage">New</button>
+    <button id="bNew" title="Start from the selected template">New</button>
+    <select id="sPreset" title="Stage template">
+      <option value="starter">Starter</option>
+      <option value="battlefield">Battlefield</option>
+      <option value="fd">Final Destination</option>
+      <option value="yoshis">Yoshi's Story</option>
+      <option value="stadium">Pokémon Stadium</option>
+      <option value="fountain">Fountain of Dreams</option>
+    </select>
     <button id="bOpen" title="Open a stage .json or legacy binary .stagedoc">Open</button>
     <button id="bSave" title="Download the stage as .json">Save</button>
     <input id="file" type="file" accept=".json,.stagedoc,application/json" hidden>
@@ -129,9 +137,70 @@ const STARTER = {
   props: [{kind: "tree", x: -75, y: 0}, {kind: "bush", x: 70, y: 0}],
 };
 
+const PRESETS = {
+  starter: STARTER,
+  battlefield: {
+    name: "Battlefield", host: "battlefield", backgrounds: ["sky"], music: "battlefield", light: "day",
+    blast: [-224, 224, 200, -108], camera: [-160, 160, 125, -60],
+    spawns: [[-45, 10], [45, 10], [-20, 40], [20, 40]], respawn: [0, 80], items: [[0, 20], [-45, 35], [45, 35]],
+    shapes: [
+      {kind: "box", solidity: "solid", texture: "stone", x: 0, y: -15, w: 136, h: 30, ledges: true},
+      {kind: "slab", solidity: "platform", texture: "wood", x: -42, y: 27, w: 38, h: 4},
+      {kind: "slab", solidity: "platform", texture: "wood", x: 42, y: 27, w: 38, h: 4},
+      {kind: "slab", solidity: "platform", texture: "wood", x: 0, y: 54, w: 38, h: 4},
+    ],
+    props: [],
+  },
+  fd: {
+    name: "Final Destination", host: "finaldestination", backgrounds: ["space"], music: "finaldestination", light: "night",
+    blast: [-246, 246, 188, -140], camera: [-175, 175, 120, -65],
+    spawns: [[-60, 10], [60, 10], [-25, 10], [25, 10]], respawn: [0, 75], items: [[0, 20], [-50, 20], [50, 20]],
+    shapes: [
+      {kind: "box", solidity: "solid", texture: "space", x: 0, y: -16, w: 170, h: 32, ledges: true},
+    ],
+    props: [],
+  },
+  yoshis: {
+    name: "Yoshi's Story", host: "battlefield", backgrounds: ["sky"], music: "yoshistory", light: "morning",
+    blast: [-175, 175, 168, -91], camera: [-130, 130, 110, -50],
+    spawns: [[-38, 10], [38, 10], [-18, 35], [18, 35]], respawn: [0, 70], items: [[0, 20], [-36, 32], [36, 32]],
+    shapes: [
+      {kind: "box", solidity: "solid", texture: "grass", x: 0, y: -15, w: 112, h: 30, ledges: true},
+      {kind: "slab", solidity: "platform", texture: "wood", x: -38, y: 24, w: 34, h: 4},
+      {kind: "slab", solidity: "platform", texture: "wood", x: 38, y: 24, w: 34, h: 4},
+      {kind: "slab", solidity: "platform", texture: "cloud", x: 0, y: 46, w: 34, h: 4},
+    ],
+    props: [{kind: "tree", x: -48, y: 0}],
+  },
+  stadium: {
+    name: "Pokemon Stadium", host: "battlefield", backgrounds: ["sunset"], music: "battlefield", light: "dusk",
+    blast: [-230, 230, 180, -111], camera: [-170, 170, 120, -60],
+    spawns: [[-55, 10], [55, 10], [-20, 10], [20, 10]], respawn: [0, 75], items: [[0, 20], [-45, 34], [45, 34]],
+    shapes: [
+      {kind: "box", solidity: "solid", texture: "grass", x: 0, y: -15, w: 176, h: 30, ledges: true},
+      {kind: "slab", solidity: "platform", texture: "metal", x: -44, y: 25, w: 36, h: 4},
+      {kind: "slab", solidity: "platform", texture: "metal", x: 44, y: 25, w: 36, h: 4},
+    ],
+    props: [],
+  },
+  fountain: {
+    name: "Fountain of Dreams", host: "battlefield", backgrounds: ["night"], music: "fountain", light: "night",
+    blast: [-198, 198, 202, -146], camera: [-145, 145, 125, -60],
+    spawns: [[-42, 10], [42, 10], [-18, 10], [18, 10]], respawn: [0, 80], items: [[0, 20], [-40, 32], [40, 32]],
+    shapes: [
+      {kind: "box", solidity: "solid", texture: "stone", x: 0, y: -15, w: 126, h: 30, ledges: true},
+      {kind: "slab", solidity: "platform", texture: "water", x: -40, y: 18, w: 34, h: 4, behaviour: {type: "move", dx: 0, dy: 14, period: 360}},
+      {kind: "slab", solidity: "platform", texture: "water", x: 40, y: 32, w: 34, h: 4, behaviour: {type: "move", dx: 0, dy: -14, period: 360}},
+      {kind: "slab", solidity: "platform", texture: "stone", x: 0, y: 48, w: 34, h: 4},
+    ],
+    props: [],
+  },
+};
+
 // ---- state ----
 let doc = load() || clone(STARTER);
 let sel = null;            // {type: "shape"|"prop"|"spawn"|"respawn"|"item"|"cam"|"blast", i, corner?}
+const multiSel = new Set(); // shape indices when Shift-selecting multiple shapes
 let tool = "select", snap = true, playing = false, frame = 0;
 let view = {x: 0, y: 20, s: 2};
 let poly = null;           // points being placed by the polygon tool
@@ -141,8 +210,8 @@ function clone(o) { return JSON.parse(JSON.stringify(o)); }
 function load() { try { const t = localStorage.getItem("sb-mu-doc"); return t ? JSON.parse(t) : null; } catch (e) { return null; } }
 function persist() { try { localStorage.setItem("sb-mu-doc", JSON.stringify(doc)); } catch (e) {} }
 function commit() { history.push(JSON.stringify(doc)); if (history.length > 200) history.shift(); future.length = 0; }
-function undo() { if (history.length) { future.push(JSON.stringify(doc)); doc = JSON.parse(history.pop()); sel = null; changed(); } }
-function redo() { if (future.length) { history.push(JSON.stringify(doc)); doc = JSON.parse(future.pop()); sel = null; changed(); } }
+function undo() { if (history.length) { future.push(JSON.stringify(doc)); doc = JSON.parse(history.pop()); sel = null; multiSel.clear(); changed(); } }
+function redo() { if (future.length) { history.push(JSON.stringify(doc)); doc = JSON.parse(future.pop()); sel = null; multiSel.clear(); changed(); } }
 function changed() { persist(); renderSide(); draw(); }
 const sn = v => snap ? Math.round(v / 5) * 5 : Math.round(v * 100) / 100;
 
@@ -283,7 +352,7 @@ function draw() {
     .concat(doc.props.map((p, i) => ({z: (p.z || 0) + (p.solid && SOLID_PROPS.has(p.kind) ? 0 : -26), p, i, kind: "prop"})));
   items.sort((a, b) => a.z - b.z);
   for (const it of items) {
-    const isSel = sel && sel.type === it.kind && sel.i === it.i;
+    const isSel = (sel && sel.type === it.kind && sel.i === it.i) || (it.kind === "shape" && multiSel.has(it.i));
     if (it.kind === "shape") {
       const s = it.s, o = worldOutline(s, t), deco = (s.solidity || "solid") === "deco";
       const base = TEX_RGB[TEXTURES.indexOf(s.texture || "white")] || TEX_RGB[10], tn = tintOf(s);
@@ -411,7 +480,16 @@ cv.addEventListener("pointerdown", e => {
     draw(); return;
   }
   if (tool !== "select") { add(tool, w); return; }
-  sel = hit(w);
+  const hRes = hit(w);
+  if (e.shiftKey && hRes && hRes.type === "shape") {
+    if (sel && sel.type === "shape") multiSel.add(sel.i);
+    if (multiSel.has(hRes.i)) multiSel.delete(hRes.i); else multiSel.add(hRes.i);
+    sel = multiSel.size ? {type: "shape", i: hRes.i} : null;
+    drag = null;
+    renderSide(); draw(); return;
+  }
+  if (!hRes || hRes.type !== "shape" || !multiSel.has(hRes.i)) multiSel.clear();
+  sel = hRes;
   if (sel) { commit(); drag = {w, orig: clone(doc)}; } else drag = {pan: true, sx: e.offsetX, sy: e.offsetY, vx: view.x, vy: view.y};
   renderSide(); draw();
 });
@@ -424,6 +502,11 @@ cv.addEventListener("pointermove", e => {
     const s = doc.shapes[sel.i], a = -(s.rot || 0) * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
     const rx = sn(w[0]) - (s.x || 0), ry = sn(w[1]) - (s.y || 0);
     s.points[sel.pt] = [Math.round((rx * ca - ry * sa) * 100) / 100, Math.round((rx * sa + ry * ca) * 100) / 100];
+  } else if (sel.type === "shape" && multiSel.size > 1 && multiSel.has(sel.i)) {
+    for (const idx of multiSel) {
+      doc.shapes[idx].x = sn((o.shapes[idx].x || 0) + dx);
+      doc.shapes[idx].y = sn((o.shapes[idx].y || 0) + dy);
+    }
   } else if (sel.type === "shape") { doc.shapes[sel.i].x = sn((o.shapes[sel.i].x || 0) + dx); doc.shapes[sel.i].y = sn((o.shapes[sel.i].y || 0) + dy); }
   else if (sel.type === "prop") { doc.props[sel.i].x = sn((o.props[sel.i].x || 0) + dx); doc.props[sel.i].y = sn((o.props[sel.i].y || 0) + dy); }
   else if (sel.type === "object") { doc.objects[sel.i].x = sn((o.objects[sel.i].x || 0) + dx); doc.objects[sel.i].y = sn((o.objects[sel.i].y || 0) + dy); }
@@ -507,6 +590,13 @@ function renderSide() {
 }
 function selectionPanel() {
   const out = [];
+  if (multiSel.size > 1) {
+    out.push(h("h2", {textContent: `${multiSel.size} shapes selected`}));
+    out.push(h("div", {className: "note", textContent: "Drag any selected shape or use arrows to move the group. Shift+click to toggle."}));
+    out.push(h("div", {className: "pair"}, h("button", {textContent: "Mirror X", onclick: mirrorX}), h("button", {textContent: "Duplicate", onclick: dup})));
+    out.push(h("button", {textContent: "Delete Selected", onclick: del}));
+    return out;
+  }
   if (sel.type === "shape" || sel.type === "poly_pt") {
     const s = doc.shapes[sel.i];
     out.push(h("h2", {textContent: `Shape ${sel.i + 1}` + (sel.type === "poly_pt" ? ` (vertex ${sel.pt + 1})` : "")}));
@@ -646,19 +736,31 @@ function stagePanel() {
 function needsNative() {
   return (doc.objects || []).length > 0 || doc.shapes.some(s => !DATA_BEHAVIOURS.has(behaviourOf(s).type));
 }
-let bridge = null;
+let bridge = null, bridgeStages = [];
+function mirrorOneShape(s) {
+  const c = clone(s);
+  c.x = -(c.x || 0);
+  if (c.rot) c.rot = -c.rot;
+  if (c.kind === "wedge") c.mirror = !c.mirror;
+  if (c.kind === "polygon" && c.points) c.points = c.points.map(([px, py]) => [-px, py]);
+  if (c.behaviour && c.behaviour.dx) c.behaviour.dx = -c.behaviour.dx;
+  if (c.behaviour && c.behaviour.speed) c.behaviour.speed = -c.behaviour.speed;
+  return c;
+}
 function mirrorX() {
-  if (!sel) return;
+  if (!sel && !multiSel.size) return;
   commit();
-  if (sel.type === "shape" || sel.type === "poly_pt") {
-    const s = clone(doc.shapes[sel.i]);
-    s.x = -(s.x || 0);
-    if (s.rot) s.rot = -s.rot;
-    if (s.kind === "wedge") s.mirror = !s.mirror;
-    if (s.kind === "polygon" && s.points) s.points = s.points.map(([px, py]) => [-px, py]);
-    if (s.behaviour && s.behaviour.dx) s.behaviour.dx = -s.behaviour.dx;
-    if (s.behaviour && s.behaviour.speed) s.behaviour.speed = -s.behaviour.speed;
-    doc.shapes.push(s); sel = {type: "shape", i: doc.shapes.length - 1};
+  if (multiSel.size > 1) {
+    const added = [];
+    for (const idx of [...multiSel].sort((a, b) => a - b)) {
+      doc.shapes.push(mirrorOneShape(doc.shapes[idx]));
+      added.push(doc.shapes.length - 1);
+    }
+    multiSel.clear();
+    added.forEach(i => multiSel.add(i));
+    sel = {type: "shape", i: added[added.length - 1]};
+  } else if (sel.type === "shape" || sel.type === "poly_pt") {
+    doc.shapes.push(mirrorOneShape(doc.shapes[sel.i])); sel = {type: "shape", i: doc.shapes.length - 1};
   } else if (sel.type === "prop") {
     const p = clone(doc.props[sel.i]); p.x = -(p.x || 0); if (p.rot) p.rot = -p.rot;
     doc.props.push(p); sel = {type: "prop", i: doc.props.length - 1};
@@ -682,7 +784,17 @@ async function runBridge(endpoint, btn, statusEl) {
     const res = await fetch(endpoint, {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({doc, native: needsNative()})});
     const data = await res.json();
-    statusEl.textContent = data.ok ? (data.launched ? `Launched! (${data.zip})` : `Baked: ${data.zip}`) : `Error: ${data.error}`;
+    statusEl.replaceChildren();
+    if (data.ok) {
+      statusEl.append(data.launched ? `Launched! ` : `Baked! `);
+      if (data.slug) {
+        statusEl.append(h("a", {href: `/api/download?slug=${encodeURIComponent(data.slug)}`, download: `${data.slug}.zip`, textContent: `Download ${data.slug}.zip`}));
+      } else {
+        statusEl.append(data.zip || "");
+      }
+    } else {
+      statusEl.textContent = `Error: ${data.error}`;
+    }
   } catch (err) { statusEl.textContent = "Bridge error: " + err.message; }
   btn.disabled = false;
 }
@@ -694,6 +806,20 @@ function exportPanel() {
     if (navigator.clipboard) navigator.clipboard.writeText(cmd).then(() => { copyBtn.textContent = "Copied!"; setTimeout(() => copyBtn.textContent = "Copy command", 1200); });
   }});
   const out = [h("h2", {textContent: "Export for Melee Unlocked"})];
+  if (bridge && bridgeStages.length) {
+    const libPick = h("select");
+    bridgeStages.forEach(file => libPick.append(h("option", {value: file, textContent: file})));
+    const loadBtn = h("button", {textContent: "Load", onclick: async () => {
+      try {
+        const r = await fetch(`/api/stage?name=${encodeURIComponent(libPick.value)}`);
+        if (!r.ok) return;
+        const d = await r.json();
+        commit(); doc = Object.assign(clone(STARTER), {shapes: [], props: [], items: []}, d);
+        sel = null; multiSel.clear(); fit(); changed();
+      } catch (e) {}
+    }});
+    out.push(row("Library", libPick, loadBtn));
+  }
   if (bridge && bridge.has_iso) {
     const statusEl = h("div", {className: "note", textContent: `Local bridge connected (output: ${bridge.out}/)`});
     const bakeBtn = h("button", {className: "on", textContent: "Bake Now", onclick: () => runBridge("/api/bake", bakeBtn, statusEl)});
@@ -713,16 +839,29 @@ function exportPanel() {
   return out;
 }
 function dup() {
+  if (!sel && !multiSel.size) return;
   commit();
-  if (sel.type === "shape") { const s = clone(doc.shapes[sel.i]); s.x = (s.x || 0) + 10; s.y = (s.y || 0) + 10; doc.shapes.push(s); sel = {type: "shape", i: doc.shapes.length - 1}; }
-  if (sel.type === "prop") { const p = clone(doc.props[sel.i]); p.x = (p.x || 0) + 10; doc.props.push(p); sel = {type: "prop", i: doc.props.length - 1}; }
-  if (sel.type === "object") { const ob = clone(doc.objects[sel.i]); ob.x = (ob.x || 0) + 10; doc.objects.push(ob); sel = {type: "object", i: doc.objects.length - 1}; }
+  if (multiSel.size > 1) {
+    const added = [];
+    for (const idx of [...multiSel].sort((a, b) => a - b)) {
+      const s = clone(doc.shapes[idx]); s.x = (s.x || 0) + 10; s.y = (s.y || 0) + 10;
+      doc.shapes.push(s); added.push(doc.shapes.length - 1);
+    }
+    multiSel.clear();
+    added.forEach(i => multiSel.add(i));
+    sel = {type: "shape", i: added[added.length - 1]};
+  } else if (sel.type === "shape") { const s = clone(doc.shapes[sel.i]); s.x = (s.x || 0) + 10; s.y = (s.y || 0) + 10; doc.shapes.push(s); sel = {type: "shape", i: doc.shapes.length - 1}; }
+  else if (sel.type === "prop") { const p = clone(doc.props[sel.i]); p.x = (p.x || 0) + 10; doc.props.push(p); sel = {type: "prop", i: doc.props.length - 1}; }
+  else if (sel.type === "object") { const ob = clone(doc.objects[sel.i]); ob.x = (ob.x || 0) + 10; doc.objects.push(ob); sel = {type: "object", i: doc.objects.length - 1}; }
   changed();
 }
 function del() {
-  if (!sel) return;
+  if (!sel && !multiSel.size) return;
   commit();
-  if (sel.type === "shape") doc.shapes.splice(sel.i, 1);
+  if (multiSel.size > 1) {
+    for (const idx of [...multiSel].sort((a, b) => b - a)) doc.shapes.splice(idx, 1);
+    multiSel.clear();
+  } else if (sel.type === "shape") doc.shapes.splice(sel.i, 1);
   else if (sel.type === "prop") doc.props.splice(sel.i, 1);
   else if (sel.type === "object") { doc.objects.splice(sel.i, 1); if (!doc.objects.length) delete doc.objects; }
   else if (sel.type === "item") doc.items.splice(sel.i, 1);
@@ -733,7 +872,12 @@ function del() {
 // ---- header ----
 function setTool(t) { tool = t; poly = null; document.querySelectorAll("#tools button").forEach(b => b.classList.toggle("on", b.dataset.tool === t)); draw(); }
 document.querySelectorAll("#tools button").forEach(b => b.addEventListener("click", () => setTool(b.dataset.tool)));
-document.getElementById("bNew").onclick = () => { if (confirm("Start a new stage? Unsaved changes are lost.")) { commit(); doc = clone(STARTER); sel = null; fit(); changed(); } };
+document.getElementById("bNew").onclick = () => {
+  const key = document.getElementById("sPreset").value || "starter";
+  if (confirm(`Start a new "${PRESETS[key]?.name || "Starter"}" stage? Unsaved changes are lost.`)) {
+    commit(); doc = clone(PRESETS[key] || STARTER); sel = null; multiSel.clear(); fit(); changed();
+  }
+};
 document.getElementById("bOpen").onclick = () => document.getElementById("file").click();
 function unpackStageDoc(buf) {
   if (buf.byteLength !== 4096) throw new Error("Binary .stagedoc must be 4096 bytes");
@@ -809,7 +953,7 @@ document.getElementById("file").onchange = async e => {
     const buf = await f.arrayBuffer(), u8 = new Uint8Array(buf);
     const isBin = u8.length >= 4 && u8[0] === 0x53 && u8[1] === 0x54 && u8[2] === 0x47 && u8[3] === 0x31;
     const d = isBin ? unpackStageDoc(buf) : JSON.parse(new TextDecoder("utf-8").decode(buf));
-    commit(); doc = Object.assign(clone(STARTER), {shapes: [], props: [], items: []}, d); sel = null; fit(); changed();
+    commit(); doc = Object.assign(clone(STARTER), {shapes: [], props: [], items: []}, d); sel = null; multiSel.clear(); fit(); changed();
   } catch (err) { alert("Could not open stage file: " + err.message); }
   e.target.value = "";
 };
@@ -844,17 +988,21 @@ addEventListener("keydown", e => {
   if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
-  if ((e.ctrlKey || e.metaKey) && e.key === "d") { e.preventDefault(); if (sel) dup(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key === "d") { e.preventDefault(); if (sel || multiSel.size) dup(); return; }
   if (e.key === "Delete" || e.key === "Backspace") { del(); return; }
   if (e.key === "Enter" && tool === "polygon") { finishPoly(); return; }
-  if (e.key === "Escape") { poly = null; sel = null; setTool("select"); renderSide(); return; }
+  if (e.key === "Escape") { poly = null; sel = null; multiSel.clear(); setTool("select"); renderSide(); return; }
   if (e.key === "v") setTool("select");
   if (e.key === "p") togglePlay();
   if (e.key === "g") bSnap.click();
   if (e.key === "f") { fit(); draw(); }
   const step = e.shiftKey ? 10 : 1, nud = {ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step]}[e.key];
-  if (nud && sel) {
-    if (sel.type === "shape" || sel.type === "prop" || sel.type === "object") {
+  if (nud && (sel || multiSel.size)) {
+    if (multiSel.size > 1) {
+      e.preventDefault(); commit();
+      for (const idx of multiSel) { doc.shapes[idx].x = (doc.shapes[idx].x || 0) + nud[0]; doc.shapes[idx].y = (doc.shapes[idx].y || 0) + nud[1]; }
+      changed();
+    } else if (sel.type === "shape" || sel.type === "prop" || sel.type === "object") {
       e.preventDefault(); commit();
       const o = sel.type === "shape" ? doc.shapes[sel.i] : sel.type === "prop" ? doc.props[sel.i] : doc.objects[sel.i];
       o.x = (o.x || 0) + nud[0]; o.y = (o.y || 0) + nud[1]; changed();
@@ -870,7 +1018,15 @@ addEventListener("resize", resize);
 doc.items ||= []; doc.props ||= []; doc.shapes ||= [];
 resize(); fit(); renderSide(); draw();
 if (location.protocol === "http:" || location.protocol === "https:") {
-  fetch("/api/status").then(r => r.ok ? r.json() : null).then(d => { if (d && d.ok) { bridge = d; renderSide(); } }).catch(() => {});
+  fetch("/api/status").then(r => r.ok ? r.json() : null).then(d => {
+    if (d && d.ok) {
+      bridge = d;
+      fetch("/api/stages").then(r => r.ok ? r.json() : null).then(ls => {
+        if (ls && Array.isArray(ls.examples)) bridgeStages = ls.examples;
+        renderSide();
+      }).catch(() => renderSide());
+    }
+  }).catch(() => {});
 }
 </script>
 </body>
