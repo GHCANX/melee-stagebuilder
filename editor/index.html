@@ -709,7 +709,7 @@ function exportPanel() {
       ? "Uses native behaviours/objects: command includes --native for Melee Unlocked's Stage Builder module."
       : "Save the stage, then bake it with your own Melee 1.02 ISO (or run stagebuilder/serve.py for one-click Bake):"}),
     h("code", {id: "cmd", textContent: cmd}), copyBtn,
-    h("div", {className: "note", textContent: `Import exported/${slug}/${slug}.zip in Melee Unlocked: PC Settings (F1) > Mods > Import / Refresh, or add --launch path/to/melee_source.exe to try it at once.`}));
+    h("div", {className: "note", textContent: `Import exported/${slug}/${slug}.zip in Melee Unlocked: PC Settings (F1) > Mods > Import / Refresh, or add --launch /path/to/MeleeUnlocked to try it at once.`}));
   return out;
 }
 function dup() {
