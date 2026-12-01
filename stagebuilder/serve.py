@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Local bridge server for editor/index.html: one-click Bake and Bake & Launch from your browser.
+
+  python3 stagebuilder/serve.py --iso melee.iso [--melee path/to/melee_source.exe] [--port 8765]
+
+Binds to 127.0.0.1 only. Opens editor/index.html at http://127.0.0.1:<port>/ and exposes:
+  GET  /api/status   report whether --iso and --melee are configured
+  POST /api/bake     bake the StageDoc JSON body into exported/<slug>/
+  POST /api/launch   bake and launch Melee Unlocked with --mod-dir
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+EDITOR_HTML = os.path.join(REPO, "editor", "index.html")
+sys.path.insert(0, HERE)
+import iso as isolib  # noqa: E402
+import mu_export  # noqa: E402
+import stagedoc  # noqa: E402
+
+
+def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported"):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def _send_json(self, code, payload):
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            if self.path in ("/", "/index.html"):
+                with open(EDITOR_HTML, "rb") as f:
+                    raw = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if self.path == "/api/status":
+                self._send_json(200, {
+                    "ok": True,
+                    "has_iso": bool(iso_path or host_dat),
+                    "has_melee": bool(melee_exe and iso_path),
+                    "out": out_dir,
+                })
+                return
+            self.send_error(404)
+
+        def do_POST(self):
+            if self.path not in ("/api/bake", "/api/launch"):
+                self.send_error(404)
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length)
+            try:
+                req = json.loads(body.decode("utf-8"))
+                doc = req["doc"] if "doc" in req else req
+                native = bool(req.get("native", False))
+                mex = bool(req.get("mex", False))
+            except Exception as e:
+                self._send_json(400, {"ok": False, "error": f"bad JSON: {e}"})
+                return
+            if not iso_path and not host_dat:
+                self._send_json(400, {"ok": False, "error": "server started without --iso or --host-dat"})
+                return
+            try:
+                r = mu_export.export(doc, out_dir, host_dat=host_dat, iso_path=iso_path, mex=mex, native=native)
+            except (stagedoc.DocError, isolib.IsoError, Exception) as e:
+                self._send_json(400, {"ok": False, "error": str(e)})
+                return
+            launched = False
+            if self.path == "/api/launch":
+                if not (melee_exe and iso_path):
+                    self._send_json(400, {"ok": False, "error": "launch needs both --melee and --iso"})
+                    return
+                cmd = [melee_exe, "--iso", iso_path, "--mod-dir", r["files"]]
+                subprocess.Popen(cmd, cwd=os.path.dirname(os.path.abspath(melee_exe)))
+                launched = True
+            self._send_json(200, {
+                "ok": True,
+                "zip": r["zip"],
+                "files": r["files"],
+                "warnings": r["warnings"],
+                "launched": launched,
+            })
+
+    return Handler
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Serve editor/index.html with one-click Bake & Launch")
+    ap.add_argument("--iso", default=os.environ.get("MELEE_ISO"), help="path to your Melee NTSC 1.02 ISO")
+    ap.add_argument("--host-dat", help="pre-extracted host .dat (for testing without an ISO)")
+    ap.add_argument("--melee", help="path to Melee Unlocked executable (melee_source.exe / melee_source)")
+    ap.add_argument("-o", "--out", default="exported", help="output directory (default: exported/)")
+    ap.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default: 8765)")
+    a = ap.parse_args(argv)
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(a.iso, a.host_dat, a.melee, a.out))
+    print(f"Stage Builder running at http://127.0.0.1:{a.port}/  (Ctrl+C to stop)")
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        srv.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -98,6 +98,8 @@ typedef enum SbSelKind {
     SB_SEL_SHAPE = 1,
     SB_SEL_PROP = 2,
     SB_SEL_OBJECT = 3,
+    SB_SEL_SPAWN = 4,
+    SB_SEL_RESPAWN = 5,
 } SbSelKind;
 
 typedef struct SbEditor {
@@ -120,6 +122,8 @@ SB_API void sb_editor_step(SbEditor* ed, const SbEditorInput* in);
 SB_API bool sb_editor_undo(SbEditor* ed);
 SB_API int  sb_editor_save_json(const SbEditor* ed, const char* path);
 SB_API int  sb_editor_load_json(SbEditor* ed, const char* path);
+SB_API int  sb_editor_save_slot(const SbEditor* ed, const char* dir, uint32_t slot);
+SB_API int  sb_editor_load_slot(SbEditor* ed, const char* dir, uint32_t slot);
 SB_API int  sb_editor_hud_text(const SbEditor* ed, char* buf, uint32_t cap);
 SB_API int  sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap);
 

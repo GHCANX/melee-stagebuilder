@@ -143,6 +143,10 @@ class NativeModuleTests(unittest.TestCase):
         cls.lib.sb_editor_save_json.restype = ctypes.c_int
         cls.lib.sb_editor_load_json.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
         cls.lib.sb_editor_load_json.restype = ctypes.c_int
+        cls.lib.sb_editor_save_slot.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cls.lib.sb_editor_save_slot.restype = ctypes.c_int
+        cls.lib.sb_editor_load_slot.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cls.lib.sb_editor_load_slot.restype = ctypes.c_int
         cls.lib.sb_editor_hud_text.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
         cls.lib.sb_editor_hud_text.restype = ctypes.c_int
         cls.lib.sb_editor_build_sbb2.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
@@ -317,6 +321,13 @@ class NativeModuleTests(unittest.TestCase):
         sbb_buf2 = ctypes.create_string_buffer(4096)
         n2 = self.lib.sb_editor_build_sbb2(ed2, sbb_buf2, 4096)
         self.assertEqual(self.lib.sb_load_table(state, sbb_buf2.raw[:n2], n2), 2)
+
+        # Multi-slot save & reload
+        slot_dir = os.path.join(self.tmp, "slots")
+        os.makedirs(slot_dir, exist_ok=True)
+        self.assertEqual(self.lib.sb_editor_save_slot(ed, slot_dir.encode("utf-8"), 3), 0)
+        ed3 = ctypes.create_string_buffer(65536)
+        self.assertEqual(self.lib.sb_editor_load_slot(ed3, slot_dir.encode("utf-8"), 3), 2)
 
     def test_title_alpha_curve(self):
         self.assertEqual(self.lib.sb_title_alpha(0), 0)

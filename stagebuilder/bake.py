@@ -38,10 +38,12 @@ import stagedoc  # noqa: E402
 
 PLAN_FORMAT = "mu-stage-plan/1"
 
-# Hosts the baker can write into. Only Battlefield for now; the table keeps the gobj roles in one place.
+# Hosts the baker can write into.
 HOSTS = {
     "battlefield": dict(file="GrNBa.dat", static=0, movers=6, backgrounds=[1, 2, 4], single_player_bg=5,
                         label="Battlefield"),
+    "finaldestination": dict(file="GrNLa.dat", static=0, movers=3, backgrounds=[1], single_player_bg=1,
+                             label="Final Destination"),
 }
 
 # Melee's collision budget: mpIsland's visited[0x600] caps a stage at 1535 lines.
