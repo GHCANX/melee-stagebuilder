@@ -66,10 +66,10 @@ Stage building is supported directly inside Melee Unlocked (Linux & Windows):
 - **Tools**: `D-Pad Left / Right` cycles `box`, `wedge`, `circle`, `slab`, `prop`, `flipper`, `item spawner`.
 - **Edit selected shape**: C-Stick resizes (`w`/`h`), `L`/`R` rotates ±15°, `X` cycles solidity (or item kind), `Y` cycles behaviour (`none`/`move`/`spin`/`crumble`/`bounce`/`conveyor`/`breakable`), `D-Pad Down` cycles texture.
 - **Delete / Undo**: `B` deletes the selected item, or undoes when nothing is selected.
-- **Save & Live Test**: exiting edit mode writes a standard StageDoc JSON (`Mods/StageBuilder/ingame_stage.json`) and rebuilds the live `SBB2` behaviour table immediately.
+- **Save, Reload & Live Test**: exiting edit mode writes a standard StageDoc JSON (`Mods/StageBuilder/ingame_stage.json`) and rebuilds the live `SBB2` behaviour table immediately; `sb_on_init` reloads `Mods/StageBuilder/ingame_stage.json` automatically if present.
 
 ## Integrating into Melee Unlocked
 
 1. Copy `gr_stagebuilder.h`, `gr_stagebuilder.c`, `sb_editor.h`, `sb_editor.c`, and `mu_gr_stagebuilder.c` into `sourceport/game/mexstages/stagebuilder/` in your Melee Unlocked checkout.
-2. Melee Unlocked's CMake (`MU_MEX_STAGES`) automatically globs `mexstages/<dir>/*.c` and discovers the single-line `const MuGrStage mu_gr_stagebuilder = { ... };` descriptor at column 0 in `mu_gr_stagebuilder.c`.
-3. Compile with `-DMELEE_UNLOCKED_SOURCEPORT`. All runtime state lives inside `SbRuntimeCtx` (allocated once at stage init, zero per-frame heap allocations), keeping Slippi / YouGame rollback deterministic.
+2. Melee Unlocked's CMake (`MU_MEX_STAGES`, which defines `MU_NATIVE`) automatically globs `mexstages/<dir>/*.c` and discovers the single-line `const MuGrStage mu_gr_stagebuilder = { ... };` descriptor at column 0 in `mu_gr_stagebuilder.c` — no CMake edits required.
+3. All runtime state lives inside `SbRuntimeCtx` (allocated once at stage init, zero per-frame heap allocations), keeping Slippi / YouGame rollback deterministic.

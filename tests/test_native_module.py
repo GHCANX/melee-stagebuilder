@@ -141,6 +141,10 @@ class NativeModuleTests(unittest.TestCase):
         cls.lib.sb_editor_undo.restype = ctypes.c_bool
         cls.lib.sb_editor_save_json.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
         cls.lib.sb_editor_save_json.restype = ctypes.c_int
+        cls.lib.sb_editor_load_json.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        cls.lib.sb_editor_load_json.restype = ctypes.c_int
+        cls.lib.sb_editor_hud_text.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+        cls.lib.sb_editor_hud_text.restype = ctypes.c_int
         cls.lib.sb_editor_build_sbb2.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
         cls.lib.sb_editor_build_sbb2.restype = ctypes.c_int
 
@@ -292,6 +296,11 @@ class NativeModuleTests(unittest.TestCase):
         state = ctypes.create_string_buffer(8192)
         self.assertEqual(self.lib.sb_load_table(state, sbb_buf.raw[:nbytes], nbytes), 2)
 
+        # Verify HUD text renders active tool & counts while editing
+        hud_buf = ctypes.create_string_buffer(256)
+        self.assertGreater(self.lib.sb_editor_hud_text(ed, hud_buf, 256), 0)
+        self.assertIn(b"EDIT [FLIPPER]", hud_buf.value)
+
         # Save JSON to disk and verify bake.plan(..., native=True) succeeds with 0 warnings
         out_json = os.path.join(self.tmp, "ingame_stage.json")
         self.assertEqual(self.lib.sb_editor_save_json(ed, out_json.encode("utf-8")), 0)
@@ -301,6 +310,13 @@ class NativeModuleTests(unittest.TestCase):
         self.assertEqual(warn, [])
         self.assertEqual(plan["stats"]["native_behaviours"], 1)
         self.assertEqual(plan["stats"]["native_objects"], 1)
+
+        # Reload saved JSON into a fresh SbEditor and verify SBB2 output still has 2 entries
+        ed2 = ctypes.create_string_buffer(65536)
+        self.assertEqual(self.lib.sb_editor_load_json(ed2, out_json.encode("utf-8")), 2)
+        sbb_buf2 = ctypes.create_string_buffer(4096)
+        n2 = self.lib.sb_editor_build_sbb2(ed2, sbb_buf2, 4096)
+        self.assertEqual(self.lib.sb_load_table(state, sbb_buf2.raw[:n2], n2), 2)
 
     def test_title_alpha_curve(self):
         self.assertEqual(self.lib.sb_title_alpha(0), 0)

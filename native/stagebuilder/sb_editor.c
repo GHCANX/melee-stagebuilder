@@ -368,3 +368,179 @@ int sb_editor_save_json(const SbEditor* ed, const char* path) {
     fclose(f);
     return 0;
 }
+
+static int find_name_idx(const char* val, const char* const* table, int count) {
+    for (int i = 0; i < count; i++) {
+        if (strcmp(val, table[i]) == 0) return i;
+    }
+    return -1;
+}
+
+static bool json_extract_str(const char* obj, const char* key, char* out, size_t cap) {
+    char pat[48];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char* p = strstr(obj, pat);
+    if (!p) return false;
+    p = strchr(p + strlen(pat), ':');
+    if (!p) return false;
+    p = strchr(p + 1, '"');
+    if (!p) return false;
+    p++;
+    size_t n = 0;
+    while (*p && *p != '"' && n + 1 < cap) out[n++] = *p++;
+    out[n] = '\0';
+    return true;
+}
+
+static bool json_extract_num(const char* obj, const char* key, float* out) {
+    char pat[48];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char* p = strstr(obj, pat);
+    if (!p) return false;
+    p = strchr(p + strlen(pat), ':');
+    if (!p) return false;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    float v = 0.0f;
+    if (sscanf(p, "%f", &v) != 1) return false;
+    *out = v;
+    return true;
+}
+
+static bool json_extract_bool(const char* obj, const char* key, bool* out) {
+    char pat[48];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char* p = strstr(obj, pat);
+    if (!p) return false;
+    p = strchr(p + strlen(pat), ':');
+    if (!p) return false;
+    p++;
+    while (*p == ' ' || *p == '\t') p++;
+    if (strncmp(p, "true", 4) == 0) { *out = true; return true; }
+    if (strncmp(p, "false", 5) == 0) { *out = false; return true; }
+    return false;
+}
+
+int sb_editor_load_json(SbEditor* ed, const char* path) {
+    if (!ed || !path) return -1;
+    FILE* f = fopen(path, "rb");
+    if (!f) return -1;
+    char buf[32768];
+    size_t nread = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[nread] = '\0';
+
+    char name[24] = "InGame Stage";
+    json_extract_str(buf, "name", name, sizeof(name));
+    sb_editor_init(ed, name);
+    bool tc = true;
+    if (json_extract_bool(buf, "title_card", &tc)) ed->doc.title_card = tc ? 1u : 0u;
+
+    /* Parse shapes array (one JSON object per line as written by sb_editor_save_json). */
+    const char* shapes_sec = strstr(buf, "\"shapes\"");
+    const char* props_sec = strstr(buf, "\"props\"");
+    const char* objs_sec = strstr(buf, "\"objects\"");
+    if (shapes_sec) {
+        ed->doc.shape_count = 0;
+        const char* end = props_sec ? props_sec : (objs_sec ? objs_sec : buf + nread);
+        const char* cur = strchr(shapes_sec, '[');
+        while (cur && cur < end && ed->doc.shape_count < SB_ED_MAX_SHAPES) {
+            const char* ob = strchr(cur, '{');
+            if (!ob || ob >= end) break;
+            /* Match closing brace accounting for nested "behaviour": {...}. */
+            int depth = 0;
+            const char* p = ob;
+            while (p < end && *p) {
+                if (*p == '{') depth++;
+                else if (*p == '}') { if (--depth == 0) break; }
+                p++;
+            }
+            if (depth != 0 || p >= end) break;
+            char item[512];
+            size_t ilen = (size_t)(p - ob + 1);
+            if (ilen >= sizeof(item)) ilen = sizeof(item) - 1;
+            memcpy(item, ob, ilen);
+            item[ilen] = '\0';
+
+            SbEdShape* s = &ed->doc.shapes[ed->doc.shape_count++];
+            memset(s, 0, sizeof(*s));
+            s->solidity = 1; s->w = 40.0f; s->h = 20.0f;
+            char tmp[32];
+            int idx;
+            if (json_extract_str(item, "kind", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_kinds, 4)) >= 0) s->kind = (uint8_t)idx;
+            if (json_extract_str(item, "solidity", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_solidity, 3)) >= 0) s->solidity = (uint8_t)idx;
+            if (json_extract_str(item, "texture", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_textures, 16)) >= 0) s->texture = (uint8_t)idx;
+            json_extract_num(item, "x", &s->x);
+            json_extract_num(item, "y", &s->y);
+            json_extract_num(item, "w", &s->w);
+            json_extract_num(item, "h", &s->h);
+            json_extract_num(item, "rot", &s->rot_deg);
+            bool bval = false;
+            if (json_extract_bool(item, "ledges", &bval) && bval) s->flags |= 1u;
+            if (json_extract_bool(item, "mirror", &bval) && bval) s->flags |= 2u;
+            const char* bh = strstr(item, "\"behaviour\"");
+            if (bh && json_extract_str(bh, "type", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_behaviours, 7)) >= 0) {
+                s->behav_kind = (uint8_t)idx;
+                float fv = 0.0f;
+                if (json_extract_num(bh, "period", &fv)) s->behav_period = (uint16_t)fv;
+                if (s->behav_kind == SB_BH_MOVE) { json_extract_num(bh, "dx", &s->behav_a); json_extract_num(bh, "dy", &s->behav_b); }
+                else if (s->behav_kind == SB_BH_SPIN) { if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? 1u : 0u; }
+                else if (s->behav_kind == SB_BH_BOUNCE) json_extract_num(bh, "power", &s->behav_a);
+                else if (s->behav_kind == SB_BH_CONVEYOR) json_extract_num(bh, "speed", &s->behav_a);
+            }
+            cur = p + 1;
+        }
+    }
+
+    if (objs_sec) {
+        ed->doc.obj_count = 0;
+        const char* end = buf + nread;
+        const char* cur = strchr(objs_sec, '[');
+        while (cur && cur < end && ed->doc.obj_count < SB_ED_MAX_OBJECTS) {
+            const char* ob = strchr(cur, '{');
+            if (!ob || ob >= end) break;
+            const char* cl = strchr(ob, '}');
+            if (!cl || cl >= end) break;
+            char item[256];
+            size_t ilen = (size_t)(cl - ob + 1);
+            if (ilen >= sizeof(item)) ilen = sizeof(item) - 1;
+            memcpy(item, ob, ilen);
+            item[ilen] = '\0';
+
+            SbEdObject* o = &ed->doc.objects[ed->doc.obj_count++];
+            memset(o, 0, sizeof(*o));
+            char tmp[32];
+            int idx;
+            if (json_extract_str(item, "kind", tmp, sizeof(tmp)) && strcmp(tmp, "item") == 0) o->kind = SB_OBJ_ITEM;
+            if (json_extract_str(item, "item", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_items, 35)) >= 0) o->item_kind = (uint8_t)idx;
+            float resp = 10.0f;
+            if (json_extract_num(item, "respawn", &resp)) o->period = (uint16_t)(resp * 60.0f + 0.5f);
+            json_extract_num(item, "x", &o->x);
+            json_extract_num(item, "y", &o->y);
+            cur = cl + 1;
+        }
+    }
+    return (int)ed->doc.shape_count;
+}
+
+int sb_editor_hud_text(const SbEditor* ed, char* buf, uint32_t cap) {
+    static const char* const k_tools[] = { "BOX", "WEDGE", "CIRCLE", "SLAB", "PROP", "FLIPPER", "ITEM" };
+    if (!ed || !buf || cap == 0) return -1;
+    if (!ed->active) {
+        buf[0] = '\0';
+        return 0;
+    }
+    const char* tool_name = k_tools[ed->tool % SB_TOOL_COUNT];
+    if (ed->sel_kind == SB_SEL_SHAPE && ed->sel_index >= 0 && ed->sel_index < (int32_t)ed->doc.shape_count) {
+        const SbEdShape* s = &ed->doc.shapes[ed->sel_index];
+        return snprintf(buf, cap,
+            "EDIT [%s] (%.0f,%.0f) SNAP:%s | SHAPE#%d %s %s %s BH:%s (%.0fx%.0f %.0fdeg)",
+            tool_name, ed->cursor_x, ed->cursor_y, ed->snap ? "ON" : "OFF",
+            ed->sel_index + 1, k_kinds[s->kind % 4u], k_solidity[s->solidity % 3u],
+            k_textures[s->texture % 16u], k_behaviours[s->behav_kind % 7u], s->w, s->h, s->rot_deg);
+    }
+    return snprintf(buf, cap,
+        "EDIT [%s] (%.0f,%.0f) SNAP:%s | %u SHAPES %u PROPS %u OBJS | A:Place B:Del/Undo Start:Play",
+        tool_name, ed->cursor_x, ed->cursor_y, ed->snap ? "ON" : "OFF",
+        ed->doc.shape_count, ed->doc.prop_count, ed->doc.obj_count);
+}
