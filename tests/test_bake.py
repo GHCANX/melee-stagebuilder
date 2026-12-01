@@ -217,6 +217,21 @@ class Format(unittest.TestCase):
             finally:
                 os.remove(path)
 
+    def test_resolve_melee_exe_os_agnostic(self):
+        import tempfile
+        import mu_export
+        with tempfile.TemporaryDirectory() as d:
+            linux_bin = os.path.join(d, "melee_source")
+            with open(linux_bin, "wb") as f:
+                f.write(b"")
+            self.assertEqual(mu_export.resolve_melee_exe(d), os.path.abspath(linux_bin))
+            self.assertEqual(mu_export.resolve_melee_exe(linux_bin), os.path.abspath(linux_bin))
+        with tempfile.TemporaryDirectory() as d:
+            win_bin = os.path.join(d, "melee_source.exe")
+            with open(win_bin, "wb") as f:
+                f.write(b"")
+            self.assertEqual(mu_export.resolve_melee_exe(d), os.path.abspath(win_bin))
+
 
 if __name__ == "__main__":
     unittest.main()

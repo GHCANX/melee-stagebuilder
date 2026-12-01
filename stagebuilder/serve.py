@@ -99,15 +99,22 @@ def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Serve editor/index.html with one-click Bake & Launch")
-    ap.add_argument("--iso", default=os.environ.get("MELEE_ISO"), help="path to your Melee NTSC 1.02 ISO")
+    ap = argparse.ArgumentParser(description="Serve editor/index.html with one-click Bake & Launch (Linux/macOS/Windows)")
+    ap.add_argument("--iso", default=os.environ.get("MELEE_ISO"), help="path to your Melee NTSC 1.02 ISO ($MELEE_ISO)")
     ap.add_argument("--host-dat", help="pre-extracted host .dat (for testing without an ISO)")
-    ap.add_argument("--melee", help="path to Melee Unlocked executable (melee_source.exe / melee_source)")
+    ap.add_argument("--melee", default=os.environ.get("MELEE_UNLOCKED"),
+                    help="path to Melee Unlocked binary (melee_source / melee_source.exe) or install folder ($MELEE_UNLOCKED)")
     ap.add_argument("-o", "--out", default="exported", help="output directory (default: exported/)")
     ap.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default: 8765)")
+    ap.add_argument("--open", action="store_true", help="open the editor in your default browser")
     a = ap.parse_args(argv)
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(a.iso, a.host_dat, a.melee, a.out))
-    print(f"Stage Builder running at http://127.0.0.1:{a.port}/  (Ctrl+C to stop)")
+    melee_exe = mu_export.resolve_melee_exe(a.melee) if a.melee else None
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(a.iso, a.host_dat, melee_exe, a.out))
+    url = f"http://127.0.0.1:{a.port}/"
+    print(f"Stage Builder running at {url}  (Ctrl+C to stop)")
+    if a.open:
+        import webbrowser
+        webbrowser.open(url)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

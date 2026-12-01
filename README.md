@@ -29,17 +29,19 @@ Static Recomp and in Dolphin.
 3. In Melee Unlocked, open PC Settings (F1), go to **Mods**, choose **Import / Refresh**, and pick
    `exported/my_stage/my_stage.zip`. Restart when it asks, then choose Battlefield.
 
-To try a stage straight away instead, launch Melee Unlocked with it loaded as a mod layer:
+To try a stage straight away instead, launch Melee Unlocked with it loaded as a mod layer (pass your Melee Unlocked folder or binary — `melee_source` on Linux/macOS, `melee_source.exe` on Windows):
 
 ```bash
-python3 stagebuilder/mu_export.py my_stage.json --iso melee.iso --launch "C:/Games/MeleeUnlocked/melee_source.exe"
+python3 stagebuilder/mu_export.py my_stage.json --iso path/to/melee.iso --launch path/to/MeleeUnlocked
 ```
 
 Or run the local browser bridge for one-click **Bake Now** / **Bake & Launch** right inside the editor:
 
 ```bash
-python3 stagebuilder/serve.py --iso melee.iso --melee "C:/Games/MeleeUnlocked/melee_source.exe"
+./stagebuilder.sh --iso path/to/melee.iso --melee path/to/MeleeUnlocked --open
 ```
+
+(On Windows, use `stagebuilder.bat` or `python stagebuilder/serve.py ...`.)
 
 Both **Battlefield (`GrNBa.dat`)** and **Final Destination (`GrNLa.dat`)** are supported as host stages.
 
