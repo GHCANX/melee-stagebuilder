@@ -35,6 +35,14 @@ To try a stage straight away instead, launch Melee Unlocked with it loaded as a 
 python3 stagebuilder/mu_export.py my_stage.json --iso melee.iso --launch "C:/Games/MeleeUnlocked/melee_source.exe"
 ```
 
+Or run the local browser bridge for one-click **Bake Now** / **Bake & Launch** right inside the editor:
+
+```bash
+python3 stagebuilder/serve.py --iso melee.iso --melee "C:/Games/MeleeUnlocked/melee_source.exe"
+```
+
+Both **Battlefield (`GrNBa.dat`)** and **Final Destination (`GrNLa.dat`)** are supported as host stages.
+
 ### What you get
 
 `exported/<name>/` holds:

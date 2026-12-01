@@ -292,6 +292,18 @@ function draw() {
       ctx.lineWidth = isSel ? 3 * d : 1.5 * d;
       ctx.strokeStyle = isSel ? css("--sel") : (s.solidity === "platform" ? "rgba(255,255,255,0.9)" : rgb(col, 0.55));
       ctx.setLineDash(s.solidity === "platform" ? [6 * d, 4 * d] : []); ctx.stroke(); ctx.setLineDash([]);
+      if (s.ledges && (s.solidity || "solid") === "solid" && o.length >= 2) {
+        ctx.strokeStyle = "#22c55e"; ctx.lineWidth = 3 * d;
+        for (let ei = 0; ei < o.length; ei++) {
+          const p0 = o[ei], p1 = o[(ei + 1) % o.length];
+          if (lineKind(p1[0] - p0[0], p1[1] - p0[1]) === 1) {
+            for (const q of [p0, p1]) {
+              const [lx, ly] = toScreen(q[0], q[1]);
+              ctx.beginPath(); ctx.arc(lx, ly, 3.5 * d, 0, 7); ctx.stroke();
+            }
+          }
+        }
+      }
       const b = behaviourOf(s);
       if (b.type === "crumble" || b.type === "bounce" || b.type === "conveyor" || b.type === "breakable") {
         const [cx, cy] = toScreen(s.x || 0, s.y || 0);
@@ -543,7 +555,11 @@ function selectionPanel() {
       out.push(h("div", {className: "note", textContent: "Shakes for 90 frames when stood on, falls, then regrows after 240 frames. Requires --native export."}));
     }
     out.push(h("div", {className: "note", textContent: "Move and spin bake into looping joint animations: rollback-safe, and drawn smoothly at unlocked frame rates."}));
-    out.push(h("div", {className: "pair"}, h("button", {textContent: "Duplicate", onclick: dup}), h("button", {textContent: "Delete", onclick: del})));
+    out.push(h("div", {className: "pair"}, h("button", {textContent: "Mirror X", onclick: mirrorX}), h("button", {textContent: "Duplicate", onclick: dup})));
+    out.push(h("div", {className: "pair"},
+      h("button", {textContent: "Send Back", onclick: () => reorder(-1)}),
+      h("button", {textContent: "Bring Front", onclick: () => reorder(1)})));
+    out.push(h("button", {textContent: "Delete", onclick: del}));
   } else if (sel.type === "prop") {
     const p = doc.props[sel.i];
     out.push(h("h2", {textContent: `Prop ${sel.i + 1}`}));
@@ -552,7 +568,8 @@ function selectionPanel() {
     out.push(row("Position", num(() => p.x || 0, v => p.x = v), num(() => p.y || 0, v => p.y = v)));
     out.push(row("Scale / rot°", num(() => p.scale || 1, v => p.scale = Math.min(8, Math.max(0.25, v)), 0.05), num(() => p.rot || 0, v => p.rot = v, 5)));
     out.push(row("z", num(() => p.z || 0, v => p.z = v, 5)));
-    out.push(h("div", {className: "pair"}, h("button", {textContent: "Duplicate", onclick: dup}), h("button", {textContent: "Delete", onclick: del})));
+    out.push(h("div", {className: "pair"}, h("button", {textContent: "Mirror X", onclick: mirrorX}), h("button", {textContent: "Duplicate", onclick: dup})));
+    out.push(h("button", {textContent: "Delete", onclick: del}));
   } else if (sel.type === "object") {
     const ob = doc.objects[sel.i];
     out.push(h("h2", {textContent: `Object ${sel.i + 1}`}));
@@ -565,7 +582,8 @@ function selectionPanel() {
       out.push(row("Respawn (s)", num(() => ob.respawn ?? 10, v => ob.respawn = Math.max(0, v), 1)));
     }
     out.push(h("div", {className: "note", textContent: "Requires --native export (Melee Unlocked native Stage Builder module)."}));
-    out.push(h("div", {className: "pair"}, h("button", {textContent: "Duplicate", onclick: dup}), h("button", {textContent: "Delete", onclick: del})));
+    out.push(h("div", {className: "pair"}, h("button", {textContent: "Mirror X", onclick: mirrorX}), h("button", {textContent: "Duplicate", onclick: dup})));
+    out.push(h("button", {textContent: "Delete", onclick: del}));
   } else if (sel.type === "item") {
     out.push(h("h2", {textContent: `Item spawn ${sel.i + 1}`}), h("button", {textContent: "Delete", onclick: del}));
   } else {
@@ -576,7 +594,8 @@ function selectionPanel() {
 function stagePanel() {
   const out = [h("h2", {textContent: "Stage"})];
   out.push(row("Name", txt(() => doc.name, v => doc.name = v.slice(0, 23))));
-  out.push(row("Host", sel_(["battlefield"], () => doc.host || "battlefield", v => doc.host = v, ["Battlefield (GrNBa)"])));
+  out.push(row("Host", sel_(["battlefield", "finaldestination"], () => doc.host || "battlefield", v => doc.host = v,
+    ["Battlefield (GrNBa)", "Final Destination (GrNLa)"])));
   out.push(row("Music", sel_(MUSIC, () => typeof doc.music === "number" ? MUSIC[doc.music] : (doc.music || "mutecity"), v => doc.music = v, MUSIC_LABEL)));
   out.push(row("Light", sel_(Object.keys(LIGHTS), () => typeof doc.light === "string" ? doc.light : "day", v => doc.light = v)));
   out.push(row("Title card", chk(() => doc.title_card !== false, v => doc.title_card = v)));
@@ -586,7 +605,7 @@ function stagePanel() {
     out.push(row(i === 0 ? "Backgrounds" : "", sel_(opts, () => bgs[i] || "(none)", v => {
       const list = (doc.backgrounds || bgs).slice(); if (v === "(none)") list.splice(i); else list[i] = v; doc.backgrounds = list.filter(Boolean); delete doc.background; })));
   }
-  out.push(h("div", {className: "note", textContent: "The host switches between up to three backgrounds during a match. \"host\" keeps Battlefield's own."}));
+  out.push(h("div", {className: "note", textContent: "Battlefield cycles up to 3 backgrounds; Final Destination uses 1 (\"host\" keeps the host's own)."}));
   const wide = (label, el) => h("div", {className: "row wide"}, h("label", {textContent: label}), el);
   out.push(wide("Camera bounds: left, right, top, bottom", quad(doc.camera, ["left", "right", "top", "bottom"])));
   out.push(wide("Blast zone: left, right, top, bottom", quad(doc.blast, ["left", "right", "top", "bottom"])));
@@ -627,6 +646,46 @@ function stagePanel() {
 function needsNative() {
   return (doc.objects || []).length > 0 || doc.shapes.some(s => !DATA_BEHAVIOURS.has(behaviourOf(s).type));
 }
+let bridge = null;
+function mirrorX() {
+  if (!sel) return;
+  commit();
+  if (sel.type === "shape" || sel.type === "poly_pt") {
+    const s = clone(doc.shapes[sel.i]);
+    s.x = -(s.x || 0);
+    if (s.rot) s.rot = -s.rot;
+    if (s.kind === "wedge") s.mirror = !s.mirror;
+    if (s.kind === "polygon" && s.points) s.points = s.points.map(([px, py]) => [-px, py]);
+    if (s.behaviour && s.behaviour.dx) s.behaviour.dx = -s.behaviour.dx;
+    if (s.behaviour && s.behaviour.speed) s.behaviour.speed = -s.behaviour.speed;
+    doc.shapes.push(s); sel = {type: "shape", i: doc.shapes.length - 1};
+  } else if (sel.type === "prop") {
+    const p = clone(doc.props[sel.i]); p.x = -(p.x || 0); if (p.rot) p.rot = -p.rot;
+    doc.props.push(p); sel = {type: "prop", i: doc.props.length - 1};
+  } else if (sel.type === "object") {
+    const ob = clone(doc.objects[sel.i]); ob.x = -(ob.x || 0);
+    doc.objects.push(ob); sel = {type: "object", i: doc.objects.length - 1};
+  }
+  changed();
+}
+function reorder(dir) {
+  if (!sel || (sel.type !== "shape" && sel.type !== "poly_pt")) return;
+  const i = sel.i, j = i + dir;
+  if (j < 0 || j >= doc.shapes.length) return;
+  commit();
+  const tmp = doc.shapes[i]; doc.shapes[i] = doc.shapes[j]; doc.shapes[j] = tmp;
+  sel = {type: "shape", i: j}; changed();
+}
+async function runBridge(endpoint, btn, statusEl) {
+  btn.disabled = true; statusEl.textContent = "Baking...";
+  try {
+    const res = await fetch(endpoint, {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({doc, native: needsNative()})});
+    const data = await res.json();
+    statusEl.textContent = data.ok ? (data.launched ? `Launched! (${data.zip})` : `Baked: ${data.zip}`) : `Error: ${data.error}`;
+  } catch (err) { statusEl.textContent = "Bridge error: " + err.message; }
+  btn.disabled = false;
+}
 function exportPanel() {
   const slug = (doc.name || "stage").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "stage";
   const natFlag = needsNative() ? " --native" : "";
@@ -634,12 +693,24 @@ function exportPanel() {
   const copyBtn = h("button", {textContent: "Copy command", onclick: () => {
     if (navigator.clipboard) navigator.clipboard.writeText(cmd).then(() => { copyBtn.textContent = "Copied!"; setTimeout(() => copyBtn.textContent = "Copy command", 1200); });
   }});
-  return [h("h2", {textContent: "Export for Melee Unlocked"}),
+  const out = [h("h2", {textContent: "Export for Melee Unlocked"})];
+  if (bridge && bridge.has_iso) {
+    const statusEl = h("div", {className: "note", textContent: `Local bridge connected (output: ${bridge.out}/)`});
+    const bakeBtn = h("button", {className: "on", textContent: "Bake Now", onclick: () => runBridge("/api/bake", bakeBtn, statusEl)});
+    const btns = [bakeBtn];
+    if (bridge.has_melee) {
+      const launchBtn = h("button", {textContent: "Bake & Launch", onclick: () => runBridge("/api/launch", launchBtn, statusEl)});
+      btns.push(launchBtn);
+    }
+    out.push(h("div", {className: "pair"}, ...btns), statusEl);
+  }
+  out.push(
     h("div", {className: "note", textContent: needsNative()
       ? "Uses native behaviours/objects: command includes --native for Melee Unlocked's Stage Builder module."
-      : "Save the stage, then bake it with your own Melee 1.02 ISO:"}),
+      : "Save the stage, then bake it with your own Melee 1.02 ISO (or run stagebuilder/serve.py for one-click Bake):"}),
     h("code", {id: "cmd", textContent: cmd}), copyBtn,
-    h("div", {className: "note", textContent: `Import exported/${slug}/${slug}.zip in Melee Unlocked: PC Settings (F1) > Mods > Import / Refresh, or add --launch path/to/melee_source.exe to try it at once on Battlefield.`})];
+    h("div", {className: "note", textContent: `Import exported/${slug}/${slug}.zip in Melee Unlocked: PC Settings (F1) > Mods > Import / Refresh, or add --launch path/to/melee_source.exe to try it at once.`}));
+  return out;
 }
 function dup() {
   commit();
@@ -798,6 +869,9 @@ addEventListener("keydown", e => {
 addEventListener("resize", resize);
 doc.items ||= []; doc.props ||= []; doc.shapes ||= [];
 resize(); fit(); renderSide(); draw();
+if (location.protocol === "http:" || location.protocol === "https:") {
+  fetch("/api/status").then(r => r.ok ? r.json() : null).then(d => { if (d && d.ok) { bridge = d; renderSide(); } }).catch(() => {});
+}
 </script>
 </body>
 </html>

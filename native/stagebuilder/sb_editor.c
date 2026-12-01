@@ -77,6 +77,18 @@ bool sb_editor_undo(SbEditor* ed) {
 }
 
 static void hit_test(SbEditor* ed, float x, float y) {
+    for (int i = 0; i < 4; i++) {
+        if (fabsf(ed->doc.spawns[i][0] - x) <= 8.0f && fabsf(ed->doc.spawns[i][1] - y) <= 8.0f) {
+            ed->sel_kind = SB_SEL_SPAWN;
+            ed->sel_index = i;
+            return;
+        }
+    }
+    if (fabsf(ed->doc.respawn[0] - x) <= 8.0f && fabsf(ed->doc.respawn[1] - y) <= 8.0f) {
+        ed->sel_kind = SB_SEL_RESPAWN;
+        ed->sel_index = 0;
+        return;
+    }
     for (int i = (int)ed->doc.obj_count - 1; i >= 0; i--) {
         if (fabsf(ed->doc.objects[i].x - x) <= 10.0f && fabsf(ed->doc.objects[i].y - y) <= 10.0f) {
             ed->sel_kind = SB_SEL_OBJECT;
@@ -178,6 +190,8 @@ void sb_editor_step(SbEditor* ed, const SbEditorInput* in) {
         if (ed->sel_kind == SB_SEL_SHAPE) { ed->doc.shapes[ed->sel_index].x = gx; ed->doc.shapes[ed->sel_index].y = gy; }
         else if (ed->sel_kind == SB_SEL_PROP) { ed->doc.props[ed->sel_index].x = gx; ed->doc.props[ed->sel_index].y = gy; }
         else if (ed->sel_kind == SB_SEL_OBJECT) { ed->doc.objects[ed->sel_index].x = gx; ed->doc.objects[ed->sel_index].y = gy; }
+        else if (ed->sel_kind == SB_SEL_SPAWN && ed->sel_index < 4) { ed->doc.spawns[ed->sel_index][0] = gx; ed->doc.spawns[ed->sel_index][1] = gy; }
+        else if (ed->sel_kind == SB_SEL_RESPAWN) { ed->doc.respawn[0] = gx; ed->doc.respawn[1] = gy; }
     }
 
     /* A: release grab, or select+grab under cursor, or place new item. */
@@ -492,6 +506,37 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
         }
     }
 
+    if (props_sec) {
+        ed->doc.prop_count = 0;
+        const char* end = objs_sec ? objs_sec : buf + nread;
+        const char* cur = strchr(props_sec, '[');
+        while (cur && cur < end && ed->doc.prop_count < SB_ED_MAX_PROPS) {
+            const char* ob = strchr(cur, '{');
+            if (!ob || ob >= end) break;
+            const char* cl = strchr(ob, '}');
+            if (!cl || cl >= end) break;
+            char item[256];
+            size_t ilen = (size_t)(cl - ob + 1);
+            if (ilen >= sizeof(item)) ilen = sizeof(item) - 1;
+            memcpy(item, ob, ilen);
+            item[ilen] = '\0';
+
+            SbEdProp* pr = &ed->doc.props[ed->doc.prop_count++];
+            memset(pr, 0, sizeof(*pr));
+            pr->scale = 1.0f;
+            char tmp[32];
+            int idx;
+            if (json_extract_str(item, "kind", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_props, 8)) >= 0) pr->kind = (uint8_t)idx;
+            bool bval = false;
+            if (json_extract_bool(item, "solid", &bval)) pr->solid = bval ? 1u : 0u;
+            json_extract_num(item, "x", &pr->x);
+            json_extract_num(item, "y", &pr->y);
+            json_extract_num(item, "scale", &pr->scale);
+            json_extract_num(item, "rot", &pr->rot_deg);
+            cur = cl + 1;
+        }
+    }
+
     if (objs_sec) {
         ed->doc.obj_count = 0;
         const char* end = buf + nread;
@@ -521,6 +566,20 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
         }
     }
     return (int)ed->doc.shape_count;
+}
+
+int sb_editor_save_slot(const SbEditor* ed, const char* dir, uint32_t slot) {
+    char path[512];
+    if (!ed || !dir) return -1;
+    snprintf(path, sizeof(path), "%s/slot_%u.json", dir, slot);
+    return sb_editor_save_json(ed, path);
+}
+
+int sb_editor_load_slot(SbEditor* ed, const char* dir, uint32_t slot) {
+    char path[512];
+    if (!ed || !dir) return -1;
+    snprintf(path, sizeof(path), "%s/slot_%u.json", dir, slot);
+    return sb_editor_load_json(ed, path);
 }
 
 int sb_editor_hud_text(const SbEditor* ed, char* buf, uint32_t cap) {

@@ -29,6 +29,7 @@ static class Bake
     static readonly Dictionary<string, HostRoles> Hosts = new()
     {
         ["battlefield"] = new(0, 6, new[] { 1, 2, 4 }, 5, 7),
+        ["finaldestination"] = new(0, 3, new[] { 1 }, 1, 10),
     };
 
     public static void Run(string baseDat, string planPath, string outPath)
