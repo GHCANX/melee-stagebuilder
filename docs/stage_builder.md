@@ -160,8 +160,9 @@ its data natively. What matters for a stage builder:
 **Bringing back crumble, bounce and conveyor.** These need stage code on the Source Port. The way that fits
 Melee Unlocked's own architecture is a native `MuGrStage` descriptor contributed to Melee Unlocked
 (`sourceport/game/mexstages/stagebuilder/`): C written against the decomp headers, reading per-shape behaviour
-parameters from a table in the stage file. An m-ex `grFunction` build of the same code would serve the Static
-Recomp and Dolphin. Neither exists yet.
+parameters from a table in the stage file. A standalone, rollback-safe C prototype and binary table spec
+(`SBB1`) live in [`native/stagebuilder/`](../native/stagebuilder/README.md). An m-ex `grFunction` build of
+the same code would serve the Static Recomp and Dolphin.
 
 ## StageDoc JSON (Melee Unlocked edition)
 

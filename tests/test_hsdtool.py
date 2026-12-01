@@ -52,6 +52,35 @@ class HsdtoolRoundTrip(unittest.TestCase):
         self.assertTrue(os.path.exists(dst))
         self.assertTrue(mu_export.same_file(dst, r["baked"]))
 
+    def test_ground_param_settings(self):
+        doc = {
+            "name": "Param Test",
+            "music": "finaldestination",
+            "item_rates": {"bob_omb": 15, "poke_ball": 8, "tomato": 0},
+            "camera_distance": [160, 950],
+            "shapes": [{"kind": "box", "x": 0, "y": -10, "w": 120, "h": 20, "ledges": True}],
+        }
+        r = mu_export.export(doc, os.path.join(self.tmp, "out3"), host_dat=self.base)
+        plan_path = os.path.join(r["out"], mu_export.slugify(r["plan"]["name"]) + ".plan.json")
+        res = subprocess.run([self.dotnet, mu_export.HSDTOOL_DLL, "verify", r["baked"], plan_path],
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_native_mode_sbb2_round_trip(self):
+        doc = mu_export.load_doc(os.path.join(REPO, "examples", "behaviours.json"))
+        doc["objects"] = [
+            {"kind": "flipper", "x": -30, "y": 40},
+            {"kind": "item", "item": "bob_omb", "respawn": 8, "x": 30, "y": 40},
+        ]
+        r = mu_export.export(doc, os.path.join(self.tmp, "out_native"), host_dat=self.base, mex=True, native=True)
+        self.assertEqual(r["warnings"], [])
+        self.assertEqual(r["plan"]["stats"]["native_behaviours"], 3)
+        self.assertEqual(r["plan"]["stats"]["native_objects"], 2)
+        plan_path = os.path.join(r["out"], mu_export.slugify(r["plan"]["name"]) + ".plan.json")
+        res = subprocess.run([self.dotnet, mu_export.HSDTOOL_DLL, "verify", r["baked"], plan_path],
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

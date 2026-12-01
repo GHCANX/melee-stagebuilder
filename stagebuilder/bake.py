@@ -66,7 +66,7 @@ BACKGROUNDS = ["sky", "space", "sunset", "night", "host"]
 DATA_BEHAVIOURS = {"none", "move", "spin"}
 
 # The MU edition has no fixed-size buffer: limits come from the collision budget instead.
-LIMITS = dict(max_shapes=512, max_props=256, max_items=MAX_ITEM_SPAWNS, max_poly=512, max_poly_points=64)
+LIMITS = dict(max_shapes=512, max_props=256, max_items=MAX_ITEM_SPAWNS, max_poly=512, max_poly_points=64, max_objects=32)
 
 
 def _rot(px, py, c, s):
@@ -153,6 +153,15 @@ class Collision:
 
     def add_loop(self, pts, prop, mat, dynamic, only_floor=False):
         """A closed clockwise loop (or, with only_floor, the chains of its floor-facing edges)."""
+        clean = []
+        for pt in pts:
+            if not clean or math.hypot(pt[0] - clean[-1][0], pt[1] - clean[-1][1]) >= 1e-4:
+                clean.append(pt)
+        if len(clean) >= 2 and math.hypot(clean[0][0] - clean[-1][0], clean[0][1] - clean[-1][1]) < 1e-4:
+            clean.pop()
+        if len(clean) < 3:
+            return None
+        pts = clean
         n = len(pts)
         kinds = [line_kind(pts[(i + 1) % n][0] - pts[i][0], pts[(i + 1) % n][1] - pts[i][1]) for i in range(n)]
         lines = []
@@ -281,23 +290,35 @@ def _mesh(s, outline, index, origin=(0.0, 0.0)):
                 z=z, depth=depth, texture=s["texture"], tint=list(s["tint"]), uv=float(s["uvscale"] or 32))
 
 
-def plan(doc):
-    """JSON StageDoc -> (plan dict, warnings)."""
+NATIVE_JOINT_BEHAVIOURS = {"crumble", "breakable"}
+NATIVE_GROUP_BEHAVIOURS = {"bounce", "conveyor"}
+
+
+def plan(doc, native=False):
+    """JSON StageDoc -> (plan dict, warnings).
+
+    When native=True, crumble/bounce/conveyor/breakable shapes, flipper/item-spawner objects, and the
+    in-match title card are baked into the plan's `native` table (written as the `sb_behaviours` SBB2
+    root symbol by hsdtool) for Melee Unlocked's native Stage Builder module (native/stagebuilder/)."""
     d = normalize(doc)
     host = HOSTS[d["host"]]
     warn = []
     coll = Collision()
     static_meshes, movers = [], []
+    native_behaviours, native_objects = [], []
     for i, s in enumerate(d["shapes"]):
         bty = stagedoc.BEHAVIOURS[s["behaviour"][0]]
-        if bty not in DATA_BEHAVIOURS:
+        orig_bty = bty
+        if bty not in DATA_BEHAVIOURS and not native:
             warn.append(f"shapes[{i}]: behaviour '{bty}' needs stage code, which Melee Unlocked's Source Port does not "
-                        f"run; baked as a static shape")
+                        f"run; baked as a static shape (pass --native to bake for the native Stage Builder module)")
             bty = "none"
         outline = world_outline(s)
         solid = s["solidity"]                              # 0 deco, 1 solid, 2 platform
         mat = TEX_MATERIAL[s["texture"]]
-        dynamic = bty != "none"
+        # Animated movers (move/spin) AND native crumble/breakable shapes get a joint pair under map gobj 6.
+        needs_joint = bty in ("move", "spin") or (native and bty in NATIVE_JOINT_BEHAVIOURS)
+        dynamic = needs_joint
         prop = P_LEDGE if (solid == 1 and s["flags"] & stagedoc.FLAG_LEDGES) else 0
         group = None
         if solid:
@@ -308,7 +329,7 @@ def plan(doc):
                 else:
                     group = coll.add_slab(a, b, prop, 0, mat, dynamic)
             elif solid == 2:
-                if dynamic:                                # rotating: the whole loop, solid only while a floor
+                if dynamic:                                # rotating/moving: whole loop, solid only while a floor
                     group = coll.add_loop(outline, P_DROP | P_FLOOR_ONLY, mat, True)
                 else:
                     group = coll.add_loop(outline, P_DROP, mat, False, only_floor=True)
@@ -316,18 +337,40 @@ def plan(doc):
                         warn.append(f"shapes[{i}]: platform has no floor-facing edge; no collision")
             else:
                 group = coll.add_loop(outline, prop, mat, dynamic)
-        if dynamic:
-            b = s["behaviour"]
-            period = b[2] or (240 if bty == "move" else 360)
-            anim = dict(type=bty, period=period)
-            if bty == "move":
-                anim.update(dx=b[3], dy=b[4])
+        b = s["behaviour"]
+        if needs_joint:
+            mover_idx = len(movers)
+            if bty in ("move", "spin"):
+                period = max(2, b[2]) if b[2] else (240 if bty == "move" else 360)
+                anim = dict(type=bty, period=period)
+                if bty == "move":
+                    anim.update(dx=b[3], dy=b[4])
+                else:
+                    anim.update(clockwise=bool(b[1] & stagedoc.BHF_CW))
             else:
-                anim.update(clockwise=bool(b[1] & stagedoc.BHF_CW))
+                anim = dict(type="static")
             movers.append(dict(pivot=[s["x"], s["y"]], anim=anim, meshes=[_mesh(s, outline, i)],
                                groups=[group] if group is not None else []))
+            if native and orig_bty in NATIVE_JOINT_BEHAVIOURS:
+                # parent joint = 1 + 2 * mover_idx (for shake/fall), child joint = 2 + 2 * mover_idx (mesh+coll)
+                native_behaviours.append(dict(
+                    kind=b[0], name=orig_bty, flags=b[1],
+                    group=group if group is not None else -1,
+                    jobj=1 + 2 * mover_idx,
+                    period=b[2], x=s["x"], y=s["y"], w=s["w"], h=s["h"],
+                    rot=s["rot"] / 65536.0 * 2 * math.pi,
+                    param_a=b[3], param_b=b[4],
+                ))
         else:
             static_meshes.append(_mesh(s, outline, i))
+            if native and orig_bty in NATIVE_GROUP_BEHAVIOURS and group is not None:
+                native_behaviours.append(dict(
+                    kind=b[0], name=orig_bty, flags=b[1],
+                    group=group, jobj=0xFFFF,
+                    period=b[2], x=s["x"], y=s["y"], w=s["w"], h=s["h"],
+                    rot=s["rot"] / 65536.0 * 2 * math.pi,
+                    param_a=b[3], param_b=b[4],
+                ))
     props = []
     for i, p in enumerate(d["props"]):
         kind = stagedoc.PROP_KINDS[p["kind"]]
@@ -347,8 +390,15 @@ def plan(doc):
             pts = [(p["x"] + x, p["y"] + y) for x, y in (_rot(bx * sc, by * sc, c, sn) for bx, by in box)]
             coll.add_loop(pts, 0, PROP_MATERIAL[p["kind"]], False)
     if d.get("objects"):
-        warn.append(f"{len(d['objects'])} object(s) (flippers / item spawners) need stage code; left out. "
-                    "Item spawn points and item_rates are data and do work")
+        if native:
+            for ob in d["objects"]:
+                native_objects.append(dict(
+                    kind=ob["kind"], name=stagedoc.OBJ_KINDS[ob["kind"]],
+                    item=ob["item"], period=ob["period"], x=ob["x"], y=ob["y"],
+                ))
+        else:
+            warn.append(f"{len(d['objects'])} object(s) (flippers / item spawners) need stage code; left out "
+                        "(pass --native for the native Stage Builder module). Item spawn points and item_rates work as data")
     if not coll.groups:
         warn.append("no solid or platform shape: fighters will fall")
     # a dummy floor far below the blast zone keeps the collision data valid even for an empty stage
@@ -370,7 +420,14 @@ def plan(doc):
         camera_distance=d["camera_distance"],
         item_rates=[[stagedoc.ITEMS.index(k), v] for k, v in sorted(d["item_rates"].items())],
         static=static_meshes, movers=movers, props=props, collision=coll.build(),
-        stats=dict(lines=n, shapes=len(d["shapes"]), movers=len(movers), props=len(props)))
+        stats=dict(lines=n, shapes=len(d["shapes"]), movers=len(movers), props=len(props),
+                   native_behaviours=len(native_behaviours), native_objects=len(native_objects)))
+    if native:
+        out["native"] = dict(
+            behaviours=native_behaviours,
+            objects=native_objects,
+            title_card=bool(doc.get("title_card", True)),
+        )
     return out, warn
 
 
@@ -392,21 +449,24 @@ def _above(x, y, g):
 
 
 def main(argv):
+    native = "--native" in argv
+    argv = [a for a in argv if a != "--native"]
     if len(argv) < 2 or argv[0] not in ("plan", "check"):
         print(__doc__)
         return 1
     with open(argv[1], encoding="utf-8") as f:
         doc = json.load(f)
     try:
-        p, warn = plan(doc)
+        p, warn = plan(doc, native=native)
     except stagedoc.DocError as e:
         print("error:", e)
         return 2
     for w in warn:
         print("warning:", w)
     st = p["stats"]
-    print(f"OK: {st['shapes']} shapes ({st['movers']} moving), {st['props']} props, {st['lines']} of {MAX_LINES} "
-          f"collision lines, host {HOSTS[p['host']]['label']} ({p['host_file']})")
+    extra = (f", {st['native_behaviours']} native behaviours, {st['native_objects']} objects" if native else "")
+    print(f"OK: {st['shapes']} shapes ({st['movers']} moving/jointed), {st['props']} props, {st['lines']} of {MAX_LINES} "
+          f"collision lines{extra}, host {HOSTS[p['host']]['label']} ({p['host_file']})")
     if argv[0] == "plan":
         if len(argv) < 3:
             print("plan: give an output path")
