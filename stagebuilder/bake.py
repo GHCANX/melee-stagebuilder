@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""Bake a StageDoc into a data-only stage plan for Melee Unlocked.
+
+Melee Unlocked's Source Port runs the game from C source. It never runs PowerPC code from a disc
+or a stage file, so a stage for it has to be plain data that a retail stage's own code can drive.
+This module turns a StageDoc (JSON, see stagedoc.py) into a *bake plan*: every shape and prop as
+world-space geometry, the complete collision data (vertices, typed lines, line groups), the moving
+shapes as animated joints, and the stage settings. hsdtool's `bake` command writes the plan into the
+host stage's .dat (hsdtool/Bake.cs); mu_export.py drives the whole thing.
+
+Host: Battlefield (GrNBa.dat). Its retail code (decomp gr/grbattle.c) is generic enough to carry any
+layout without changes:
+  map gobj 0      created with its animation set 0 and no collision binding: the static layout
+                  (static collision lines need no joint)
+  map gobj 6      Ground_InitMapCollAndAnim at creation and Ground_UpdateMapColl every frame: the
+                  moving shapes (move / spin), as looping joint animations with their collision
+                  groups bound to the joints. It also carries the stage's lights and fog.
+  map gobj 1/2/4  the backgrounds: the stage code switches between them every 40-60 s (BG gobj 3
+                  plays the transition), so a doc can give up to three
+  map gobj 5      the background in the single-player modes
+This is the same approach m-ex stages without code of their own use (their MxDt row names
+Battlefield's callbacks), and the rows Melee Unlocked's Source Port loads natively for them.
+
+What needs stage code cannot be data: crumble, bounce, conveyor and breakable behaviours, the
+flipper / item spawner objects and the title card are reported as warnings and baked as static.
+
+Usage:
+  bake.py plan IN.json OUT.plan.json     write the plan (and print the warnings)
+  bake.py check IN.json                  validate only
+"""
+import json
+import math
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import stagedoc  # noqa: E402
+
+PLAN_FORMAT = "mu-stage-plan/1"
+
+# Hosts the baker can write into. Only Battlefield for now; the table keeps the gobj roles in one place.
+HOSTS = {
+    "battlefield": dict(file="GrNBa.dat", static=0, movers=6, backgrounds=[1, 2, 4], single_player_bg=5,
+                        label="Battlefield"),
+}
+
+# Melee's collision budget: mpIsland's visited[0x600] caps a stage at 1535 lines.
+MAX_LINES = 1535
+MAX_ITEM_SPAWNS = 20
+
+# CollPhysics bits (HSDRaw): Top 1, Bottom 2, Right 4, Left 8; 0x10 = dynamic (re-sorted every frame from the
+# line's current direction, needed for anything that rotates).
+TOP, BOTTOM, RIGHT, LEFT, DYN = 1, 2, 4, 8, 0x10
+# CollProperty bits: 1 drop-through, 2 ledge grab, 4 enabled only while the line is a floor.
+P_DROP, P_LEDGE, P_FLOOR_ONLY = 1, 2, 4
+# CollMaterial per texture (stagedoc.TEXTURES order): footstep sounds, ice is slippery.
+TEX_MATERIAL = [2, 3, 1, 1, 4, 6, 15, 1, 3, 0, 0, 10, 1, 5, 7, 0]
+# Prop collision boxes (cx, cy, w, h at scale 1) and materials, stagedoc.PROP_KINDS order (hsdtool/Parts.cs).
+PROP_BOX = [(0, 16, 28, 32), (0, 7, 26, 14), (0, 5.5, 17, 11), (0, 6, 12, 12), (0, 8.5, 13, 17), (0, 15, 13, 30),
+            (6, 16, 16, 32), (0, 11.5, 8, 23)]
+PROP_MATERIAL = [4, 2, 1, 4, 5, 1, 0, 0]
+# doc.music -> BGM id (lbAudioAx hps_files index); index 0 keeps the host's own music.
+BGM = [None, 85, 92, 49, 96, 6, 3, 97, 4, 34, 75, 66]
+BACKGROUNDS = ["sky", "space", "sunset", "night", "host"]
+# Data-only behaviours (the rest need stage code).
+DATA_BEHAVIOURS = {"none", "move", "spin"}
+
+# The MU edition has no fixed-size buffer: limits come from the collision budget instead.
+LIMITS = dict(max_shapes=512, max_props=256, max_items=MAX_ITEM_SPAWNS, max_poly=512, max_poly_points=64)
+
+
+def _rot(px, py, c, s):
+    return px * c - py * s, px * s + py * c
+
+
+def _signed_area(p):
+    return 0.5 * sum(p[i][0] * p[(i + 1) % len(p)][1] - p[(i + 1) % len(p)][0] * p[i][1] for i in range(len(p)))
+
+
+def local_outline(s):
+    """A normalized shape -> its outline around its centre (unrotated, world units), clockwise."""
+    k, w, h = s["kind"], s["w"], s["h"]
+    if k == 0 or k == 3:                                   # box; slab (a thin box with a top line)
+        p = [(-w / 2, h / 2), (w / 2, h / 2), (w / 2, -h / 2), (-w / 2, -h / 2)]
+    elif k == 1:                                           # wedge rising to the right (mirror: to the left)
+        p = [(-w / 2, -h / 2), (w / 2, h / 2), (w / 2, -h / 2)]
+        if s["flags"] & stagedoc.FLAG_MIRROR:
+            p = [(w / 2, -h / 2), (-w / 2, -h / 2), (-w / 2, h / 2)]
+    elif k == 2:                                           # 16-gon with a flat top
+        p = [(w / 2 * math.cos(a), h / 2 * math.sin(a))
+             for a in (math.pi / 2 + math.pi / 16 - i * math.pi / 8 for i in range(16))]
+    else:                                                  # polygon
+        p = [(vx / stagedoc.POLY_UNIT * w, vy / stagedoc.POLY_UNIT * h) for vx, vy in s["points"]]
+    if _signed_area(p) > 0:                                # counter-clockwise -> clockwise
+        p = p[::-1]
+    return p
+
+
+def world_outline(s):
+    a = s["rot"] / 65536.0 * 2 * math.pi
+    c, sn = math.cos(a), math.sin(a)
+    return [(s["x"] + x, s["y"] + y) for x, y in (_rot(px, py, c, sn) for px, py in local_outline(s))]
+
+
+def triangulate(p):
+    """Ear clipping of a simple clockwise polygon -> index triples, each clockwise."""
+    idx = list(range(len(p)))
+    tris = []
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    def inside(q, a, b, c):
+        d1, d2, d3 = cross(a, b, q), cross(b, c, q), cross(c, a, q)
+        return (d1 <= 0 and d2 <= 0 and d3 <= 0) or (d1 >= 0 and d2 >= 0 and d3 >= 0)
+
+    guard = 0
+    while len(idx) > 3 and guard < 10000:
+        guard += 1
+        n = len(idx)
+        for i in range(n):
+            a, b, c = idx[(i - 1) % n], idx[i], idx[(i + 1) % n]
+            if cross(p[a], p[b], p[c]) >= 0:               # not convex for a clockwise outline
+                continue
+            if any(inside(p[j], p[a], p[b], p[c]) for j in idx if j not in (a, b, c)):
+                continue
+            tris.append((a, b, c))
+            del idx[i]
+            break
+        else:                                              # degenerate: fan the rest
+            break
+    for i in range(1, len(idx) - 1):
+        tris.append((idx[0], idx[i], idx[i + 1]))
+    return tris
+
+
+def line_kind(dx, dy):
+    """Direction of a clockwise outline's edge -> CollPhysics (the Canvas engine's thresholds)."""
+    tan30, tan60 = 0.577350295784245, 1.7320508368950045
+    if dx > 0:
+        return LEFT if dy / dx > tan60 else RIGHT if dy / dx < -tan60 else TOP
+    if dx < 0:
+        return RIGHT if dy / dx > tan30 else LEFT if dy / dx < -tan30 else BOTTOM
+    return LEFT if dy > 0 else RIGHT
+
+
+class Collision:
+    """Collects per-group closed loops / chains, then lays the lines out the way coll_data wants them:
+    sections by type (top, bottom, right, left, dynamic), each group's lines contiguous in each section."""
+
+    def __init__(self):
+        self.groups = []                                   # each: dict(verts=[(x, y)], lines=[(a, b, kind, prop, mat, next, prev)])
+
+    def add_loop(self, pts, prop, mat, dynamic, only_floor=False):
+        """A closed clockwise loop (or, with only_floor, the chains of its floor-facing edges)."""
+        n = len(pts)
+        kinds = [line_kind(pts[(i + 1) % n][0] - pts[i][0], pts[(i + 1) % n][1] - pts[i][1]) for i in range(n)]
+        lines = []
+        if only_floor:
+            keep = [i for i in range(n) if kinds[i] == TOP]
+            if not keep:
+                return None
+            for i in keep:
+                prv = (i - 1) % n if (i - 1) % n in keep else None
+                nxt = (i + 1) % n if (i + 1) % n in keep else None
+                lines.append([i, (i + 1) % n, TOP, prop, mat, prv, nxt])
+            remap = {i: j for j, i in enumerate(keep)}
+            for ln in lines:
+                ln[5] = remap.get(ln[5]) if ln[5] is not None else None
+                ln[6] = remap.get(ln[6]) if ln[6] is not None else None
+        else:
+            for i in range(n):
+                k = kinds[i] | (DYN if dynamic else 0)
+                # next = the line ending where this one starts, prev = the line starting where it ends
+                lines.append([i, (i + 1) % n, k, prop, mat, (i - 1) % n, (i + 1) % n])
+        self.groups.append(dict(verts=list(pts), lines=lines, dynamic=dynamic))
+        return len(self.groups) - 1
+
+    def add_slab(self, a, b, prop_top, prop_bottom, mat, dynamic):
+        """A slab: its top line a -> b, plus (if prop_bottom is not None) the underside b -> a, linked."""
+        k = line_kind(b[0] - a[0], b[1] - a[1])
+        lines = [[0, 1, k | (DYN if dynamic else 0), prop_top, mat, None, None]]
+        if prop_bottom is not None:
+            kb = line_kind(a[0] - b[0], a[1] - b[1])
+            lines[0][5] = lines[0][6] = 1
+            lines.append([1, 0, kb | (DYN if dynamic else 0), prop_bottom, mat, 0, 0])
+        self.groups.append(dict(verts=[a, b], lines=lines, dynamic=dynamic))
+        return len(self.groups) - 1
+
+    def line_count(self):
+        return sum(len(g["lines"]) for g in self.groups)
+
+    def build(self):
+        verts, lines, groups = [], [], []
+        # global line index of (group, local line), assigned section by section
+        where = {}
+        sections = []
+        order = [("top", TOP), ("bottom", BOTTOM), ("right", RIGHT), ("left", LEFT), ("dynamic", DYN)]
+        for name, bit in order:
+            start = len(lines)
+            for gi, g in enumerate(self.groups):
+                for li, ln in enumerate(g["lines"]):
+                    sec = "dynamic" if ln[2] & DYN else {TOP: "top", BOTTOM: "bottom", RIGHT: "right", LEFT: "left"}[ln[2]]
+                    if sec == name:
+                        where[(gi, li)] = len(lines)
+                        lines.append((gi, li))
+            sections.append((name, start, len(lines) - start))
+        vstart = []
+        for g in self.groups:
+            vstart.append(len(verts))
+            verts.extend(g["verts"])
+        out_lines = []
+        for gi, li in lines:
+            a, b, k, prop, mat, nxt, prv = self.groups[gi]["lines"][li]
+            v0 = vstart[gi]
+            out_lines.append(dict(v1=v0 + a, v2=v0 + b, phys=k, prop=prop, mat=mat,
+                                  next=where[(gi, nxt)] if nxt is not None else -1,
+                                  prev=where[(gi, prv)] if prv is not None else -1))
+        for gi, g in enumerate(self.groups):
+            rec = dict(verts=[vstart[gi], len(g["verts"])])
+            for name, _ in order:
+                idx = sorted(where[(gi, li)] for li in range(len(g["lines"]))
+                             if (sec := ("dynamic" if g["lines"][li][2] & DYN else
+                                         {TOP: "top", BOTTOM: "bottom", RIGHT: "right", LEFT: "left"}[g["lines"][li][2]])) == name)
+                rec[name] = [idx[0], len(idx)] if idx else [-1, 0]
+                if idx and idx[-1] - idx[0] + 1 != len(idx):
+                    raise AssertionError("group lines not contiguous")
+            xs, ys = [v[0] for v in g["verts"]], [v[1] for v in g["verts"]]
+            rec["bbox"] = [min(xs) - 0.5, min(ys) - 0.5, max(xs) + 0.5, max(ys) + 0.5]
+            groups.append(rec)
+        return dict(vertices=[[round(x, 4), round(y, 4)] for x, y in verts], lines=out_lines, groups=groups,
+                    sections={name: [start, count] for name, start, count in sections})
+
+
+def normalize(doc):
+    """A JSON StageDoc (dict) -> the normalized doc with the MU edition's extra fields."""
+    d = stagedoc.normalize(doc, **LIMITS)
+    host = str(doc.get("host", "battlefield")).lower()
+    if host not in HOSTS:
+        raise stagedoc.DocError(f"host: one of {', '.join(HOSTS)}")
+    d["host"] = host
+    bgs = doc.get("backgrounds")
+    if bgs is None:
+        bgs = [stagedoc.BACKGROUNDS[d["background"]]]
+    if isinstance(bgs, str):
+        bgs = [bgs]
+    if not 1 <= len(bgs) <= 3:
+        raise stagedoc.DocError("backgrounds: 1 to 3 names (the host cycles through them)")
+    for b in bgs:
+        if b not in BACKGROUNDS:
+            raise stagedoc.DocError(f"backgrounds: unknown {b!r} (one of {', '.join(BACKGROUNDS)})")
+    d["backgrounds"] = list(bgs)
+    rates = doc.get("item_rates", {})
+    for k, v in rates.items():
+        if k not in stagedoc.ITEMS:
+            raise stagedoc.DocError(f"item_rates: unknown item {k!r}")
+        if not 0 <= int(v) <= 32767:
+            raise stagedoc.DocError(f"item_rates.{k}: 0..32767")
+    d["item_rates"] = {k: int(v) for k, v in rates.items()}
+    cam = doc.get("camera_distance")
+    if cam is not None:
+        if len(cam) != 2 or not 20 <= float(cam[0]) < float(cam[1]) <= 20000:
+            raise stagedoc.DocError("camera_distance: [min, max] with 20 <= min < max <= 20000")
+        cam = [int(cam[0]), int(cam[1])]
+    d["camera_distance"] = cam
+    return d
+
+
+# Depth rules of the console edition's engine (canvas_core.h), kept so stages look the same: decoration sits behind
+# the fighters' plane, and every shape is nudged forward a little more than the one before it (later shapes draw in
+# front, and coplanar faces never z-fight).
+DECO_Z = -26.0
+Z_STEP = 0.02
+
+
+def _mesh(s, outline, index, origin=(0.0, 0.0)):
+    z = s["z"] * 5.0 + (DECO_Z if s["solidity"] == 0 else 0.0) + Z_STEP * index
+    depth = (s["depth"] * 5.0) if s["depth"] else 20.0
+    ox, oy = origin
+    return dict(outline=[[round(x - ox, 4), round(y - oy, 4)] for x, y in outline], tris=triangulate(outline),
+                z=z, depth=depth, texture=s["texture"], tint=list(s["tint"]), uv=float(s["uvscale"] or 32))
+
+
+def plan(doc):
+    """JSON StageDoc -> (plan dict, warnings)."""
+    d = normalize(doc)
+    host = HOSTS[d["host"]]
+    warn = []
+    coll = Collision()
+    static_meshes, movers = [], []
+    for i, s in enumerate(d["shapes"]):
+        bty = stagedoc.BEHAVIOURS[s["behaviour"][0]]
+        if bty not in DATA_BEHAVIOURS:
+            warn.append(f"shapes[{i}]: behaviour '{bty}' needs stage code, which Melee Unlocked's Source Port does not "
+                        f"run; baked as a static shape")
+            bty = "none"
+        outline = world_outline(s)
+        solid = s["solidity"]                              # 0 deco, 1 solid, 2 platform
+        mat = TEX_MATERIAL[s["texture"]]
+        dynamic = bty != "none"
+        prop = P_LEDGE if (solid == 1 and s["flags"] & stagedoc.FLAG_LEDGES) else 0
+        group = None
+        if solid:
+            if s["kind"] == 3:                             # slab: collision on its top edge
+                a, b = _slab_top(outline)
+                if solid == 2:
+                    group = coll.add_slab(a, b, P_DROP | (P_FLOOR_ONLY if dynamic else 0), None, mat, dynamic)
+                else:
+                    group = coll.add_slab(a, b, prop, 0, mat, dynamic)
+            elif solid == 2:
+                if dynamic:                                # rotating: the whole loop, solid only while a floor
+                    group = coll.add_loop(outline, P_DROP | P_FLOOR_ONLY, mat, True)
+                else:
+                    group = coll.add_loop(outline, P_DROP, mat, False, only_floor=True)
+                    if group is None:
+                        warn.append(f"shapes[{i}]: platform has no floor-facing edge; no collision")
+            else:
+                group = coll.add_loop(outline, prop, mat, dynamic)
+        if dynamic:
+            b = s["behaviour"]
+            period = b[2] or (240 if bty == "move" else 360)
+            anim = dict(type=bty, period=period)
+            if bty == "move":
+                anim.update(dx=b[3], dy=b[4])
+            else:
+                anim.update(clockwise=bool(b[1] & stagedoc.BHF_CW))
+            movers.append(dict(pivot=[s["x"], s["y"]], anim=anim, meshes=[_mesh(s, outline, i)],
+                               groups=[group] if group is not None else []))
+        else:
+            static_meshes.append(_mesh(s, outline, i))
+    props = []
+    for i, p in enumerate(d["props"]):
+        kind = stagedoc.PROP_KINDS[p["kind"]]
+        solid_prop = bool(p["solid"]) and kind in stagedoc.SOLID_PROPS
+        props.append(dict(kind=p["kind"], name=kind, x=p["x"], y=p["y"], z=p["z"] * 5.0 + (0.0 if solid_prop else DECO_Z),
+                          scale=p["scale"],
+                          rot=p["rot"] / 65536.0 * 360.0, depth=(p["depth"] / 8.0) if p["depth"] else 1.0))
+        if p["solid"]:
+            if kind not in stagedoc.SOLID_PROPS:
+                warn.append(f"props[{i}] ({kind}) can't be solid: drawn as decoration")
+                continue
+            cx, cy, w, h = PROP_BOX[p["kind"]]
+            sc = p["scale"]
+            a = p["rot"] / 65536.0 * 2 * math.pi
+            c, sn = math.cos(a), math.sin(a)
+            box = [(cx - w / 2, cy + h / 2), (cx + w / 2, cy + h / 2), (cx + w / 2, cy - h / 2), (cx - w / 2, cy - h / 2)]
+            pts = [(p["x"] + x, p["y"] + y) for x, y in (_rot(bx * sc, by * sc, c, sn) for bx, by in box)]
+            coll.add_loop(pts, 0, PROP_MATERIAL[p["kind"]], False)
+    if d.get("objects"):
+        warn.append(f"{len(d['objects'])} object(s) (flippers / item spawners) need stage code; left out. "
+                    "Item spawn points and item_rates are data and do work")
+    if not coll.groups:
+        warn.append("no solid or platform shape: fighters will fall")
+    # a dummy floor far below the blast zone keeps the collision data valid even for an empty stage
+    coll.add_slab((-1.0, -9500.0), (1.0, -9500.0), 0, None, 0, False)
+    n = coll.line_count()
+    if n > MAX_LINES:
+        raise stagedoc.DocError(f"{n} collision lines: Melee allows at most {MAX_LINES}. Use fewer or simpler "
+                                "solid shapes (a circle is 16 lines, a box 4)")
+    bgm = BGM[d["music"]]
+    items = [list(p) for p in d["items"]]
+    for i, (x, y) in enumerate(d["spawns"]):
+        if not any(_above(x, y, g) for g in coll.groups[:-1]):
+            warn.append(f"spawn {i + 1} ({x:g}, {y:g}) is not above any solid shape")
+    out = dict(
+        format=PLAN_FORMAT, host=d["host"], host_file=host["file"], name=d["name"],
+        music=bgm, light=list(d["light"]), backgrounds=d["backgrounds"],
+        points=dict(spawns=[list(p) for p in d["spawns"]], respawn=list(d["respawn"]), items=items,
+                    camera=d["camera"], blast=d["blast"]),
+        camera_distance=d["camera_distance"],
+        item_rates=[[stagedoc.ITEMS.index(k), v] for k, v in sorted(d["item_rates"].items())],
+        static=static_meshes, movers=movers, props=props, collision=coll.build(),
+        stats=dict(lines=n, shapes=len(d["shapes"]), movers=len(movers), props=len(props)))
+    return out, warn
+
+
+def _slab_top(outline):
+    """A slab's top edge. Clockwise, the top edge runs left to right: the most rightward edge."""
+    n = len(outline)
+
+    def rightward(i):
+        a, b = outline[i], outline[(i + 1) % n]
+        return (b[0] - a[0]) / (math.hypot(b[0] - a[0], b[1] - a[1]) or 1.0)
+
+    i = max(range(n), key=rightward)
+    return outline[i], outline[(i + 1) % n]
+
+
+def _above(x, y, g):
+    xs, ys = [v[0] for v in g["verts"]], [v[1] for v in g["verts"]]
+    return min(xs) - 1 <= x <= max(xs) + 1 and min(ys) - 1 <= y <= max(ys) + 60
+
+
+def main(argv):
+    if len(argv) < 2 or argv[0] not in ("plan", "check"):
+        print(__doc__)
+        return 1
+    with open(argv[1], encoding="utf-8") as f:
+        doc = json.load(f)
+    try:
+        p, warn = plan(doc)
+    except stagedoc.DocError as e:
+        print("error:", e)
+        return 2
+    for w in warn:
+        print("warning:", w)
+    st = p["stats"]
+    print(f"OK: {st['shapes']} shapes ({st['movers']} moving), {st['props']} props, {st['lines']} of {MAX_LINES} "
+          f"collision lines, host {HOSTS[p['host']]['label']} ({p['host_file']})")
+    if argv[0] == "plan":
+        if len(argv) < 3:
+            print("plan: give an output path")
+            return 1
+        with open(argv[2], "w", encoding="utf-8") as f:
+            json.dump(p, f, indent=1)
+        print(f"wrote {argv[2]}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

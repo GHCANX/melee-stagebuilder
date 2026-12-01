@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Round trip of the C# baker on a synthetic host file (no game data): build hsdtool, write a stand-in host .dat with
+Battlefield's layout (hsdtool synth-base), bake every example into it, reload each result and check it against its
+plan (hsdtool verify), and run the whole export (zip, files pack, preview) once.
+
+  python3 tests/test_hsdtool.py          (needs the .NET 8 SDK)
+
+This proves the files are well formed and hold what the plan says. It does not prove the stage plays: that needs
+Melee Unlocked and your own ISO (docs/stage_builder.md, "Testing in Melee Unlocked")."""
+import glob
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "stagebuilder"))
+import mu_export  # noqa: E402
+
+
+class HsdtoolRoundTrip(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dotnet = mu_export.dotnet()
+        subprocess.run([cls.dotnet, "build", "-c", "Release", mu_export.HSDTOOL_DIR], check=True, stdout=subprocess.DEVNULL)
+        cls.tmp = tempfile.mkdtemp(prefix="sb_test_")
+        cls.base = os.path.join(cls.tmp, "GrNBa.dat")
+        mu_export.hsdtool("synth-base", cls.base)
+
+    def test_examples(self):
+        for path in sorted(glob.glob(os.path.join(REPO, "examples", "*.json"))):
+            with self.subTest(path=os.path.basename(path)):
+                r = mu_export.export(mu_export.load_doc(path), os.path.join(self.tmp, "out"), host_dat=self.base)
+                plan_path = os.path.join(r["out"], mu_export.slugify(r["plan"]["name"]) + ".plan.json")
+                res = subprocess.run([self.dotnet, mu_export.HSDTOOL_DLL, "verify", r["baked"], plan_path],
+                                     capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                with zipfile.ZipFile(r["zip"]) as z:
+                    names = z.namelist()
+                self.assertTrue(any(n.endswith("(GrNBa).dat") for n in names), names)
+                self.assertIn("screenshot_0.png", names)
+                self.assertTrue(os.path.exists(os.path.join(r["files"], "GrNBa.dat")))
+
+    def test_mex_and_install(self):
+        path = os.path.join(REPO, "examples", "behaviours.json")
+        r = mu_export.export(mu_export.load_doc(path), os.path.join(self.tmp, "out2"), host_dat=self.base, mex=True)
+        self.assertTrue(os.path.exists(os.path.join(r["out"], "mex", "stage.json")))
+        mu = os.path.join(self.tmp, "MeleeUnlocked")
+        dst = mu_export.install(r["baked"], mu)
+        self.assertTrue(os.path.exists(dst))
+        self.assertTrue(mu_export.same_file(dst, r["baked"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

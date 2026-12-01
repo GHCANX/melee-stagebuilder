@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Export a Stage Builder stage for Melee Unlocked.
+
+  mu_export.py STAGE.json --iso melee.iso [-o exported/] [--mex] [--install MU_DIR] [--launch MU_EXE]
+
+STAGE is a StageDoc in JSON (what the editor saves) or a binary .stagedoc from the console edition. The ISO is
+your own Melee NTSC 1.02 disc: the host stage file (Battlefield's GrNBa.dat) is read from it and rebuilt with
+your stage. Nothing from the disc is written anywhere but the output folder.
+
+Outputs, in OUT/<slug>/ (slug = the stage name in lower case):
+
+  <slug>.zip        Melee Unlocked stage import: PC Settings (F1) > Mods > Import / Refresh. It holds
+                    "<Name> (GrNBa).dat" (the name Mods shows), screenshot_0.png (its preview) and the stage
+                    source. Install several and pick one per match in Mods, or turn on "Random installed stage
+                    skin each match". Stages that change gameplay are offline-only in Melee Unlocked; online, the
+                    standard Battlefield is used.
+  files/GrNBa.dat   a files pack: run melee_source.exe --mod-dir OUT/<slug>/files, or copy GrNBa.dat into
+                    Melee Unlocked's Mods/Files folder (loaded automatically; it makes your game a mod build, so
+                    online Direct plays only against players with the same files).
+  <slug>.plan.json  the bake plan (geometry, collision, settings), for inspection
+  mex/              with --mex: the stage file and a descriptor for adding it to an m-ex build as a new stage
+                    that runs Battlefield's code (no code of its own, the kind Melee Unlocked's Source Port loads
+                    natively from an m-ex disc). A reference for m-ex Tool, not a ready package.
+
+--install MU_DIR copies files/GrNBa.dat into MU_DIR/Mods/Files (refuses to replace a different GrNBa.dat there
+unless --force). --launch MU_EXE starts Melee Unlocked with this stage as a --mod-dir layer for a quick test:
+pick Battlefield in Training or VS.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+import bake  # noqa: E402
+import iso as isolib  # noqa: E402
+import stagedoc  # noqa: E402
+
+HSDTOOL_DIR = os.path.join(REPO, "hsdtool")
+HSDTOOL_DLL = os.path.join(HSDTOOL_DIR, "bin", "Release", "net8.0", "hsdtool.dll")
+
+# Battlefield's retail StageData (decomp gr/grbattle.c, grNBa_StageData): what an m-ex row that runs Battlefield's
+# code names. Function addresses from the decomp's address comments (NTSC 1.02).
+MEX_BATTLEFIELD = dict(
+    based_on="Battlefield (GrNBa.dat, internal stage id 0x24 Gr_Kind_Battle)",
+    on_init="0x80219CA4", on_demo_init="0x80219C98", on_load="0x80219D54", on_start="0x80219D58",
+    callback4="0x80219D7C", on_touch_line="0x8021A610", on_check_shadow_render="0x8021A618",
+    map_gobjs="Battlefield's 7-entry map gobj table (grNBa_StageCallbacks)", flags=1, joints=None, joint_count=0)
+
+
+def slugify(name):
+    s = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+    return s or "stage"
+
+
+def dotnet():
+    for c in (shutil.which("dotnet"), os.path.expanduser("~/.dotnet/dotnet")):
+        if c and os.path.exists(c):
+            return c
+    raise SystemExit("error: the .NET 8 SDK (dotnet) is needed to build and run hsdtool")
+
+
+def hsdtool(*args):
+    if not os.path.exists(HSDTOOL_DLL):
+        print("building hsdtool...")
+        subprocess.run([dotnet(), "build", "-c", "Release", HSDTOOL_DIR], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run([dotnet(), HSDTOOL_DLL, *args], check=True)
+
+
+def load_doc(path):
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw[:4] == stagedoc.MAGIC:
+        return stagedoc.unpack(raw)
+    return json.loads(raw.decode("utf-8"))
+
+
+def export(doc, out_root, host_dat=None, iso_path=None, mex=False):
+    plan, warn = bake.plan(doc)
+    slug = slugify(plan["name"])
+    out = os.path.join(out_root, slug)
+    os.makedirs(os.path.join(out, "files"), exist_ok=True)
+    plan_path = os.path.join(out, slug + ".plan.json")
+    with open(plan_path, "w", encoding="utf-8") as f:
+        json.dump(plan, f, indent=1)
+    host_file = plan["host_file"]
+    if host_dat is None:
+        isolib.check_vanilla(iso_path)
+        host_dat = os.path.join(out, ".host_" + host_file)
+        with open(host_dat, "wb") as f:
+            f.write(isolib.read_file(iso_path, host_file))
+    baked = os.path.join(out, "files", host_file)
+    hsdtool("bake", host_dat, plan_path, baked)
+    if host_dat.endswith(".host_" + host_file):
+        os.remove(host_dat)
+
+    import preview
+    shot = os.path.join(out, "screenshot_0.png")
+    preview.render(plan, shot)
+    stem = os.path.splitext(host_file)[0]
+    display = re.sub(r"[^A-Za-z0-9 _'!.-]+", "", plan["name"]).strip() or "Stage"
+    zpath = os.path.join(out, slug + ".zip")
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+        z.write(baked, f"{display} ({stem}).dat")
+        z.write(shot, "screenshot_0.png")
+        z.writestr("mod.json", json.dumps({"name": plan["name"]}, indent=1))
+        z.writestr(f"{slug}.stage.json", json.dumps(doc, indent=1))
+    if mex:
+        mdir = os.path.join(out, "mex")
+        os.makedirs(mdir, exist_ok=True)
+        mfile = "GrSb" + re.sub(r"[^A-Za-z0-9]", "", plan["name"].title())[:12] + ".dat"
+        shutil.copyfile(baked, os.path.join(mdir, mfile))
+        desc = dict(name=plan["name"], file=mfile, code="none (data-only: the row names Battlefield's retail code)",
+                    stage_data=MEX_BATTLEFIELD, music_bgm_id=plan["music"],
+                    note="Add with m-ex Tool as a new stage based on Battlefield. Melee Unlocked's Source Port plays such "
+                         "a row from an m-ex disc without running any code; the Static Recomp runs m-ex as usual.")
+        with open(os.path.join(mdir, "stage.json"), "w", encoding="utf-8") as f:
+            json.dump(desc, f, indent=1)
+    return dict(plan=plan, warnings=warn, out=out, zip=zpath, files=os.path.join(out, "files"), baked=baked, shot=shot)
+
+
+def same_file(a, b):
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        return fa.read() == fb.read()
+
+
+def install(baked, mu_dir, force=False):
+    dst_dir = os.path.join(mu_dir, "Mods", "Files")
+    os.makedirs(dst_dir, exist_ok=True)
+    dst = os.path.join(dst_dir, os.path.basename(baked))
+    if os.path.exists(dst) and not same_file(dst, baked) and not force:
+        raise SystemExit(f"error: {dst} exists and differs; pass --force to replace it")
+    shutil.copyfile(baked, dst)
+    return dst
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Export a Stage Builder stage for Melee Unlocked",
+                                 formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
+    ap.add_argument("stage", help="StageDoc (.json, or a .stagedoc from the console edition)")
+    src = ap.add_mutually_exclusive_group()
+    src.add_argument("--iso", default=os.environ.get("MELEE_ISO"), help="your Melee NTSC 1.02 ISO ($MELEE_ISO)")
+    src.add_argument("--host-dat", help="the host stage file (GrNBa.dat) already extracted from your ISO")
+    ap.add_argument("-o", "--out", default="exported", help="output folder (default: exported/)")
+    ap.add_argument("--mex", action="store_true", help="also write an m-ex stage file and descriptor")
+    ap.add_argument("--install", metavar="MU_DIR", help="copy GrNBa.dat into MU_DIR/Mods/Files")
+    ap.add_argument("--force", action="store_true", help="with --install: replace a different GrNBa.dat")
+    ap.add_argument("--launch", metavar="MU_EXE", help="start Melee Unlocked (melee_source.exe) with the stage loaded")
+    a = ap.parse_args(argv)
+    if not a.iso and not a.host_dat:
+        ap.error("give --iso (or set MELEE_ISO) or --host-dat")
+    try:
+        r = export(load_doc(a.stage), a.out, host_dat=a.host_dat, iso_path=a.iso, mex=a.mex)
+    except (stagedoc.DocError, isolib.IsoError) as e:
+        print("error:", e)
+        return 2
+    for w in r["warnings"]:
+        print("warning:", w)
+    print(f"Melee Unlocked import: {r['zip']}")
+    print(f"files pack:            {r['files']}")
+    if a.install:
+        print(f"installed:             {install(r['baked'], a.install, a.force)}")
+    if a.launch:
+        if not a.iso:
+            ap.error("--launch needs --iso")
+        cmd = [a.launch, "--iso", a.iso, "--mod-dir", r["files"]]
+        print("launching:", " ".join(cmd))
+        subprocess.Popen(cmd, cwd=os.path.dirname(os.path.abspath(a.launch)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
