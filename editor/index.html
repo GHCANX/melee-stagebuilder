@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stage Builder</title>
+<style>
+:root {
+  --bg: #f4f5f7; --panel: #ffffff; --ink: #1d2230; --muted: #667085; --line: #d8dce4;
+  --accent: #3b6fe0; --warn: #b54708; --warn-bg: #fff4e5; --sel: #f59e0b; --canvas: #e9edf3;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #12151c; --panel: #1a1e27; --ink: #e6e8ee; --muted: #98a2b3; --line: #2c3240;
+    --accent: #6d95f5; --warn: #fdb022; --warn-bg: #2a2214; --sel: #fbbf24; --canvas: #0e1117;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #12151c; --panel: #1a1e27; --ink: #e6e8ee; --muted: #98a2b3; --line: #2c3240;
+  --accent: #6d95f5; --warn: #fdb022; --warn-bg: #2a2214; --sel: #fbbf24; --canvas: #0e1117;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+#app { display: grid; grid-template-columns: 1fr 300px; grid-template-rows: auto 1fr; height: 100vh; }
+header { grid-column: 1 / 3; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 12px;
+  border-bottom: 1px solid var(--line); background: var(--panel); }
+header h1 { font-size: 15px; margin: 0 10px 0 0; }
+header .grp { display: flex; gap: 4px; padding-right: 8px; border-right: 1px solid var(--line); }
+header .grp:last-child { border: 0; }
+button, select, input { font: inherit; color: var(--ink); }
+button { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 9px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+#view { position: relative; overflow: hidden; background: var(--canvas); }
+canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+#hud { position: absolute; left: 10px; bottom: 8px; color: var(--muted); font-size: 12px; pointer-events: none; }
+aside { overflow-y: auto; border-left: 1px solid var(--line); background: var(--panel); padding: 10px 12px 40px; }
+aside h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 14px 0 6px; }
+.row { display: grid; grid-template-columns: 92px 1fr; gap: 6px; align-items: center; margin: 4px 0; }
+.row input[type=number], .row input[type=text], .row select { width: 100%; padding: 3px 5px; border: 1px solid var(--line);
+  border-radius: 5px; background: var(--bg); }
+.row input[type=color] { width: 100%; height: 26px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); }
+.row.wide { grid-template-columns: 1fr; gap: 3px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+.quad { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px; }
+.note { color: var(--muted); font-size: 12px; margin: 4px 0; }
+.warn { background: var(--warn-bg); color: var(--warn); border-radius: 6px; padding: 6px 8px; margin: 4px 0; font-size: 12px; }
+.meter { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin: 3px 0 8px; }
+.meter > div { height: 100%; background: var(--accent); }
+code { background: var(--bg); padding: 1px 4px; border-radius: 4px; font-size: 12px; word-break: break-all; }
+#cmd { display: block; padding: 6px; margin-top: 4px; white-space: pre-wrap; }
+@media (max-width: 760px) {
+  #app { grid-template-columns: 1fr; grid-template-rows: auto 55vh auto; height: auto; }
+  header { grid-column: 1; }
+  aside { border-left: 0; border-top: 1px solid var(--line); }
+}
+</style>
+</head>
+<body>
+<div id="app">
+<header>
+  <h1>Stage Builder</h1>
+  <div class="grp">
+    <button id="bNew" title="Start from the starter stage">New</button>
+    <button id="bOpen" title="Open a stage .json (or a console-edition .json)">Open</button>
+    <button id="bSave" title="Download the stage as .json">Save</button>
+    <input id="file" type="file" accept=".json,application/json" hidden>
+  </div>
+  <div class="grp" id="tools">
+    <button data-tool="select" class="on" title="Select and drag (V)">Select</button>
+    <button data-tool="box" title="Add a box (click)">Box</button>
+    <button data-tool="wedge" title="Add a ramp">Wedge</button>
+    <button data-tool="circle" title="Add a circle (16 sides)">Circle</button>
+    <button data-tool="slab" title="Add a thin platform">Slab</button>
+    <button data-tool="polygon" title="Click points, Enter or double-click to finish">Polygon</button>
+    <button data-tool="prop" title="Add a prop">Prop</button>
+    <button data-tool="item" title="Add an item spawn point">Item pt</button>
+  </div>
+  <div class="grp">
+    <button id="bPlay" title="Animate moving shapes (P)">Play</button>
+    <button id="bSnap" class="on" title="Snap to a 5-unit grid (G)">Snap</button>
+    <button id="bFit" title="Fit the camera bounds in view (F)">Fit</button>
+    <button id="bUndo" title="Undo (Ctrl+Z)">Undo</button>
+  </div>
+</header>
+<div id="view"><canvas id="cv"></canvas><div id="hud"></div></div>
+<aside id="side"></aside>
+</div>
+<script>
+"use strict";
+// ---- StageDoc vocabulary (stagebuilder/stagedoc.py, bake.py) ----
+const KINDS = ["box", "wedge", "circle", "slab", "polygon"];
+const SOLIDITY = ["deco", "solid", "platform"];
+const TEXTURES = ["grass","dirt","stone","brick","wood","metal","ice","lava","sand","checker","white","water","tile","grate","cloud","space"];
+const TEX_RGB = [[96,170,72],[130,95,60],[140,140,140],[165,75,55],[170,120,70],[160,170,180],[180,225,245],[230,90,30],
+  [220,195,130],[150,150,160],[235,235,235],[60,120,200],[200,195,180],[120,125,130],[245,245,250],[40,30,70]];
+const PROP_KINDS = ["tree","bush","rock","crate","pipe","column","flag","torch"];
+const SOLID_PROPS = new Set(["rock","crate","pipe","column"]);
+const PROP_BOX = [[0,16,28,32],[0,7,26,14],[0,5.5,17,11],[0,6,12,12],[0,8.5,13,17],[0,15,13,30],[6,16,16,32],[0,11.5,8,23]];
+const PROP_RGB = [[80,160,80],[115,205,100],[190,185,175],[225,185,125],[110,210,110],[235,230,215],[235,60,60],[255,200,120]];
+const MUSIC = ["mutecity","battlefield","finaldestination","fountain","yoshistory","corneria","bigblue","brinstar","peachcastle","greatbay","temple","rainbowcruise"];
+const MUSIC_LABEL = ["Host stage's own","Battlefield","Final Destination","Fountain of Dreams","Yoshi's Story","Corneria","Big Blue","Brinstar","Peach's Castle","Great Bay","Temple","Rainbow Cruise"];
+const LIGHTS = {day:[255,255,255],morning:[255,236,200],dusk:[255,170,125],night:[100,118,190],cave:[150,138,120],ice:[185,220,255],toxic:[160,240,135],inferno:[255,120,90]};
+const BACKGROUNDS = ["sky","space","sunset","night","host"];
+const BG_RGB = {sky:[[70,130,230],[200,225,250]],space:[[8,6,20],[30,22,60]],sunset:[[70,40,100],[250,150,70]],night:[[8,12,36],[40,52,105]],host:[[60,70,110],[150,160,190]]};
+const BEHAVIOURS = ["none","move","spin","crumble","bounce","conveyor","breakable"];
+const DATA_BEHAVIOURS = new Set(["none","move","spin"]);
+const MAX_LINES = 1535;
+
+const STARTER = {
+  name: "My Stage", host: "battlefield", backgrounds: ["sky"], music: "battlefield", light: "day",
+  blast: [-240, 240, 200, -140], camera: [-170, 170, 130, -70],
+  spawns: [[-60, 10], [60, 10], [-20, 10], [20, 10]], respawn: [0, 80], items: [[0, 20], [-55, 45], [55, 45]],
+  shapes: [
+    {kind: "box", solidity: "solid", texture: "grass", x: 0, y: -15, w: 180, h: 30, ledges: true},
+    {kind: "slab", solidity: "platform", texture: "wood", x: -55, y: 33, w: 50, h: 4},
+    {kind: "slab", solidity: "platform", texture: "wood", x: 55, y: 33, w: 50, h: 4},
+    {kind: "slab", solidity: "platform", texture: "cloud", x: 0, y: 62, w: 46, h: 5,
+     behaviour: {type: "move", dx: 0, dy: 12, period: 300}},
+  ],
+  props: [{kind: "tree", x: -75, y: 0}, {kind: "bush", x: 70, y: 0}],
+};
+
+// ---- state ----
+let doc = load() || clone(STARTER);
+let sel = null;            // {type: "shape"|"prop"|"spawn"|"respawn"|"item"|"cam"|"blast", i, corner?}
+let tool = "select", snap = true, playing = false, frame = 0;
+let view = {x: 0, y: 20, s: 2};
+let poly = null;           // points being placed by the polygon tool
+const history = [];
+
+function clone(o) { return JSON.parse(JSON.stringify(o)); }
+function load() { try { const t = localStorage.getItem("sb-mu-doc"); return t ? JSON.parse(t) : null; } catch (e) { return null; } }
+function persist() { try { localStorage.setItem("sb-mu-doc", JSON.stringify(doc)); } catch (e) {} }
+function commit() { history.push(JSON.stringify(doc)); if (history.length > 200) history.shift(); }
+function undo() { if (history.length) { doc = JSON.parse(history.pop()); sel = null; changed(); } }
+function changed() { persist(); renderSide(); draw(); }
+const sn = v => snap ? Math.round(v / 5) * 5 : Math.round(v * 100) / 100;
+
+// ---- geometry (mirrors bake.py local_outline / world_outline) ----
+function tintOf(s) {
+  const t = s.tint;
+  if (!t) return [255, 255, 255];
+  if (typeof t === "string") { const m = t.replace("#", ""); return [0, 2, 4].map(i => parseInt(m.substr(i, 2), 16)); }
+  return t;
+}
+function localOutline(s) {
+  const w = s.w ?? 10, h = s.h ?? 10, k = s.kind || "box";
+  let p;
+  if (k === "box" || k === "slab") p = [[-w/2, h/2], [w/2, h/2], [w/2, -h/2], [-w/2, -h/2]];
+  else if (k === "wedge") p = s.mirror ? [[w/2, -h/2], [-w/2, -h/2], [-w/2, h/2]] : [[-w/2, -h/2], [w/2, h/2], [w/2, -h/2]];
+  else if (k === "circle") { p = []; for (let i = 0; i < 16; i++) { const a = Math.PI/2 + Math.PI/16 - i*Math.PI/8; p.push([w/2*Math.cos(a), h/2*Math.sin(a)]); } }
+  else p = (s.points || []).map(q => [q[0], q[1]]);
+  return p;
+}
+function worldOutline(s, t) {
+  let a = (s.rot || 0) * Math.PI / 180, ox = s.x || 0, oy = s.y || 0;
+  const b = behaviourOf(s);
+  if (t !== undefined && b.type === "move") {
+    const per = b.period || 240, ph = (t % per) / per, e = (1 - Math.cos(ph * 2 * Math.PI)) / 2;
+    ox += (b.dx || 0) * e; oy += (b.dy || 0) * e;
+  }
+  let spin = 0;
+  if (t !== undefined && b.type === "spin") spin = ((t % (b.period || 360)) / (b.period || 360)) * 2 * Math.PI * (b.clockwise ? -1 : 1);
+  const c = Math.cos(a), sn_ = Math.sin(a), c2 = Math.cos(spin), s2 = Math.sin(spin);
+  return localOutline(s).map(([x, y]) => {
+    let X = x * c - y * sn_, Y = x * sn_ + y * c;
+    return [ox + X * c2 - Y * s2, oy + X * s2 + Y * c2];
+  });
+}
+function behaviourOf(s) { const b = s.behaviour; if (!b) return {type: "none"}; return typeof b === "string" ? {type: b} : b; }
+function lineCount() {
+  let n = 1;                                            // the dummy floor
+  for (const s of doc.shapes) {
+    const sol = s.solidity || "solid", k = s.kind || "box", dyn = behaviourOf(s).type === "move" || behaviourOf(s).type === "spin";
+    if (sol === "deco") continue;
+    const np = localOutline(s).length;
+    if (k === "slab") n += sol === "platform" ? 1 : 2;
+    else if (sol === "platform" && !dyn) n += Math.max(1, Math.ceil(np / 3));
+    else n += np;
+  }
+  for (const p of doc.props) if (p.solid && SOLID_PROPS.has(p.kind)) n += 4;
+  return n;
+}
+function pointIn(pt, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i], [xj, yj] = poly[j];
+    if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+// ---- warnings (what bake.py would say, roughly) ----
+function warnings() {
+  const w = [];
+  doc.shapes.forEach((s, i) => {
+    const t = behaviourOf(s).type;
+    if (!DATA_BEHAVIOURS.has(t)) w.push(`Shape ${i + 1}: "${t}" needs stage code; Melee Unlocked's Source Port bakes it as static.`);
+  });
+  doc.props.forEach((p, i) => { if (p.solid && !SOLID_PROPS.has(p.kind)) w.push(`Prop ${i + 1} (${p.kind}) can't be solid.`); });
+  if ((doc.objects || []).length) w.push(`${doc.objects.length} object(s) (flippers / item spawners) need stage code and are left out.`);
+  const floors = doc.shapes.filter(s => (s.solidity || "solid") !== "deco").map(s => worldOutline(s));
+  if (!floors.length) w.push("No solid or platform shape: fighters will fall.");
+  doc.spawns.forEach((sp, i) => {
+    const ok = floors.some(o => { const xs = o.map(p => p[0]), ys = o.map(p => p[1]);
+      return sp[0] >= Math.min(...xs) - 1 && sp[0] <= Math.max(...xs) + 1 && sp[1] >= Math.min(...ys) - 1 && sp[1] <= Math.max(...ys) + 60; });
+    if (!ok) w.push(`Spawn ${i + 1} is not above any solid shape.`);
+  });
+  const b = doc.blast, c = doc.camera;
+  if (!(b[0] <= c[0] && c[1] <= b[1] && c[2] <= b[2] && b[3] <= c[3])) w.push("Camera bounds must lie inside the blast zone.");
+  const n = lineCount();
+  if (n > MAX_LINES) w.push(`About ${n} collision lines: Melee allows ${MAX_LINES}.`);
+  return w;
+}
+
+// ---- canvas ----
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d"), hud = document.getElementById("hud");
+function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+function resize() { const r = cv.getBoundingClientRect(), d = devicePixelRatio || 1; cv.width = r.width * d; cv.height = r.height * d; draw(); }
+function toScreen(x, y) { const d = devicePixelRatio || 1; return [cv.width / 2 + (x - view.x) * view.s * d, cv.height / 2 - (y - view.y) * view.s * d]; }
+function toWorld(px, py) { return [view.x + (px - cv.clientWidth / 2) / view.s, view.y - (py - cv.clientHeight / 2) / view.s]; }
+function rgb(c, k = 1, a = 1) { return `rgba(${c.map(v => Math.max(0, Math.min(255, Math.round(v * k)))).join(",")},${a})`; }
+function lightOf() { const l = doc.light; return Array.isArray(l) ? l : LIGHTS[l] || [255, 255, 255]; }
+
+function draw() {
+  const d = devicePixelRatio || 1;
+  const bg = BG_RGB[(doc.backgrounds || ["sky"])[0]] || BG_RGB.sky;
+  const g = ctx.createLinearGradient(0, 0, 0, cv.height);
+  g.addColorStop(0, rgb(bg[0])); g.addColorStop(1, rgb(bg[1]));
+  ctx.fillStyle = g; ctx.fillRect(0, 0, cv.width, cv.height);
+  // grid
+  ctx.strokeStyle = "rgba(255,255,255,0.10)"; ctx.lineWidth = 1;
+  const step = view.s > 1.2 ? 10 : 50, [wx0, wy0] = toWorld(0, 0), [wx1, wy1] = toWorld(cv.clientWidth, cv.clientHeight);
+  for (let x = Math.ceil(wx0 / step) * step; x < wx1; x += step) { const [sx] = toScreen(x, 0); ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx, cv.height); ctx.stroke(); }
+  for (let y = Math.ceil(wy1 / step) * step; y < wy0; y += step) { const [, sy] = toScreen(0, y); ctx.beginPath(); ctx.moveTo(0, sy); ctx.lineTo(cv.width, sy); ctx.stroke(); }
+  // blast zone and camera
+  rect(doc.blast, "rgba(220,60,60,0.9)", [8, 6]);
+  rect(doc.camera, "rgba(255,255,255,0.85)", [4, 4]);
+  const light = lightOf(), t = playing ? frame : undefined;
+  const items = doc.shapes.map((s, i) => ({z: (s.z || 0) + ((s.solidity || "solid") === "deco" ? -26 : 0) + i * 0.02, s, i, kind: "shape"}))
+    .concat(doc.props.map((p, i) => ({z: (p.z || 0) + (p.solid && SOLID_PROPS.has(p.kind) ? 0 : -26), p, i, kind: "prop"})));
+  items.sort((a, b) => a.z - b.z);
+  for (const it of items) {
+    const isSel = sel && sel.type === it.kind && sel.i === it.i;
+    if (it.kind === "shape") {
+      const s = it.s, o = worldOutline(s, t), deco = (s.solidity || "solid") === "deco";
+      const base = TEX_RGB[TEXTURES.indexOf(s.texture || "white")] || TEX_RGB[10], tn = tintOf(s);
+      const col = base.map((v, k) => v * tn[k] / 255 * light[k] / 255);
+      path(o); ctx.fillStyle = rgb(col, deco ? 0.65 : 1); ctx.fill();
+      ctx.lineWidth = isSel ? 3 * d : 1.5 * d;
+      ctx.strokeStyle = isSel ? css("--sel") : (s.solidity === "platform" ? "rgba(255,255,255,0.9)" : rgb(col, 0.55));
+      ctx.setLineDash(s.solidity === "platform" ? [6 * d, 4 * d] : []); ctx.stroke(); ctx.setLineDash([]);
+      const b = behaviourOf(s);
+      if (!DATA_BEHAVIOURS.has(b.type)) { const [cx, cy] = toScreen(s.x || 0, s.y || 0); ctx.fillStyle = css("--warn"); ctx.font = `${12 * d}px sans-serif`; ctx.fillText("!", cx - 2 * d, cy + 4 * d); }
+      if (b.type === "move" && !playing) {
+        const [ax, ay] = toScreen(s.x || 0, s.y || 0), [bx, by] = toScreen((s.x || 0) + (b.dx || 0), (s.y || 0) + (b.dy || 0));
+        ctx.strokeStyle = "rgba(255,255,255,0.9)"; ctx.lineWidth = 2 * d; ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+        path(worldOutline({...s, x: (s.x || 0) + (b.dx || 0), y: (s.y || 0) + (b.dy || 0)})); ctx.setLineDash([3 * d, 3 * d]); ctx.stroke(); ctx.setLineDash([]);
+      }
+      if (b.type === "spin" && !playing) { const [cx, cy] = toScreen(s.x || 0, s.y || 0); ctx.strokeStyle = "rgba(255,255,255,0.9)"; ctx.lineWidth = 2 * d; ctx.beginPath(); ctx.arc(cx, cy, 12 * d, 0.5, 5.8); ctx.stroke(); }
+    } else {
+      const p = it.p, k = PROP_KINDS.indexOf(p.kind), [bx, by, bw, bh] = PROP_BOX[Math.max(0, k)], sc = p.scale || 1, a = (p.rot || 0) * Math.PI / 180;
+      const o = [[bx - bw/2, by - bh/2], [bx + bw/2, by - bh/2], [bx + bw/2, by + bh/2], [bx - bw/2, by + bh/2]]
+        .map(([u, v]) => [(p.x || 0) + (u * Math.cos(a) - v * Math.sin(a)) * sc, (p.y || 0) + (u * Math.sin(a) + v * Math.cos(a)) * sc]);
+      path(o); ctx.fillStyle = rgb(PROP_RGB[Math.max(0, k)].map((v, j) => v * light[j] / 255), p.solid ? 1 : 0.7, 0.92); ctx.fill();
+      ctx.lineWidth = (isSel ? 3 : 1) * d; ctx.strokeStyle = isSel ? css("--sel") : "rgba(0,0,0,0.35)"; ctx.stroke();
+      const [cx, cy] = toScreen(p.x || 0, (p.y || 0) + by * sc); ctx.fillStyle = "rgba(0,0,0,0.65)"; ctx.font = `${10 * d}px sans-serif`; ctx.fillText(p.kind, cx - 12 * d, cy + 3 * d);
+    }
+  }
+  // points
+  doc.items.forEach((p, i) => marker(p, "◆", "#ffd34d", sel && sel.type === "item" && sel.i === i));
+  marker(doc.respawn, "R", "#9ae6b4", sel && sel.type === "respawn");
+  doc.spawns.forEach((p, i) => marker(p, String(i + 1), "#ffffff", sel && sel.type === "spawn" && sel.i === i));
+  // polygon in progress
+  if (poly && poly.length) {
+    ctx.strokeStyle = css("--sel"); ctx.lineWidth = 2 * d; ctx.beginPath();
+    poly.forEach((q, i) => { const [x, y] = toScreen(q[0], q[1]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke();
+  }
+  const n = lineCount();
+  hud.textContent = `${doc.shapes.length} shapes · ${doc.props.length} props · ~${n}/${MAX_LINES} collision lines · zoom ${view.s.toFixed(1)}×` + (playing ? ` · frame ${frame}` : "");
+}
+function path(o) { ctx.beginPath(); o.forEach(([x, y], i) => { const [sx, sy] = toScreen(x, y); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); }); ctx.closePath(); }
+function rect(r, col, dash) {
+  const d = devicePixelRatio || 1, [x0, y0] = toScreen(r[0], r[2]), [x1, y1] = toScreen(r[1], r[3]);
+  ctx.strokeStyle = col; ctx.lineWidth = 1.5 * d; ctx.setLineDash(dash.map(v => v * d)); ctx.strokeRect(x0, y0, x1 - x0, y1 - y0); ctx.setLineDash([]);
+  for (const [cx, cy] of [[x0, y0], [x1, y1]]) { ctx.fillStyle = col; ctx.fillRect(cx - 4 * d, cy - 4 * d, 8 * d, 8 * d); }
+}
+function marker(p, label, col, isSel) {
+  const d = devicePixelRatio || 1, [x, y] = toScreen(p[0], p[1]);
+  ctx.beginPath(); ctx.arc(x, y - 8 * d, 8 * d, 0, 7); ctx.fillStyle = "rgba(15,18,28,0.8)"; ctx.fill();
+  ctx.lineWidth = (isSel ? 3 : 1.5) * d; ctx.strokeStyle = isSel ? css("--sel") : col; ctx.stroke();
+  ctx.fillStyle = col; ctx.font = `bold ${10 * d}px sans-serif`; ctx.textAlign = "center"; ctx.fillText(label, x, y - 4.5 * d); ctx.textAlign = "start";
+}
+
+// ---- hit testing and mouse ----
+function hit(w) {
+  const tol = 8 / view.s, near = (p, dy = 8 / view.s) => Math.hypot(p[0] - w[0], p[1] + dy - w[1]) < tol;
+  for (let i = 0; i < doc.spawns.length; i++) if (near(doc.spawns[i])) return {type: "spawn", i};
+  if (near(doc.respawn)) return {type: "respawn"};
+  for (let i = 0; i < doc.items.length; i++) if (near(doc.items[i])) return {type: "item", i};
+  for (const [key, r] of [["cam", doc.camera], ["blast", doc.blast]]) {
+    if (Math.hypot(r[0] - w[0], r[2] - w[1]) < tol) return {type: key, corner: 0};
+    if (Math.hypot(r[1] - w[0], r[3] - w[1]) < tol) return {type: key, corner: 1};
+  }
+  for (let i = doc.props.length - 1; i >= 0; i--) {
+    const p = doc.props[i], k = Math.max(0, PROP_KINDS.indexOf(p.kind)), [bx, by, bw, bh] = PROP_BOX[k], sc = p.scale || 1;
+    if (Math.abs(w[0] - (p.x || 0) - bx * sc) < bw * sc / 2 && Math.abs(w[1] - (p.y || 0) - by * sc) < bh * sc / 2) return {type: "prop", i};
+  }
+  for (let i = doc.shapes.length - 1; i >= 0; i--) if (pointIn(w, worldOutline(doc.shapes[i]))) return {type: "shape", i};
+  return null;
+}
+let drag = null;
+cv.addEventListener("pointerdown", e => {
+  cv.setPointerCapture(e.pointerId);
+  const w = toWorld(e.offsetX, e.offsetY);
+  if (e.button === 1 || e.button === 2 || e.altKey) { drag = {pan: true, sx: e.offsetX, sy: e.offsetY, vx: view.x, vy: view.y}; return; }
+  if (tool === "polygon") { (poly ||= []).push([sn(w[0]), sn(w[1])]); draw(); return; }
+  if (tool !== "select") { add(tool, w); return; }
+  sel = hit(w);
+  if (sel) { commit(); drag = {w, orig: clone(doc)}; } else drag = {pan: true, sx: e.offsetX, sy: e.offsetY, vx: view.x, vy: view.y};
+  renderSide(); draw();
+});
+cv.addEventListener("pointermove", e => {
+  if (!drag) return;
+  if (drag.pan) { view.x = drag.vx - (e.offsetX - drag.sx) / view.s; view.y = drag.vy + (e.offsetY - drag.sy) / view.s; draw(); return; }
+  const w = toWorld(e.offsetX, e.offsetY), dx = w[0] - drag.w[0], dy = w[1] - drag.w[1], o = drag.orig;
+  const mv = (dst, src) => { dst[0] = sn(src[0] + dx); dst[1] = sn(src[1] + dy); };
+  if (sel.type === "shape") { doc.shapes[sel.i].x = sn((o.shapes[sel.i].x || 0) + dx); doc.shapes[sel.i].y = sn((o.shapes[sel.i].y || 0) + dy); }
+  else if (sel.type === "prop") { doc.props[sel.i].x = sn((o.props[sel.i].x || 0) + dx); doc.props[sel.i].y = sn((o.props[sel.i].y || 0) + dy); }
+  else if (sel.type === "spawn") mv(doc.spawns[sel.i], o.spawns[sel.i]);
+  else if (sel.type === "respawn") mv(doc.respawn, o.respawn);
+  else if (sel.type === "item") mv(doc.items[sel.i], o.items[sel.i]);
+  else { const r = sel.type === "cam" ? doc.camera : doc.blast, ro = sel.type === "cam" ? o.camera : o.blast;
+    if (sel.corner === 0) { r[0] = sn(ro[0] + dx); r[2] = sn(ro[2] + dy); } else { r[1] = sn(ro[1] + dx); r[3] = sn(ro[3] + dy); } }
+  draw();
+});
+cv.addEventListener("pointerup", () => { if (drag && !drag.pan) changed(); drag = null; });
+cv.addEventListener("dblclick", () => { if (tool === "polygon") finishPoly(); });
+cv.addEventListener("contextmenu", e => e.preventDefault());
+cv.addEventListener("wheel", e => {
+  e.preventDefault();
+  const before = toWorld(e.offsetX, e.offsetY);
+  view.s = Math.min(20, Math.max(0.3, view.s * Math.exp(-e.deltaY * 0.0015)));
+  const after = toWorld(e.offsetX, e.offsetY);
+  view.x += before[0] - after[0]; view.y += before[1] - after[1]; draw();
+}, {passive: false});
+
+function add(kind, w) {
+  commit();
+  const x = sn(w[0]), y = sn(w[1]);
+  if (kind === "prop") { doc.props.push({kind: "crate", x, y}); sel = {type: "prop", i: doc.props.length - 1}; }
+  else if (kind === "item") {
+    if (doc.items.length >= 20) { alert("At most 20 item spawn points."); return; }
+    doc.items.push([x, y]); sel = {type: "item", i: doc.items.length - 1};
+  } else {
+    const s = {kind, solidity: kind === "slab" ? "platform" : "solid", texture: kind === "slab" ? "wood" : "stone", x, y,
+               w: kind === "slab" ? 50 : 40, h: kind === "slab" ? 4 : 20};
+    doc.shapes.push(s); sel = {type: "shape", i: doc.shapes.length - 1};
+  }
+  setTool("select"); changed();
+}
+function finishPoly() {
+  if (!poly || poly.length < 3) { poly = null; draw(); return; }
+  commit();
+  const xs = poly.map(p => p[0]), ys = poly.map(p => p[1]);
+  const cx = sn((Math.min(...xs) + Math.max(...xs)) / 2), cy = sn((Math.min(...ys) + Math.max(...ys)) / 2);
+  doc.shapes.push({kind: "polygon", solidity: "solid", texture: "stone", x: cx, y: cy, points: poly.map(p => [p[0] - cx, p[1] - cy])});
+  sel = {type: "shape", i: doc.shapes.length - 1}; poly = null; setTool("select"); changed();
+}
+
+// ---- side panel ----
+const side = document.getElementById("side");
+function h(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) { if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else if (v !== undefined && v !== null) e[k] = v; }
+  for (const k of kids) e.append(k);
+  return e;
+}
+function row(label, ...inputs) { return h("div", {className: "row"}, h("label", {textContent: label}), inputs.length > 1 ? h("div", {className: "pair"}, ...inputs) : inputs[0]); }
+function num(get, set, step = 1) { return h("input", {type: "number", step, value: get(), onchange: e => { commit(); set(parseFloat(e.target.value) || 0); changed(); }}); }
+function txt(get, set) { return h("input", {type: "text", value: get(), onchange: e => { commit(); set(e.target.value); changed(); }}); }
+function sel_(opts, get, set, labels) { const s = h("select", {onchange: e => { commit(); set(e.target.value); changed(); }}); opts.forEach((o, i) => s.append(h("option", {value: o, textContent: labels ? labels[i] : o, selected: o === get()}))); return s; }
+function chk(get, set) { return h("input", {type: "checkbox", checked: !!get(), onchange: e => { commit(); set(e.target.checked); changed(); }}); }
+function hex(c) { return "#" + c.map(v => v.toString(16).padStart(2, "0")).join(""); }
+function color(get, set) { return h("input", {type: "color", value: hex(get()), onchange: e => { commit(); const m = e.target.value.slice(1); set([0, 2, 4].map(i => parseInt(m.substr(i, 2), 16))); changed(); }}); }
+function quad(arr, labels) { return h("div", {className: "quad"}, ...arr.map((v, i) => h("input", {type: "number", title: labels[i], value: v, onchange: e => { commit(); arr[i] = parseFloat(e.target.value) || 0; changed(); }}))); }
+
+function renderSide() {
+  side.replaceChildren();
+  if (sel) side.append(...selectionPanel());
+  const ws = warnings();
+  side.append(h("h2", {textContent: "Melee Unlocked check"}));
+  const n = lineCount();
+  side.append(h("div", {className: "note", textContent: `~${n} of ${MAX_LINES} collision lines`}), h("div", {className: "meter"}, h("div", {style: `width:${Math.min(100, n / MAX_LINES * 100)}%`})));
+  if (!ws.length) side.append(h("div", {className: "note", textContent: "Everything here is plain data: it bakes for the Source Port and the Static Recomp alike."}));
+  ws.forEach(w => side.append(h("div", {className: "warn", textContent: w})));
+  side.append(...stagePanel(), ...exportPanel());
+}
+function selectionPanel() {
+  const out = [];
+  if (sel.type === "shape") {
+    const s = doc.shapes[sel.i];
+    out.push(h("h2", {textContent: `Shape ${sel.i + 1}`}));
+    out.push(row("Kind", sel_(KINDS, () => s.kind || "box", v => { s.kind = v; if (v === "polygon" && !s.points) { const o = localOutline({...s, kind: "box"}); s.points = o; } })));
+    out.push(row("Solidity", sel_(SOLIDITY, () => s.solidity || "solid", v => s.solidity = v, ["Decoration", "Solid", "Drop-through platform"])));
+    out.push(row("Texture", sel_(TEXTURES, () => s.texture || "white", v => s.texture = v)));
+    out.push(row("Tint", color(() => tintOf(s), v => s.tint = v)));
+    out.push(row("Position", num(() => s.x || 0, v => s.x = v), num(() => s.y || 0, v => s.y = v)));
+    if (s.kind !== "polygon") out.push(row("Size", num(() => s.w ?? 10, v => s.w = Math.max(0.5, v)), num(() => s.h ?? 10, v => s.h = Math.max(0.5, v))));
+    out.push(row("Rotation °", num(() => s.rot || 0, v => s.rot = v, 5)));
+    out.push(row("Depth / z", num(() => s.depth ?? 20, v => s.depth = v, 5), num(() => s.z || 0, v => s.z = v, 5)));
+    out.push(row("Texture tile", num(() => s.uvscale || 32, v => s.uvscale = v)));
+    out.push(row("Ledges", chk(() => s.ledges, v => s.ledges = v)));
+    if (s.kind === "wedge") out.push(row("Mirror", chk(() => s.mirror, v => s.mirror = v)));
+    const b = behaviourOf(s);
+    out.push(row("Behaviour", sel_(BEHAVIOURS, () => b.type, v => { s.behaviour = v === "none" ? undefined : {type: v}; if (v === "none") delete s.behaviour; })));
+    if (b.type === "move") {
+      out.push(row("Move by", num(() => b.dx || 0, v => { s.behaviour = {...b, dx: v}; }), num(() => b.dy || 0, v => { s.behaviour = {...b, dy: v}; })));
+      out.push(row("Period (fr)", num(() => b.period || 240, v => { s.behaviour = {...b, period: Math.max(2, Math.round(v))}; })));
+    } else if (b.type === "spin") {
+      out.push(row("Period (fr)", num(() => b.period || 360, v => { s.behaviour = {...b, period: Math.max(2, Math.round(v))}; })));
+      out.push(row("Clockwise", chk(() => b.clockwise, v => { s.behaviour = {...b, clockwise: v}; })));
+    } else if (b.type !== "none") out.push(h("div", {className: "warn", textContent: "Needs stage code: Melee Unlocked's Source Port bakes this shape as static."}));
+    out.push(h("div", {className: "note", textContent: "Move and spin bake into looping joint animations: rollback-safe, and drawn smoothly at unlocked frame rates."}));
+    out.push(h("div", {className: "pair"}, h("button", {textContent: "Duplicate", onclick: dup}), h("button", {textContent: "Delete", onclick: del})));
+  } else if (sel.type === "prop") {
+    const p = doc.props[sel.i];
+    out.push(h("h2", {textContent: `Prop ${sel.i + 1}`}));
+    out.push(row("Kind", sel_(PROP_KINDS, () => p.kind || "crate", v => p.kind = v)));
+    out.push(row("Solid", chk(() => p.solid, v => p.solid = v)));
+    out.push(row("Position", num(() => p.x || 0, v => p.x = v), num(() => p.y || 0, v => p.y = v)));
+    out.push(row("Scale / rot°", num(() => p.scale || 1, v => p.scale = Math.min(8, Math.max(0.25, v)), 0.05), num(() => p.rot || 0, v => p.rot = v, 5)));
+    out.push(row("z", num(() => p.z || 0, v => p.z = v, 5)));
+    out.push(h("div", {className: "pair"}, h("button", {textContent: "Duplicate", onclick: dup}), h("button", {textContent: "Delete", onclick: del})));
+  } else if (sel.type === "item") {
+    out.push(h("h2", {textContent: `Item spawn ${sel.i + 1}`}), h("button", {textContent: "Delete", onclick: del}));
+  } else {
+    out.push(h("h2", {textContent: {spawn: `Spawn ${sel.i + 1}`, respawn: "Respawn point", cam: "Camera bounds", blast: "Blast zone"}[sel.type]}));
+  }
+  return out;
+}
+function stagePanel() {
+  const out = [h("h2", {textContent: "Stage"})];
+  out.push(row("Name", txt(() => doc.name, v => doc.name = v.slice(0, 23))));
+  out.push(row("Host", sel_(["battlefield"], () => doc.host || "battlefield", v => doc.host = v, ["Battlefield (GrNBa)"])));
+  out.push(row("Music", sel_(MUSIC, () => typeof doc.music === "number" ? MUSIC[doc.music] : (doc.music || "mutecity"), v => doc.music = v, MUSIC_LABEL)));
+  out.push(row("Light", sel_(Object.keys(LIGHTS), () => typeof doc.light === "string" ? doc.light : "day", v => doc.light = v)));
+  const bgs = doc.backgrounds || (doc.background ? [doc.background] : ["sky"]);
+  for (let i = 0; i < 3; i++) {
+    const opts = i === 0 ? BACKGROUNDS : ["(none)", ...BACKGROUNDS];
+    out.push(row(i === 0 ? "Backgrounds" : "", sel_(opts, () => bgs[i] || "(none)", v => {
+      const list = (doc.backgrounds || bgs).slice(); if (v === "(none)") list.splice(i); else list[i] = v; doc.backgrounds = list.filter(Boolean); delete doc.background; })));
+  }
+  out.push(h("div", {className: "note", textContent: "The host switches between up to three backgrounds during a match. \"host\" keeps Battlefield's own."}));
+  const wide = (label, el) => h("div", {className: "row wide"}, h("label", {textContent: label}), el);
+  out.push(wide("Camera bounds: left, right, top, bottom", quad(doc.camera, ["left", "right", "top", "bottom"])));
+  out.push(wide("Blast zone: left, right, top, bottom", quad(doc.blast, ["left", "right", "top", "bottom"])));
+  return out;
+}
+function exportPanel() {
+  const slug = (doc.name || "stage").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "stage";
+  return [h("h2", {textContent: "Export for Melee Unlocked"}),
+    h("div", {className: "note", textContent: "Save the stage, then bake it with your own Melee 1.02 ISO:"}),
+    h("code", {id: "cmd", textContent: `python3 stagebuilder/mu_export.py ${slug}.json --iso melee.iso`}),
+    h("div", {className: "note", textContent: `Import exported/${slug}/${slug}.zip in Melee Unlocked: PC Settings (F1) > Mods > Import / Refresh, or add --launch path/to/melee_source.exe to try it at once on Battlefield.`})];
+}
+function dup() {
+  commit();
+  if (sel.type === "shape") { const s = clone(doc.shapes[sel.i]); s.x = (s.x || 0) + 10; s.y = (s.y || 0) + 10; doc.shapes.push(s); sel = {type: "shape", i: doc.shapes.length - 1}; }
+  if (sel.type === "prop") { const p = clone(doc.props[sel.i]); p.x = (p.x || 0) + 10; doc.props.push(p); sel = {type: "prop", i: doc.props.length - 1}; }
+  changed();
+}
+function del() {
+  if (!sel) return;
+  commit();
+  if (sel.type === "shape") doc.shapes.splice(sel.i, 1);
+  else if (sel.type === "prop") doc.props.splice(sel.i, 1);
+  else if (sel.type === "item") doc.items.splice(sel.i, 1);
+  else return;
+  sel = null; changed();
+}
+
+// ---- header ----
+function setTool(t) { tool = t; poly = null; document.querySelectorAll("#tools button").forEach(b => b.classList.toggle("on", b.dataset.tool === t)); draw(); }
+document.querySelectorAll("#tools button").forEach(b => b.addEventListener("click", () => setTool(b.dataset.tool)));
+document.getElementById("bNew").onclick = () => { if (confirm("Start a new stage? Unsaved changes are lost.")) { commit(); doc = clone(STARTER); sel = null; fit(); changed(); } };
+document.getElementById("bOpen").onclick = () => document.getElementById("file").click();
+document.getElementById("file").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { const d = JSON.parse(await f.text()); commit(); doc = Object.assign(clone(STARTER), {shapes: [], props: [], items: []}, d); sel = null; fit(); changed(); }
+  catch (err) { alert("Not a stage JSON file: " + err.message); }
+  e.target.value = "";
+};
+document.getElementById("bSave").onclick = () => {
+  const slug = (doc.name || "stage").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "stage";
+  const a = h("a", {href: URL.createObjectURL(new Blob([JSON.stringify(doc, null, 2) + "\n"], {type: "application/json"})), download: slug + ".json"});
+  document.body.append(a); a.click(); a.remove();
+};
+const bPlay = document.getElementById("bPlay"), bSnap = document.getElementById("bSnap");
+function togglePlay() { playing = !playing; bPlay.classList.toggle("on", playing); bPlay.textContent = playing ? "Stop" : "Play"; if (playing) { frame = 0; tick(); } else draw(); }
+function tick() { if (!playing) return; frame++; draw(); requestAnimationFrame(tick); }
+bPlay.onclick = togglePlay;
+bSnap.onclick = () => { snap = !snap; bSnap.classList.toggle("on", snap); };
+document.getElementById("bFit").onclick = () => { fit(); draw(); };
+document.getElementById("bUndo").onclick = undo;
+function fit() {
+  const r = doc.camera, w = cv.clientWidth || 800, hh = cv.clientHeight || 600;
+  view.x = (r[0] + r[1]) / 2; view.y = (r[2] + r[3]) / 2; view.s = Math.min(w / (r[1] - r[0]) , hh / (r[2] - r[3])) * 0.85;
+}
+addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if ((e.ctrlKey || e.metaKey) && e.key === "z") { e.preventDefault(); undo(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key === "d") { e.preventDefault(); if (sel) dup(); return; }
+  if (e.key === "Delete" || e.key === "Backspace") { del(); return; }
+  if (e.key === "Enter" && tool === "polygon") { finishPoly(); return; }
+  if (e.key === "Escape") { poly = null; sel = null; setTool("select"); renderSide(); return; }
+  if (e.key === "v") setTool("select");
+  if (e.key === "p") togglePlay();
+  if (e.key === "g") bSnap.click();
+  if (e.key === "f") { fit(); draw(); }
+  const step = e.shiftKey ? 10 : 1, nud = {ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step]}[e.key];
+  if (nud && sel && (sel.type === "shape" || sel.type === "prop")) {
+    e.preventDefault(); commit(); const o = sel.type === "shape" ? doc.shapes[sel.i] : doc.props[sel.i];
+    o.x = (o.x || 0) + nud[0]; o.y = (o.y || 0) + nud[1]; changed();
+  }
+});
+addEventListener("resize", resize);
+doc.items ||= []; doc.props ||= []; doc.shapes ||= [];
+resize(); fit(); renderSide(); draw();
+</script>
+</body>
+</html>
