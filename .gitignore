@@ -1,0 +1,23 @@
+# game data and build output (never commit Nintendo files)
+*.iso
+*.gcm
+*.dat
+*.usd
+*.slp
+vanilla_melee.iso
+build/
+out/
+exported/
+
+# .NET
+hsdtool/bin/
+hsdtool/obj/
+
+# Python
+__pycache__/
+*.pyc
+
+# generated patches (published as release assets instead)
+*.xdelta
+*.stagedoc
+*.gci

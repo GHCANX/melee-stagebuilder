@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Builds Stage Builder / Canvas stage .dat files from the vanilla ones (run by build.py). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Optimize>true</Optimize>
+    <AssemblyName>hsdtool</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- HSDRaw from HSDLib (https://github.com/Ploaj/HSDLib), prebuilt for net8.0. -->
+    <Reference Include="HSDRaw">
+      <HintPath>lib/HSDRaw.dll</HintPath>
+    </Reference>
+    <PackageReference Include="OpenTK.Mathematics" Version="4.0.0" />
+  </ItemGroup>
+</Project>

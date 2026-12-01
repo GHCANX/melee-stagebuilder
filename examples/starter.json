@@ -1,0 +1,11 @@
+{
+  "name": "MY STAGE",
+  "background": "sky",
+  "blast": [-240, 240, 200, -140],
+  "camera": [-170, 170, 130, -70],
+  "spawns": [[-45, 10], [45, 10], [-15, 10], [15, 10]],
+  "respawn": [0, 70],
+  "shapes": [
+    {"kind": "box", "solidity": "solid", "texture": "grass", "x": 0, "y": -10, "w": 140, "h": 20, "ledges": true}
+  ]
+}
