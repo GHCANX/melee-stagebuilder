@@ -197,7 +197,7 @@ def _behaviour(v, what):
 
 
 def normalize(doc, max_shapes=MAX_SHAPES, max_props=MAX_PROPS, max_items=MAX_ITEMS, max_poly=MAX_POLY,
-              max_poly_points=POLY_MAXV):
+              max_poly_points=POLY_MAXV, max_objects=MAX_OBJ):
     """JSON dict -> fully specified dict (numbers only); raises DocError on bad input.
 
     The limits default to the 4096-byte binary layout's; the Melee Unlocked baker (bake.py) passes larger ones,
@@ -259,8 +259,8 @@ def normalize(doc, max_shapes=MAX_SHAPES, max_props=MAX_PROPS, max_items=MAX_ITE
         raise DocError(f"at most {max_poly} polygons")
     out["shapes"] = shapes
     objs = d.get("objects", [])
-    if len(objs) > MAX_OBJ:
-        raise DocError(f"objects: at most {MAX_OBJ}")
+    if len(objs) > max_objects:
+        raise DocError(f"objects: at most {max_objects}")
     out["objects"] = []
     for i, o in enumerate(objs):
         x, y = _xy([o.get("x", 0), o.get("y", 0)], f"objects[{i}]")
