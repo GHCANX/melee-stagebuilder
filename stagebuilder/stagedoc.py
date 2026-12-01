@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""StageDoc v1: the fixed-size (4096-byte) binary description of a Stage Builder stage.
+"""StageDoc: the description of a Stage Builder stage.
 
-The Canvas engine (engine/canvas.c, hsdtool/Canvas.cs) reads this
-buffer every frame from its .dat and lays out its pools from it. The C mirror of this layout is
-engine/canvas_doc.h; keep the two in step (check_c_header() compares them).
+The JSON form (below) is what the editor (editor/index.html) writes and what the Melee Unlocked baker
+(bake.py, mu_export.py) reads. The fixed-size (4096-byte) binary form is the layout the console edition's
+in-game builder saved and exported (`.stagedoc` files next to its old `.xdelta` exports); it is still read, so
+those stages can be baked for Melee Unlocked, and written, for round trips. The binary form has fixed limits
+(48 shapes, 32 props, 8 polygons of 10 points, 8 item spawns); JSON baked for Melee Unlocked does not.
 
 All values are big-endian (GameCube). Coordinates are Melee world units, y up.
 
@@ -121,7 +123,7 @@ ITEMS = ["capsule", "crate", "barrel", "egg", "party_ball", "barrel_cannon", "bo
          "poke_ball"]
 BHF_CW = 1
 
-# Field offsets shared with canvas_doc.h (check_c_header verifies them).
+# Field offsets of the binary layout (the console edition's engine/canvas_doc.h mirrored them).
 OFFSETS = dict(name=0x006, background=0x01E, music=0x01F, tint=0x020, blast=0x024, camera=0x034,
                spawn=0x044, respawn=0x064, items=0x06C, shape_count=0x0AC, prop_count=0x0AD,
                item_count=0x0AE, shapes=SHAPE_OFF, props=PROP_OFF, behav=BEHAV_OFF)
@@ -194,8 +196,12 @@ def _behaviour(v, what):
     return (ty, flags, period, a, b)
 
 
-def normalize(doc):
-    """JSON dict -> fully specified dict (numbers only); raises DocError on bad input."""
+def normalize(doc, max_shapes=MAX_SHAPES, max_props=MAX_PROPS, max_items=MAX_ITEMS, max_poly=MAX_POLY,
+              max_poly_points=POLY_MAXV):
+    """JSON dict -> fully specified dict (numbers only); raises DocError on bad input.
+
+    The limits default to the 4096-byte binary layout's; the Melee Unlocked baker (bake.py) passes larger ones,
+    since its only real limit is Melee's collision line budget."""
     d = dict(DEFAULTS)
     d.update(doc)
     out = {}
@@ -221,16 +227,16 @@ def normalize(doc):
         raise DocError("spawns: exactly 4 [x, y] points")
     out["spawns"] = [_xy(p, f"spawns[{i}]") for i, p in enumerate(d["spawns"])]
     out["respawn"] = _xy(d["respawn"], "respawn")
-    if len(d["items"]) > MAX_ITEMS:
-        raise DocError(f"items: at most {MAX_ITEMS}")
+    if len(d["items"]) > max_items:
+        raise DocError(f"items: at most {max_items}")
     out["items"] = [_xy(p, f"items[{i}]") for i, p in enumerate(d["items"])]
-    if len(d["shapes"]) > MAX_SHAPES:
-        raise DocError(f"shapes: at most {MAX_SHAPES}")
+    if len(d["shapes"]) > max_shapes:
+        raise DocError(f"shapes: at most {max_shapes}")
     shapes = []
     for i, s in enumerate(d["shapes"]):
         pts = None
         if _enum(s.get("kind", "box"), KINDS, f"shapes[{i}].kind") == 4:
-            s, pts = _polygon(s, f"shapes[{i}]")
+            s, pts = _polygon(s, f"shapes[{i}]", max_poly_points)
         w, h = float(s.get("w", 10)), float(s.get("h", 10))
         if not (0.5 <= w <= 4000 and 0.5 <= h <= 4000):
             raise DocError(f"shapes[{i}]: w and h must be within 0.5..4000")
@@ -249,8 +255,8 @@ def normalize(doc):
             tint=_tint(s.get("tint", [255, 255, 255])), uvscale=int(s.get("uvscale", 0)) & 0xFF,
             depth=_depth(s.get("depth"), 5, 20, 1, 100, f"shapes[{i}].depth"), z=_zstep(s.get("z", 0), f"shapes[{i}].z"),
             behaviour=_behaviour(s.get("behaviour"), f"shapes[{i}].behaviour"), points=pts))
-    if sum(1 for q in shapes if q["points"]) > MAX_POLY:
-        raise DocError(f"at most {MAX_POLY} polygons")
+    if sum(1 for q in shapes if q["points"]) > max_poly:
+        raise DocError(f"at most {max_poly} polygons")
     out["shapes"] = shapes
     objs = d.get("objects", [])
     if len(objs) > MAX_OBJ:
@@ -263,8 +269,8 @@ def normalize(doc):
             raise DocError(f"objects[{i}]: respawn 0..1092 seconds")
         out["objects"].append(dict(kind=_enum(o.get("kind", "item"), OBJ_KINDS, f"objects[{i}].kind"),
                                    item=_enum(o.get("item", "tomato"), ITEMS, f"objects[{i}].item"), period=per, x=x, y=y))
-    if len(d["props"]) > MAX_PROPS:
-        raise DocError(f"props: at most {MAX_PROPS}")
+    if len(d["props"]) > max_props:
+        raise DocError(f"props: at most {max_props}")
     props = []
     for i, p in enumerate(d["props"]):
         kind = _enum(p.get("kind", "crate"), PROP_KINDS, f"props[{i}].kind")
@@ -285,12 +291,12 @@ def _cross(a, b, c, d):
     return o(c, d, a) * o(c, d, b) < 0 and o(a, b, c) * o(a, b, d) < 0
 
 
-def _polygon(s, what):
+def _polygon(s, what, max_points=POLY_MAXV):
     """Polygon shape: points (world units around x, y) -> the shape re-centred on their box, w x h = the box."""
     pts = [_xy(p, f"{what}.points[{j}]") for j, p in enumerate(s.get("points", []))]
     n = len(pts)
-    if not 3 <= n <= POLY_MAXV:
-        raise DocError(f"{what}: a polygon has 3..{POLY_MAXV} points")
+    if not 3 <= n <= max_points:
+        raise DocError(f"{what}: a polygon has 3..{max_points} points")
     for a in range(n):
         for b in range(a + 1, n):
             if (b - a) % n in (1, n - 1):
@@ -323,7 +329,7 @@ def _zstep(v, what):
 
 def pack(doc):
     """JSON-style dict -> 4096 bytes."""
-    d = normalize(doc)
+    d = normalize(doc)                     # the binary layout's own limits
     b = bytearray(SIZE)
     b[0:4] = MAGIC
     struct.pack_into(">H", b, 4, VERSION)
@@ -470,23 +476,6 @@ def load(path):
     return pack(json.loads(raw.decode("utf-8")))
 
 
-def check_c_header(path=None):
-    """Compare the offsets in canvas_doc.h's comments/asserts with OFFSETS."""
-    path = path or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                "engine", "canvas_doc.h")
-    src = open(path).read()
-    got = {m.group(1): int(m.group(2), 16) for m in re.finditer(r"DOC_OFF_(\w+)\s+0x([0-9A-Fa-f]+)", src)}
-    for k, v in OFFSETS.items():
-        if got.get(k.upper()) != v:
-            raise DocError(f"canvas_doc.h: DOC_OFF_{k.upper()} is {got.get(k.upper())}, stagedoc.py says {v:#x}")
-    m = re.search(r"DOC_SHAPE_SIZE\s+(\d+)", src)
-    if not m or int(m.group(1)) != SHAPE_SIZE:
-        raise DocError("canvas_doc.h: DOC_SHAPE_SIZE mismatch")
-    m = re.search(r"DOC_BEHAV_SIZE\s+(\d+)", src)
-    if not m or int(m.group(1)) != BEHAV_SIZE:
-        raise DocError("canvas_doc.h: DOC_BEHAV_SIZE mismatch")
-
-
 def main(argv):
     if len(argv) < 2:
         print(__doc__)
@@ -507,7 +496,6 @@ def main(argv):
             print(txt)
     elif cmd == "check":
         b = load(argv[1])
-        check_c_header()
         w = validate(b)
         for x in w:
             print("warning:", x)

@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Unit tests for the Melee Unlocked baker (no game data needed).
+
+  python3 -m unittest discover -s tests          (or: python3 tests/test_bake.py)
+
+The C# side has its own round trip on a synthetic host file: tests/test_hsdtool.py (needs the .NET 8 SDK)."""
+import glob
+import json
+import os
+import sys
+import unittest
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "stagebuilder"))
+import bake  # noqa: E402
+import stagedoc  # noqa: E402
+
+BASE = dict(name="T", spawns=[[-20, 1], [20, 1], [-10, 1], [10, 1]])
+
+
+def doc(**kw):
+    d = dict(BASE)
+    d.update(kw)
+    return d
+
+
+def load(path):
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def area(p):
+    return abs(bake._signed_area(p))
+
+
+class CollisionLayout(unittest.TestCase):
+    def check_layout(self, plan):
+        c = plan["collision"]
+        lines, groups, nv = c["lines"], c["groups"], len(c["vertices"])
+        names = ["top", "bottom", "right", "left", "dynamic"]
+        bit = dict(top=bake.TOP, bottom=bake.BOTTOM, right=bake.RIGHT, left=bake.LEFT)
+        pos = 0
+        for n in names:
+            start, count = c["sections"][n]
+            self.assertEqual(start, pos, f"section {n} starts where the previous ends")
+            for ln in lines[start:start + count]:
+                if n == "dynamic":
+                    self.assertTrue(ln["phys"] & bake.DYN)
+                else:
+                    self.assertEqual(ln["phys"], bit[n])
+            pos += count
+        self.assertEqual(pos, len(lines))
+        for ln in lines:
+            self.assertTrue(0 <= ln["v1"] < nv and 0 <= ln["v2"] < nv)
+            for k in ("next", "prev"):
+                self.assertTrue(-1 <= ln[k] < len(lines))
+        owned = []
+        for g in groups:
+            v0, vn = g["verts"]
+            for n in names:
+                s, cnt = g[n]
+                for li in range(s, s + cnt) if cnt else []:
+                    owned.append(li)
+                    self.assertTrue(v0 <= lines[li]["v1"] < v0 + vn, "a group's lines use its own vertices")
+        self.assertEqual(sorted(owned), list(range(len(lines))), "every line belongs to exactly one group")
+
+    def test_examples(self):
+        for path in sorted(glob.glob(os.path.join(REPO, "examples", "*.json"))):
+            with self.subTest(path=os.path.basename(path)):
+                plan, warn = bake.plan(load(path))
+                self.check_layout(plan)
+                self.assertLessEqual(plan["stats"]["lines"], bake.MAX_LINES)
+
+    def test_box_lines(self):
+        plan, _ = bake.plan(doc(shapes=[dict(kind="box", x=0, y=-10, w=100, h=20, ledges=True)]))
+        lines = plan["collision"]["lines"]
+        box = [ln for ln in lines if plan["collision"]["vertices"][ln["v1"]][1] > -1000]
+        self.assertEqual(len(box), 4)
+        self.assertEqual(sorted(ln["phys"] for ln in box), sorted([bake.TOP, bake.BOTTOM, bake.LEFT, bake.RIGHT]))
+        top = next(ln for ln in box if ln["phys"] == bake.TOP)
+        self.assertEqual(top["prop"], bake.P_LEDGE)
+        a, b = plan["collision"]["vertices"][top["v1"]], plan["collision"]["vertices"][top["v2"]]
+        self.assertEqual((a, b), ([-50.0, 0.0], [50.0, 0.0]), "the top runs left to right")
+        self.check_layout(plan)
+
+    def test_static_platform_is_floor_only(self):
+        plan, _ = bake.plan(doc(shapes=[dict(kind="box", solidity="platform", x=0, y=20, w=60, h=10),
+                                        dict(kind="box", x=0, y=-10, w=100, h=20)]))
+        g = plan["collision"]["groups"][0]
+        self.assertEqual(g["top"][1], 1)
+        self.assertEqual(sum(g[n][1] for n in ("bottom", "right", "left", "dynamic")), 0)
+        top = plan["collision"]["lines"][g["top"][0]]
+        self.assertEqual(top["prop"], bake.P_DROP)
+
+    def test_slab(self):
+        plan, _ = bake.plan(doc(shapes=[dict(kind="slab", solidity="solid", x=0, y=0, w=40, h=4, rot=20),
+                                        dict(kind="slab", solidity="platform", x=0, y=40, w=40, h=4)]))
+        g0, g1 = plan["collision"]["groups"][:2]
+        self.assertEqual(sum(g0[n][1] for n in ("top", "bottom", "right", "left")), 2)
+        self.assertEqual(g1["top"][1], 1)
+        top = plan["collision"]["lines"][g0["top"][0]]
+        v = plan["collision"]["vertices"]
+        self.assertLess(v[top["v1"]][0], v[top["v2"]][0], "a rotated slab's top still runs left to right")
+        self.check_layout(plan)
+
+    def test_movers(self):
+        plan, warn = bake.plan(doc(shapes=[
+            dict(kind="box", x=0, y=-10, w=100, h=20),
+            dict(kind="slab", solidity="platform", x=0, y=30, w=40, h=4, behaviour=dict(type="move", dy=20, period=120)),
+            dict(kind="box", x=40, y=50, w=30, h=6, behaviour=dict(type="spin", clockwise=True))]))
+        self.assertEqual(warn, [])
+        self.assertEqual(len(plan["movers"]), 2)
+        self.assertEqual(plan["movers"][0]["anim"], dict(type="move", period=120, dx=0.0, dy=20.0))
+        self.assertEqual(plan["movers"][1]["anim"], dict(type="spin", period=360, clockwise=True))
+        for mv in plan["movers"]:
+            g = plan["collision"]["groups"][mv["groups"][0]]
+            self.assertGreater(g["dynamic"][1], 0)
+            self.assertEqual(sum(g[n][1] for n in ("top", "bottom", "right", "left")), 0)
+        plat = plan["collision"]["lines"][plan["collision"]["groups"][plan["movers"][0]["groups"][0]]["dynamic"][0]]
+        self.assertEqual(plat["prop"], bake.P_DROP | bake.P_FLOOR_ONLY)
+        self.assertEqual(len(plan["static"]), 1)
+        self.check_layout(plan)
+
+    def test_code_behaviours_warn(self):
+        plan, warn = bake.plan(load(os.path.join(REPO, "examples", "behaviours.json")))
+        bad = [w for w in warn if "needs stage code" in w]
+        self.assertEqual(len(bad), 3)
+        self.assertEqual(len(plan["movers"]), 3)
+
+    def test_line_budget(self):
+        shapes = [dict(kind="circle", x=(i % 30) * 30, y=(i // 30) * 30, w=20, h=20) for i in range(100)]
+        with self.assertRaises(stagedoc.DocError):
+            bake.plan(doc(shapes=shapes))
+
+    def test_no_fixed_limits(self):
+        shapes = [dict(kind="box", x=i * 12, y=0, w=10, h=10) for i in range(200)]
+        plan, _ = bake.plan(doc(shapes=shapes, items=[[i, 10] for i in range(20)]))
+        self.assertEqual(plan["stats"]["shapes"], 200)
+        self.assertEqual(len(plan["points"]["items"]), 20)
+
+
+class Geometry(unittest.TestCase):
+    def test_triangulate_concave(self):
+        p = [(-10, 10), (0, 2), (10, 10), (10, -10), (-10, -10)]       # clockwise, notch in the top
+        p = p if bake._signed_area(p) < 0 else p[::-1]
+        tris = bake.triangulate(p)
+        self.assertEqual(len(tris), len(p) - 2)
+        self.assertAlmostEqual(sum(area([p[a], p[b], p[c]]) for a, b, c in tris), area(p))
+
+    def test_outline_clockwise(self):
+        for kind in ("box", "wedge", "circle", "slab"):
+            s = stagedoc.normalize(doc(shapes=[dict(kind=kind, w=20, h=10, mirror=True)]))["shapes"][0]
+            self.assertLess(bake._signed_area(bake.local_outline(s)), 0, kind)
+
+    def test_polygon_points(self):
+        pts = [[-30, 0], [30, 0], [30, 10], [0, 30], [-30, 10]]
+        plan, _ = bake.plan(doc(shapes=[dict(kind="polygon", x=0, y=0, points=pts)]))
+        self.assertEqual(len(plan["static"][0]["outline"]), 5)
+        self.assertAlmostEqual(area(plan["static"][0]["outline"]), area(pts), places=0)
+
+    def test_depth_order(self):
+        plan, _ = bake.plan(doc(shapes=[dict(kind="box", solidity="deco", w=10, h=10), dict(kind="box", w=10, h=10)]))
+        deco, solid = plan["static"]
+        self.assertLess(deco["z"], -20)
+        self.assertGreater(solid["z"], deco["z"])
+
+
+class Format(unittest.TestCase):
+    def test_binary_stagedoc_round_trip(self):
+        d = load(os.path.join(REPO, "examples", "demo.json"))
+        unpacked = stagedoc.unpack(stagedoc.pack(d))
+        p1, _ = bake.plan(d)
+        p2, _ = bake.plan(unpacked)
+        self.assertEqual(p1["stats"], p2["stats"])
+        self.assertEqual(len(p1["collision"]["lines"]), len(p2["collision"]["lines"]))
+
+    def test_settings(self):
+        plan, _ = bake.plan(doc(music="finaldestination", light="night", backgrounds=["space", "sunset"],
+                                item_rates={"tomato": 0, "bob_omb": 12}, camera_distance=[150, 900]))
+        self.assertEqual(plan["music"], 92)
+        self.assertEqual(plan["light"], [100, 118, 190])
+        self.assertEqual(plan["backgrounds"], ["space", "sunset"])
+        self.assertEqual(plan["item_rates"], [[stagedoc.ITEMS.index("bob_omb"), 12], [stagedoc.ITEMS.index("tomato"), 0]])
+        self.assertEqual(plan["camera_distance"], [150, 900])
+        self.assertIsNone(bake.plan(doc())[0]["music"])
+
+    def test_bad_input(self):
+        for bad in (dict(host="dreamland"), dict(backgrounds=["sky"] * 4), dict(item_rates={"nope": 1}),
+                    dict(camera_distance=[900, 100])):
+            with self.subTest(bad=bad), self.assertRaises(stagedoc.DocError):
+                bake.plan(doc(**bad))
+
+
+if __name__ == "__main__":
+    unittest.main()
