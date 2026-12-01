@@ -164,6 +164,22 @@ def install(baked, mu_dir, force=False):
     return dst
 
 
+def resolve_melee_exe(path):
+    """Resolve a Melee Unlocked executable from either a binary path or an install directory (Linux/macOS/Windows)."""
+    if not path:
+        return None
+    p = os.path.expanduser(path)
+    if os.path.isfile(p):
+        return os.path.abspath(p)
+    if os.path.isdir(p):
+        names = ("melee_source.exe", "melee_source") if os.name == "nt" else ("melee_source", "melee_source.exe")
+        for nm in names:
+            cand = os.path.join(p, nm)
+            if os.path.isfile(cand):
+                return os.path.abspath(cand)
+    return os.path.abspath(p)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Export a Stage Builder stage for Melee Unlocked",
                                  formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__)
@@ -178,7 +194,8 @@ def main(argv=None):
                          "for the native Melee Unlocked Stage Builder module")
     ap.add_argument("--install", metavar="MU_DIR", help="copy GrNBa.dat into MU_DIR/Mods/Files")
     ap.add_argument("--force", action="store_true", help="with --install: replace a different GrNBa.dat")
-    ap.add_argument("--launch", metavar="MU_EXE", help="start Melee Unlocked (melee_source.exe) with the stage loaded")
+    ap.add_argument("--launch", metavar="MU_BIN_OR_DIR",
+                    help="start Melee Unlocked (pass melee_source / melee_source.exe or its install folder)")
     a = ap.parse_args(argv)
     if not a.iso and not a.host_dat:
         ap.error("give --iso (or set MELEE_ISO) or --host-dat")
@@ -196,9 +213,10 @@ def main(argv=None):
     if a.launch:
         if not a.iso:
             ap.error("--launch needs --iso")
-        cmd = [a.launch, "--iso", a.iso, "--mod-dir", r["files"]]
+        exe = resolve_melee_exe(a.launch)
+        cmd = [exe, "--iso", a.iso, "--mod-dir", r["files"]]
         print("launching:", " ".join(cmd))
-        subprocess.Popen(cmd, cwd=os.path.dirname(os.path.abspath(a.launch)))
+        subprocess.Popen(cmd, cwd=os.path.dirname(os.path.abspath(exe)))
     return 0
 
 
