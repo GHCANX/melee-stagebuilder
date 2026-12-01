@@ -1,0 +1,26 @@
+{
+  "name": "Behaviours",
+  "background": "sunset",
+  "music": "battlefield",
+  "blast": [-270, 270, 220, -150],
+  "camera": [-195, 195, 140, -75],
+  "spawns": [[-100, 37], [0, 3], [115, 7], [-140, 6]],
+  "respawn": [0, 90],
+  "items": [[-60, 30], [60, 30]],
+  "shapes": [
+    {"kind": "box", "solidity": "solid", "texture": "grass", "x": -90, "y": -10, "w": 140, "h": 20, "ledges": true},
+    {"kind": "box", "solidity": "solid", "texture": "wood", "x": 0, "y": -10, "w": 40, "h": 20, "tint": [255, 180, 100],
+     "behaviour": {"type": "crumble"}},
+    {"kind": "box", "solidity": "solid", "texture": "grass", "x": 90, "y": -10, "w": 140, "h": 20, "ledges": true},
+    {"kind": "box", "solidity": "solid", "texture": "metal", "x": -100, "y": 30, "w": 60, "h": 6, "tint": [140, 230, 130],
+     "behaviour": {"type": "move", "dx": 80, "dy": 0, "period": 600}},
+    {"kind": "box", "solidity": "solid", "texture": "brick", "x": 90, "y": 70, "w": 56, "h": 8,
+     "behaviour": {"type": "spin", "period": 720, "clockwise": true}},
+    {"kind": "box", "solidity": "solid", "texture": "ice", "x": -140, "y": 2, "w": 30, "h": 4, "tint": [130, 220, 240],
+     "behaviour": {"type": "bounce", "power": 4.0}},
+    {"kind": "box", "solidity": "solid", "texture": "grate", "x": 115, "y": 2, "w": 60, "h": 4, "tint": [255, 235, 120],
+     "behaviour": {"type": "conveyor", "speed": -0.8}},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 40, "y": 55, "w": 50, "h": 4,
+     "behaviour": {"type": "move", "dx": 0, "dy": 30, "period": 240}}
+  ]
+}
