@@ -10,7 +10,7 @@
  * drives `gr_stagebuilder.c` from the baked `sb_behaviours` (SBB2) root symbol.
  */
 
-#ifdef MELEE_UNLOCKED_SOURCEPORT
+#ifdef MU_NATIVE
 
 #include "../common/mu_gr_common.h"
 #include "gr_stagebuilder.h"
@@ -195,14 +195,21 @@ static void sb_proc(HSD_GObj* gobj) {
     in.pressed  = pad->trigger;
     bool was_active = rc->editor.active;
     sb_editor_step(&rc->editor, &in);
+    if (rc->editor.active) {
+        char hud[192];
+        if (sb_editor_hud_text(&rc->editor, hud, sizeof(hud)) > 0) {
+            host_update_title_card(rc, hud, 255, true);
+        }
+        return;
+    }
     if (was_active && !rc->editor.active) {
-        /* Leaving edit mode: save editable JSON to disk and rebuild live SBB2 behaviours. */
+        /* Leaving edit mode: hide editor HUD, save JSON to disk, and rebuild live SBB2 behaviours. */
+        host_update_title_card(rc, "", 0, false);
         sb_editor_save_json(&rc->editor, "Mods/StageBuilder/ingame_stage.json");
         uint8_t sbb_buf[4096];
         int n = sb_editor_build_sbb2(&rc->editor, sbb_buf, sizeof(sbb_buf));
         if (n > 0) sb_load_table(&rc->state, sbb_buf, (uint32_t)n);
     }
-    if (rc->editor.active) return;
 
     SbFighterSnapshot snaps[SB_MAX_FIGHTERS];
     uint32_t nf = 0;
@@ -245,7 +252,9 @@ static void sb_on_init(void) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)HSD_MemAlloc(sizeof(SbRuntimeCtx));
     if (!rc) return;
     memset(rc, 0, sizeof(*rc));
-    sb_editor_init(&rc->editor, "Stage Builder");
+    if (sb_editor_load_json(&rc->editor, "Mods/StageBuilder/ingame_stage.json") < 0) {
+        sb_editor_init(&rc->editor, "Stage Builder");
+    }
 
     /* Locate map gobj 6 (movers / crumble / breakable / object anchors). */
     for (HSD_GObj* g = HSD_GObj_Entities->stages; g != NULL; g = g->next) {
@@ -265,4 +274,4 @@ static void sb_on_init(void) {
 
 const MuGrStage mu_gr_stagebuilder = { .name = "Stage Builder", .file = "GrNBa.dat", .map_gobjs = NULL, .on_init = sb_on_init, .on_demo_init = mu_gr_demo_nop, .on_load = mu_gr_event_nop, .on_start = mu_gr_event_nop, .callback4 = mu_gr_false, .on_touch_line = mu_gr_no_touch_line, .on_check_shadow_render = mu_gr_shadow_always, .flags = MU_GR_READY };
 
-#endif /* MELEE_UNLOCKED_SOURCEPORT */
+#endif /* MU_NATIVE */
