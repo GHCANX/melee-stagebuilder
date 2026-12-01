@@ -11,18 +11,20 @@ using HSDRaw.Melee.Gr;
 
 static class Synth
 {
-    public static void Base(string outPath)
+    public static void Base(string outPath, string host = "battlefield")
     {
+        int groupCount = host == "finaldestination" ? 10 : 7;
+        int moverGroup = host == "finaldestination" ? 3 : 6;
         var file = new HSDRawFile();
         var groups = new List<SBM_Map_GOBJ>();
-        for (int g = 0; g < 7; g++)
+        for (int g = 0; g < groupCount; g++)
         {
             var root = Kit.MakeJOBJ(0, 0, 0);
             var mg = new SBM_Map_GOBJ { RootNode = root };
             var anims = new HSDNullPointerArrayAccessor<HSD_AnimJoint>();
             anims.Add(Kit.EmptyAnimTree(root));
             mg.JointAnimations = anims;
-            if (g == 6)
+            if (g == moverGroup)
             {
                 var lights = new HSDNullPointerArrayAccessor<HSD_Light>();
                 lights.Add(new HSD_Light { LightObject = new HSD_LOBJ { LightColor = System.Drawing.Color.FromArgb(255, 200, 200, 200) } });
@@ -91,7 +93,8 @@ static class Synth
         var mh = (SBM_Map_Head)f["map_head"].Data;
         var mgs = mh.ModelGroups.Array;
         bool hasAnimMover = plan.GetProperty("movers").EnumerateArray().Any(m => m.GetProperty("anim").GetProperty("type").GetString() != "static");
-        var mg6 = mgs[6];
+        int moverIdx = plan.GetProperty("host").GetString() == "finaldestination" ? 3 : 6;
+        var mg6 = mgs[moverIdx];
         var links = mg6.CollisionLinks?.Array ?? Array.Empty<SBM_Map_GOBJ_CollisionLink>();
         int expectLinks = plan.GetProperty("movers").EnumerateArray().Sum(m => m.GetProperty("groups").GetArrayLength());
         Check(links.Length == expectLinks && mg6.CollisionLinkCount == expectLinks, $"mover links {links.Length} (want {expectLinks})");

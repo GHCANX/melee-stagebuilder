@@ -81,6 +81,57 @@ class HsdtoolRoundTrip(unittest.TestCase):
                              capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
+    def test_final_destination_host(self):
+        fd_base = os.path.join(self.tmp, "GrNLa.dat")
+        mu_export.hsdtool("synth-base", fd_base, "finaldestination")
+        doc = {
+            "name": "FD Arena",
+            "host": "finaldestination",
+            "backgrounds": ["space"],
+            "shapes": [
+                {"kind": "box", "x": 0, "y": -15, "w": 160, "h": 30, "ledges": True},
+                {"kind": "slab", "solidity": "platform", "x": 0, "y": 40, "w": 50, "h": 4,
+                 "behaviour": {"type": "move", "dx": 30, "dy": 0, "period": 180}},
+            ],
+        }
+        r = mu_export.export(doc, os.path.join(self.tmp, "out_fd"), host_dat=fd_base, mex=True)
+        self.assertTrue(r["baked"].endswith("GrNLa.dat"))
+        plan_path = os.path.join(r["out"], mu_export.slugify(r["plan"]["name"]) + ".plan.json")
+        res = subprocess.run([self.dotnet, mu_export.HSDTOOL_DLL, "verify", r["baked"], plan_path],
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
+    def test_bridge_server_bake(self):
+        import json
+        import threading
+        import urllib.request
+        from http.server import ThreadingHTTPServer
+        import serve
+
+        out_dir = os.path.join(self.tmp, "out_srv")
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), serve.make_handler(host_dat=self.base, out_dir=out_dir))
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status") as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(st["ok"] and st["has_iso"])
+
+            payload = json.dumps({
+                "doc": {"name": "Bridge Stage", "shapes": [{"kind": "box", "x": 0, "y": -15, "w": 140, "h": 30}]},
+                "native": False,
+            }).encode("utf-8")
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/api/bake", data=payload,
+                                         headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(res["ok"])
+            self.assertTrue(os.path.exists(res["zip"]))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
