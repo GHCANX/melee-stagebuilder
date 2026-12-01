@@ -11,6 +11,8 @@ static class Program
             case "synth-base": Synth.Base(args[1]); return 0;
             // verify <baked .dat> <plan.json>: reload a baked file and check it against its plan (tests)
             case "verify": return Synth.Verify(args[1], args[2]);
+            // dump-sbb2 <baked .dat> <out.bin>: extract raw sb_behaviours SBB2 payload (tests)
+            case "dump-sbb2": return Synth.DumpSbb2(args[1], args[2]);
             case "dump": Dump.Stage(args[1]); return 0;
             case "anim": Dump.Anim(args[1], int.Parse(args[2])); return 0;
             case "dump-sss": Dump.Sss(args[1], args[2]); return 0;

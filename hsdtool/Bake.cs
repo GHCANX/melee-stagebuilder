@@ -49,13 +49,14 @@ static class Bake
         var bank = Textures.Bank();
 
         Kit.ReplaceModel(mgs[roles.Static], StaticGroup(gen, bank, plan));
-        var movers = MoverGroup(gen, bank, plan, out int moverCount);
+        var movers = MoverGroup(gen, bank, plan, out int moverCount, out bool hasAnim, out int[] objJoints);
         Kit.ReplaceModel(mgs[roles.Movers], movers);
-        SetAnimLoops(mgs[roles.Movers], moverCount > 0);
+        SetAnimLoops(mgs[roles.Movers], hasAnim);
 
         var bgs = plan.GetProperty("backgrounds").EnumerateArray().Select(e => e.GetString()!).ToArray();
-        for (int i = 0; i < roles.Backgrounds.Length; i++) SetBackground(gen, mgs[roles.Backgrounds[i]], bgs[i % bgs.Length]);
-        SetBackground(gen, mgs[roles.SinglePlayerBg], bgs[0]);
+        var bgTex = new Dictionary<string, (HSD_TOBJ tex, float tu, float tv)>();
+        for (int i = 0; i < roles.Backgrounds.Length; i++) SetBackground(gen, mgs[roles.Backgrounds[i]], bgs[i % bgs.Length], bgTex);
+        SetBackground(gen, mgs[roles.SinglePlayerBg], bgs[0], bgTex);
         mh.ModelGroups.Array = mgs;
 
         file["coll_data"].Data = Collision(plan.GetProperty("collision"));
@@ -63,13 +64,15 @@ static class Bake
         Tint(mh, mgs, plan.GetProperty("light"));
         if (file["grGroundParam"]?.Data is SBM_GroundParam gp) GroundParam(gp, plan);
         else Console.WriteLine("warning: no grGroundParam; music, item rates and camera distance left as they are");
+        if (plan.TryGetProperty("native", out var nat) && nat.ValueKind == JsonValueKind.Object)
+            WriteNativeBehaviours(file, plan.GetProperty("name").GetString() ?? "Stage", nat, objJoints);
 
         gen.SaveChanges();
         file.Save(outPath);
         Kit.SortRelocTable(outPath);
         var st = plan.GetProperty("stats");
         Console.WriteLine($"Saved {outPath}: {new FileInfo(outPath).Length:N0} bytes, {st.GetProperty("lines").GetInt32()} collision lines, " +
-                          $"{moverCount} moving shapes");
+                          $"{moverCount} moving/jointed shapes");
     }
 
     // ── Geometry ──
@@ -196,8 +199,10 @@ static class Bake
         return j;
     }
 
-    // Movers: root -> (parent_i -> child_i)*. DFS joint index of child i = 2 + 2i (root 0, parent_i 1 + 2i).
-    static SBM_Map_GOBJ MoverGroup(POBJ_Generator gen, HSD_TOBJ[] bank, JsonElement plan, out int count)
+    // Movers: root -> (parent_i -> child_i)* -> (obj_anchor_j)*.
+    // DFS joint index of parent_i = 1 + 2i, child_i = 2 + 2i; object anchors follow after 2 * count.
+    static SBM_Map_GOBJ MoverGroup(POBJ_Generator gen, HSD_TOBJ[] bank, JsonElement plan,
+                                   out int count, out bool hasAnim, out int[] objJoints)
     {
         var root = Joint(0, 0);
         var rootAnim = new HSD_AnimJoint();
@@ -205,6 +210,7 @@ static class Bake
         var parentAnims = new List<HSD_AnimJoint>();
         var links = new List<(int, int)>();
         int i = 0;
+        hasAnim = false;
         foreach (var mv in plan.GetProperty("movers").EnumerateArray())
         {
             var pv = mv.GetProperty("pivot");
@@ -214,12 +220,35 @@ static class Bake
             ChainDobjs(child, mv.GetProperty("meshes").EnumerateArray().Select(m => MeshDobj(gen, bank, m)));
             parent.Child = child;
             parents.Add(parent);
-            parentAnims.Add(new HSD_AnimJoint { AOBJ = MoverAnim(mv.GetProperty("anim"), px, py), Child = new HSD_AnimJoint() });
+            var animEl = mv.GetProperty("anim");
+            if (animEl.GetProperty("type").GetString() == "static")
+            {
+                parentAnims.Add(new HSD_AnimJoint { Child = new HSD_AnimJoint() });
+            }
+            else
+            {
+                hasAnim = true;
+                parentAnims.Add(new HSD_AnimJoint { AOBJ = MoverAnim(animEl, px, py), Child = new HSD_AnimJoint() });
+            }
             foreach (var g in mv.GetProperty("groups").EnumerateArray()) links.Add((g.GetInt32(), 2 + 2 * i));
             i++;
         }
         count = i;
-        if (count == 0)
+        var objJointList = new List<int>();
+        if (plan.TryGetProperty("native", out var nat) && nat.ValueKind == JsonValueKind.Object &&
+            nat.TryGetProperty("objects", out var objs))
+        {
+            foreach (var ob in objs.EnumerateArray())
+            {
+                var anchor = Joint(ob.GetProperty("x").GetSingle(), ob.GetProperty("y").GetSingle());
+                anchor.Flags |= JOBJ_FLAG.HIDDEN;
+                objJointList.Add(1 + 2 * count + objJointList.Count);
+                parents.Add(anchor);
+                parentAnims.Add(new HSD_AnimJoint());
+            }
+        }
+        objJoints = objJointList.ToArray();
+        if (parents.Count == 0)
         {
             var empty = Joint(0, 0);
             empty.Flags |= JOBJ_FLAG.HIDDEN;
@@ -230,8 +259,68 @@ static class Bake
         for (int k = 0; k < parentAnims.Count - 1; k++) parentAnims[k].Next = parentAnims[k + 1];
         rootAnim.Child = parentAnims[0];
         var group = Group(root, rootAnim, links);
-        if (root.TreeList.Count != 1 + (count == 0 ? 1 : 2 * count)) throw new Exception("mover joint layout");
+        int expected = 1 + (count == 0 && objJoints.Length == 0 ? 1 : 2 * count + objJoints.Length);
+        if (root.TreeList.Count != expected) throw new Exception("mover joint layout");
         return group;
+    }
+
+    // Write big-endian SBB2 table into root symbol "sb_behaviours" for native/stagebuilder/gr_stagebuilder.c.
+    static void WriteNativeBehaviours(HSDRawFile file, string stageName, JsonElement nat, int[] objJoints)
+    {
+        var bhs = nat.GetProperty("behaviours").EnumerateArray().ToArray();
+        var objs = nat.GetProperty("objects").EnumerateArray().ToArray();
+        bool titleCard = nat.GetProperty("title_card").GetBoolean();
+        int total = 36 + bhs.Length * 36 + objs.Length * 16;
+        var buf = new byte[total];
+        buf[0] = (byte)'S'; buf[1] = (byte)'B'; buf[2] = (byte)'B'; buf[3] = (byte)'2';
+        WriteBE16(buf, 4, 2);
+        WriteBE16(buf, 6, bhs.Length);
+        WriteBE16(buf, 8, objs.Length);
+        WriteBE16(buf, 10, titleCard ? 1 : 0);
+        var nameBytes = System.Text.Encoding.ASCII.GetBytes(stageName);
+        Array.Copy(nameBytes, 0, buf, 12, Math.Min(nameBytes.Length, 23));
+
+        int off = 36;
+        foreach (var bh in bhs)
+        {
+            buf[off + 0] = (byte)bh.GetProperty("kind").GetInt32();
+            buf[off + 1] = (byte)bh.GetProperty("flags").GetInt32();
+            int grp = bh.GetProperty("group").GetInt32();
+            WriteBE16(buf, off + 2, grp < 0 ? 0xFFFF : grp);
+            WriteBE16(buf, off + 4, bh.GetProperty("jobj").GetInt32());
+            WriteBE16(buf, off + 6, bh.GetProperty("period").GetInt32());
+            Kit.WriteF(buf, off + 8, bh.GetProperty("x").GetSingle());
+            Kit.WriteF(buf, off + 12, bh.GetProperty("y").GetSingle());
+            Kit.WriteF(buf, off + 16, bh.GetProperty("w").GetSingle());
+            Kit.WriteF(buf, off + 20, bh.GetProperty("h").GetSingle());
+            Kit.WriteF(buf, off + 24, bh.GetProperty("rot").GetSingle());
+            Kit.WriteF(buf, off + 28, bh.GetProperty("param_a").GetSingle());
+            Kit.WriteF(buf, off + 32, bh.GetProperty("param_b").GetSingle());
+            off += 36;
+        }
+        for (int j = 0; j < objs.Length; j++)
+        {
+            var ob = objs[j];
+            buf[off + 0] = (byte)ob.GetProperty("kind").GetInt32();
+            buf[off + 1] = (byte)ob.GetProperty("item").GetInt32();
+            WriteBE16(buf, off + 2, j < objJoints.Length ? objJoints[j] : 0xFFFF);
+            WriteBE16(buf, off + 4, ob.GetProperty("period").GetInt32());
+            WriteBE16(buf, off + 6, 0);
+            Kit.WriteF(buf, off + 8, ob.GetProperty("x").GetSingle());
+            Kit.WriteF(buf, off + 12, ob.GetProperty("y").GetSingle());
+            off += 16;
+        }
+
+        var acc = new HSDAccessor { _s = new HSDStruct(buf) };
+        var existing = file.Roots.FirstOrDefault(r => r.Name == "sb_behaviours");
+        if (existing != null) existing.Data = acc;
+        else file.Roots.Add(new HSDRootNode { Name = "sb_behaviours", Data = acc });
+    }
+
+    static void WriteBE16(byte[] buf, int off, int val)
+    {
+        buf[off] = (byte)((val >> 8) & 0xFF);
+        buf[off + 1] = (byte)(val & 0xFF);
     }
 
     // move: translation pivot -> pivot + (dx, dy) -> pivot over the period, eased (spline keys with flat tangents);
@@ -274,21 +363,27 @@ static class Bake
 
     // ── Backgrounds ──
 
-    static void SetBackground(POBJ_Generator gen, SBM_Map_GOBJ g, string name)
+    static void SetBackground(POBJ_Generator gen, SBM_Map_GOBJ g, string name,
+                              Dictionary<string, (HSD_TOBJ tex, float tu, float tv)> cache)
     {
         if (name == "host") return;
-        HSD_TOBJ tex; float tu = 1f, tv = 1f;
-        switch (name)
+        if (!cache.TryGetValue(name, out var entry))
         {
-            case "space": tex = Textures.Stars(); tu = 24f; tv = 14f; break;
-            case "sunset": tex = Kit.MakeGradientTexture(32, 128, 70, 40, 100, 250, 150, 70); break;
-            case "night": tex = Kit.MakeGradientTexture(32, 128, 8, 12, 36, 40, 52, 105); break;
-            default: tex = Kit.MakeGradientTexture(32, 128, 70, 130, 230, 200, 225, 250); break;
+            HSD_TOBJ tex; float tu = 1f, tv = 1f;
+            switch (name)
+            {
+                case "space": tex = Textures.Stars(); tu = 24f; tv = 14f; break;
+                case "sunset": tex = Kit.MakeGradientTexture(32, 128, 70, 40, 100, 250, 150, 70); break;
+                case "night": tex = Kit.MakeGradientTexture(32, 128, 8, 12, 36, 40, 52, 105); break;
+                default: tex = Kit.MakeGradientTexture(32, 128, 70, 130, 230, 200, 225, 250); break;
+            }
+            entry = (tex, tu, tv);
+            cache[name] = entry;
         }
         const float X0 = -3000f, X1 = 3000f, Y0 = -1400f, Y1 = 1800f, Z = -1300f;
         var tris = new List<GX_Vertex>();
         Kit.AddQuad(tris, (X0, Y0, Z), (X1, Y0, Z), (X1, Y1, Z), (X0, Y1, Z), (0, 0, 1));
-        var j = Kit.MakeMeshJOBJ(gen, tris, tex, tu, tv, specular: false);
+        var j = Kit.MakeMeshJOBJ(gen, tris, entry.tex, entry.tu, entry.tv, specular: false);
         var m = j.Dobj.Mobj.Material;
         m.AmbientColor = System.Drawing.Color.FromArgb(255, 191, 191, 191);
         m.DiffuseColor = System.Drawing.Color.FromArgb(255, 255, 255, 255);
@@ -347,10 +442,18 @@ static class Bake
         var gpsArr = mh.GeneralPoints.Array;
         var gps = gpsArr[0];
         var root = gps.JOBJReference;
+        var existingItems = gps.Points
+            .Where(p => p.Type >= PointType.ItemSpawn1 && p.Type <= PointType.ItemSpawn20)
+            .ToDictionary(p => p.Type, p => p);
         var list = gps.Points.Where(p => p.Type < PointType.ItemSpawn1 || p.Type > PointType.ItemSpawn20).ToList();
         void Set(PointType t, float x, float y)
         {
             var p = list.FirstOrDefault(q => q.Type == t);
+            if (p == null && existingItems.TryGetValue(t, out var reused))
+            {
+                p = reused;
+                list.Add(p);
+            }
             if (p == null)
             {
                 var j = Kit.MakeJOBJ(0f, 0f, 0f);
@@ -386,10 +489,12 @@ static class Bake
         int r = light[0].GetInt32(), g = light[1].GetInt32(), b = light[2].GetInt32();
         if ((r == 255 && g == 255 && b == 255) || (r == 0 && g == 0 && b == 0)) return;
         int n = 0;
+        var seen = new HashSet<HSD_LOBJ>(ReferenceEqualityComparer.Instance);
         void One(HSD_LOBJ? l)
         {
             for (; l != null; l = l.Next)
             {
+                if (!seen.Add(l)) continue;
                 var c = l.LightColor;
                 l.LightColor = System.Drawing.Color.FromArgb(c.A, c.R * r / 255, c.G * g / 255, c.B * b / 255);
                 n++;
@@ -405,6 +510,18 @@ static class Bake
 
     // ── grGroundParam: music (every row and variation), item frequencies, camera distance. ──
 
+    // Explicit SBM_GroundParam property names matching stagedoc.ITEMS (ItemKind 0..34).
+    public static readonly string[] ItemSpawnProperties =
+    {
+        "ItSpawn_Capsule", "ItSpawn_Box", "ItSpawn_Barrel", "ItSpawn_Egg", "ItSpawn_PartyBall",
+        "ItSpawn_BarrelCannon", "ItSpawn_Bobomb", "ItSpawn_MrSaturn", "ItSpawn_HeartContainer", "ItSpawn_MaxTomato",
+        "ItSpawn_SuperStar", "ItSpawn_HomeRunBat", "ItSpawn_BeamSword", "ItSpawn_Parasol", "ItSpawn_GreenShell",
+        "ItSpawn_RedShell", "ItSpawn_Raygun", "ItSpawn_Freezie", "ItSpawn_Food", "ItSpawn_ProximetyMine",
+        "ItSpawn_Flipper", "ItSpawn_SuperScope", "ItSpawn_StarRod", "ItSpawn_LipStick", "ItSpawn_Fan",
+        "ItSpawn_FireFlower", "ItSpawn_SuperMushroom", "ItSpawn_Unk1", "ItSpawn_Unk2", "ItSpawn_WarpStar",
+        "ItSpawn_ScrewAttack", "ItSpawn_BunnyHood", "ItSpawn_MetalBox", "ItSpawn_CloakingDevice", "ItSpawn_Pokeball",
+    };
+
     static void GroundParam(SBM_GroundParam gp, JsonElement plan)
     {
         if (plan.GetProperty("music").ValueKind == JsonValueKind.Number)
@@ -417,11 +534,11 @@ static class Bake
             }
             gp.BGMData = rows;
         }
-        var props = typeof(SBM_GroundParam).GetProperties().Where(p => p.Name.StartsWith("ItSpawn_")).ToArray();
         foreach (var kv in plan.GetProperty("item_rates").EnumerateArray())
         {
             int idx = kv[0].GetInt32();
-            if (idx >= 0 && idx < props.Length) props[idx].SetValue(gp, (short)kv[1].GetInt32());
+            if (idx >= 0 && idx < ItemSpawnProperties.Length)
+                typeof(SBM_GroundParam).GetProperty(ItemSpawnProperties[idx])?.SetValue(gp, (short)kv[1].GetInt32());
         }
         if (plan.GetProperty("camera_distance").ValueKind == JsonValueKind.Array)
         {

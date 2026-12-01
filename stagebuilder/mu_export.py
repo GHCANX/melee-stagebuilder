@@ -66,8 +66,19 @@ def dotnet():
     raise SystemExit("error: the .NET 8 SDK (dotnet) is needed to build and run hsdtool")
 
 
-def hsdtool(*args):
+def _hsdtool_needs_build():
     if not os.path.exists(HSDTOOL_DLL):
+        return True
+    dll_mtime = os.path.getmtime(HSDTOOL_DLL)
+    for name in os.listdir(HSDTOOL_DIR):
+        if name.endswith((".cs", ".csproj")):
+            if os.path.getmtime(os.path.join(HSDTOOL_DIR, name)) > dll_mtime:
+                return True
+    return False
+
+
+def hsdtool(*args):
+    if _hsdtool_needs_build():
         print("building hsdtool...")
         subprocess.run([dotnet(), "build", "-c", "Release", HSDTOOL_DIR], check=True, stdout=subprocess.DEVNULL)
     subprocess.run([dotnet(), HSDTOOL_DLL, *args], check=True)
@@ -81,8 +92,8 @@ def load_doc(path):
     return json.loads(raw.decode("utf-8"))
 
 
-def export(doc, out_root, host_dat=None, iso_path=None, mex=False):
-    plan, warn = bake.plan(doc)
+def export(doc, out_root, host_dat=None, iso_path=None, mex=False, native=False):
+    plan, warn = bake.plan(doc, native=native)
     slug = slugify(plan["name"])
     out = os.path.join(out_root, slug)
     os.makedirs(os.path.join(out, "files"), exist_ok=True)
@@ -109,17 +120,23 @@ def export(doc, out_root, host_dat=None, iso_path=None, mex=False):
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
         z.write(baked, f"{display} ({stem}).dat")
         z.write(shot, "screenshot_0.png")
-        z.writestr("mod.json", json.dumps({"name": plan["name"]}, indent=1))
+        z.writestr("mod.json", json.dumps({"name": plan["name"], "native": native}, indent=1))
         z.writestr(f"{slug}.stage.json", json.dumps(doc, indent=1))
     if mex:
         mdir = os.path.join(out, "mex")
         os.makedirs(mdir, exist_ok=True)
-        mfile = "GrSb" + re.sub(r"[^A-Za-z0-9]", "", plan["name"].title())[:12] + ".dat"
+        mfile = "GrSb" + (re.sub(r"[^A-Za-z0-9]", "", plan["name"].title())[:12] or "Stage") + ".dat"
         shutil.copyfile(baked, os.path.join(mdir, mfile))
-        desc = dict(name=plan["name"], file=mfile, code="none (data-only: the row names Battlefield's retail code)",
-                    stage_data=MEX_BATTLEFIELD, music_bgm_id=plan["music"],
-                    note="Add with m-ex Tool as a new stage based on Battlefield. Melee Unlocked's Source Port plays such "
-                         "a row from an m-ex disc without running any code; the Static Recomp runs m-ex as usual.")
+        desc = dict(
+            name=plan["name"], file=mfile,
+            code=("mu_gr_stagebuilder (native Melee Unlocked module; reads sb_behaviours SBB2 table)"
+                  if native else "none (data-only: the row names Battlefield's retail code)"),
+            stage_data=MEX_BATTLEFIELD, music_bgm_id=plan["music"],
+            note=("Uses native/stagebuilder/mu_gr_stagebuilder.c in Melee Unlocked for crumble, bounce, conveyor, "
+                  "breakable, flippers, timed item spawners, and title card."
+                  if native else
+                  "Add with m-ex Tool as a new stage based on Battlefield. Melee Unlocked's Source Port plays such "
+                  "a row from an m-ex disc without running any code; the Static Recomp runs m-ex as usual."))
         with open(os.path.join(mdir, "stage.json"), "w", encoding="utf-8") as f:
             json.dump(desc, f, indent=1)
     return dict(plan=plan, warnings=warn, out=out, zip=zpath, files=os.path.join(out, "files"), baked=baked, shot=shot)
@@ -149,6 +166,9 @@ def main(argv=None):
     src.add_argument("--host-dat", help="the host stage file (GrNBa.dat) already extracted from your ISO")
     ap.add_argument("-o", "--out", default="exported", help="output folder (default: exported/)")
     ap.add_argument("--mex", action="store_true", help="also write an m-ex stage file and descriptor")
+    ap.add_argument("--native", action="store_true",
+                    help="bake crumble/bounce/conveyor/breakable, objects, and title card into sb_behaviours (SBB2) "
+                         "for the native Melee Unlocked Stage Builder module")
     ap.add_argument("--install", metavar="MU_DIR", help="copy GrNBa.dat into MU_DIR/Mods/Files")
     ap.add_argument("--force", action="store_true", help="with --install: replace a different GrNBa.dat")
     ap.add_argument("--launch", metavar="MU_EXE", help="start Melee Unlocked (melee_source.exe) with the stage loaded")
@@ -156,7 +176,7 @@ def main(argv=None):
     if not a.iso and not a.host_dat:
         ap.error("give --iso (or set MELEE_ISO) or --host-dat")
     try:
-        r = export(load_doc(a.stage), a.out, host_dat=a.host_dat, iso_path=a.iso, mex=a.mex)
+        r = export(load_doc(a.stage), a.out, host_dat=a.host_dat, iso_path=a.iso, mex=a.mex, native=a.native)
     except (stagedoc.DocError, isolib.IsoError) as e:
         print("error:", e)
         return 2
