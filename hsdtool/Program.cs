@@ -7,8 +7,8 @@ static class Program
         {
             // bake <host .dat from your ISO> <plan.json from stagebuilder/bake.py> <out .dat>
             case "bake": Bake.Run(args[1], args[2], args[3]); return 0;
-            // synth-base <out .dat>: a minimal stand-in host file with Battlefield's layout (tests only; not playable)
-            case "synth-base": Synth.Base(args[1]); return 0;
+            // synth-base <out .dat> [host]: a minimal stand-in host file (tests only; not playable)
+            case "synth-base": Synth.Base(args[1], args.Length > 2 ? args[2] : "battlefield"); return 0;
             // verify <baked .dat> <plan.json>: reload a baked file and check it against its plan (tests)
             case "verify": return Synth.Verify(args[1], args[2]);
             // dump-sbb2 <baked .dat> <out.bin>: extract raw sb_behaviours SBB2 payload (tests)

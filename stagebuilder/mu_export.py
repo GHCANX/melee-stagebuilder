@@ -45,13 +45,20 @@ import stagedoc  # noqa: E402
 HSDTOOL_DIR = os.path.join(REPO, "hsdtool")
 HSDTOOL_DLL = os.path.join(HSDTOOL_DIR, "bin", "Release", "net8.0", "hsdtool.dll")
 
-# Battlefield's retail StageData (decomp gr/grbattle.c, grNBa_StageData): what an m-ex row that runs Battlefield's
-# code names. Function addresses from the decomp's address comments (NTSC 1.02).
+# Retail StageData (decomp gr/grbattle.c, gr/grlast.c): NTSC 1.02 callback addresses for m-ex rows.
 MEX_BATTLEFIELD = dict(
     based_on="Battlefield (GrNBa.dat, internal stage id 0x24 Gr_Kind_Battle)",
     on_init="0x80219CA4", on_demo_init="0x80219C98", on_load="0x80219D54", on_start="0x80219D58",
     callback4="0x80219D7C", on_touch_line="0x8021A610", on_check_shadow_render="0x8021A618",
     map_gobjs="Battlefield's 7-entry map gobj table (grNBa_StageCallbacks)", flags=1, joints=None, joint_count=0)
+
+MEX_FINALDESTINATION = dict(
+    based_on="Final Destination (GrNLa.dat, internal stage id 0x25 Gr_Kind_Last)",
+    on_init="0x8021A740", on_demo_init="0x8021A620", on_load="0x8021A7C4", on_start="0x8021A7C8",
+    callback4="0x8021A7EC", on_touch_line="0x8021C740", on_check_shadow_render="0x8021C748",
+    map_gobjs="Final Destination's 10-entry map gobj table (grLast_StageCallbacks)", flags=1, joints=None, joint_count=0)
+
+MEX_HOSTS = {"battlefield": MEX_BATTLEFIELD, "finaldestination": MEX_FINALDESTINATION}
 
 
 def slugify(name):
@@ -130,8 +137,8 @@ def export(doc, out_root, host_dat=None, iso_path=None, mex=False, native=False)
         desc = dict(
             name=plan["name"], file=mfile,
             code=("mu_gr_stagebuilder (native Melee Unlocked module; reads sb_behaviours SBB2 table)"
-                  if native else "none (data-only: the row names Battlefield's retail code)"),
-            stage_data=MEX_BATTLEFIELD, music_bgm_id=plan["music"],
+                  if native else f"none (data-only: the row names {bake.HOSTS[plan['host']]['label']}'s retail code)"),
+            stage_data=MEX_HOSTS[plan["host"]], music_bgm_id=plan["music"],
             note=("Uses native/stagebuilder/mu_gr_stagebuilder.c in Melee Unlocked for crumble, bounce, conveyor, "
                   "breakable, flippers, timed item spawners, and title card."
                   if native else

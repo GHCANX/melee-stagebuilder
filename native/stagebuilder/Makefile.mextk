@@ -1,0 +1,23 @@
+# Build gr_stagebuilder.c as an m-ex grFunction block for Dolphin & Static Recomp
+# Requires devkitPPC (powerpc-eabi-gcc) and MexTK (MEXTK_DIR).
+
+CC      ?= powerpc-eabi-gcc
+MEXTK   ?= MexTK
+MEXTK_DIR ?= ../m-ex/MexTK
+
+CFLAGS  := -O2 -Wall -Wextra -DMEXTK_PPC -I$(MEXTK_DIR)/include -mgekko -mogc
+SRCS    := gr_stagebuilder.c mextk_entry.c
+OBJS    := $(SRCS:.c=.o)
+
+.PHONY: all clean
+
+all: stagebuilder_grfunc.dat
+
+%.o: %.c gr_stagebuilder.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+stagebuilder_grfunc.dat: $(OBJS)
+	$(MEXTK) -ff -i $(OBJS) -s grFunction -o $@ -t $(MEXTK_DIR)/melee.link
+
+clean:
+	rm -f $(OBJS) stagebuilder_grfunc.dat
