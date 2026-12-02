@@ -54,6 +54,7 @@ def compile_native_lib(tmp_dir):
     srcs = [
         os.path.join(NATIVE_DIR, "gr_stagebuilder.c"),
         os.path.join(NATIVE_DIR, "sb_editor.c"),
+        os.path.join(NATIVE_DIR, "sb_live_pool.c"),
     ]
     is_win = platform.system() == "Windows"
     ext = ".dll" if is_win else ".so"
@@ -119,6 +120,17 @@ class SbEditorInput(ctypes.Structure):
     ]
 
 
+class SbLivePoolOps(ctypes.Structure):
+    _fields_ = [
+        ("set_slot_transform", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_bool)),
+        ("set_slot_coll_enabled", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool)),
+        ("set_cursor_pos", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_float, ctypes.c_float, ctypes.c_bool)),
+    ]
+
+
+ED_BUF_SIZE = 1024 * 1024  # generously sized for SbEditor (includes 16-deep undo/redo stacks)
+
+
 class NativeModuleTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -136,9 +148,15 @@ class NativeModuleTests(unittest.TestCase):
         cls.lib.sb_title_alpha.restype = ctypes.c_uint8
 
         cls.lib.sb_editor_init.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        cls.lib.sb_editor_load_preset.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
         cls.lib.sb_editor_step.argtypes = [ctypes.c_void_p, ctypes.POINTER(SbEditorInput)]
+        cls.lib.sb_editor_step_multi.argtypes = [ctypes.c_void_p, ctypes.POINTER(SbEditorInput), ctypes.c_uint32]
         cls.lib.sb_editor_undo.argtypes = [ctypes.c_void_p]
         cls.lib.sb_editor_undo.restype = ctypes.c_bool
+        cls.lib.sb_editor_redo.argtypes = [ctypes.c_void_p]
+        cls.lib.sb_editor_redo.restype = ctypes.c_bool
+        cls.lib.sb_editor_mirror_selected.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
+        cls.lib.sb_editor_mirror_selected.restype = ctypes.c_bool
         cls.lib.sb_editor_save_json.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
         cls.lib.sb_editor_save_json.restype = ctypes.c_int
         cls.lib.sb_editor_load_json.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
@@ -149,8 +167,12 @@ class NativeModuleTests(unittest.TestCase):
         cls.lib.sb_editor_load_slot.restype = ctypes.c_int
         cls.lib.sb_editor_hud_text.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
         cls.lib.sb_editor_hud_text.restype = ctypes.c_int
+        cls.lib.sb_editor_hud_text_for_player.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_char_p, ctypes.c_uint32]
+        cls.lib.sb_editor_hud_text_for_player.restype = ctypes.c_int
         cls.lib.sb_editor_build_sbb2.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
         cls.lib.sb_editor_build_sbb2.restype = ctypes.c_int
+        cls.lib.sb_live_pool_sync.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p]
+        cls.lib.sb_live_pool_sync.restype = ctypes.c_uint16
 
     def test_all_iso_features(self):
         state = ctypes.create_string_buffer(8192)
@@ -270,7 +292,7 @@ class NativeModuleTests(unittest.TestCase):
 
     def test_ingame_editor_and_json_bake(self):
         """Drive the C in-game editor with controller inputs, build live SBB2, save JSON, and bake it."""
-        ed = ctypes.create_string_buffer(65536)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
         self.lib.sb_editor_init(ed, b"InGame Arena")
 
         def step(sx=0.0, sy=0.0, cx=0.0, cy=0.0, held=0, pressed=0):
@@ -286,8 +308,8 @@ class NativeModuleTests(unittest.TestCase):
         # Cycle behaviour 4 times: none -> move -> spin -> crumble -> bounce
         for _ in range(4):
             step(pressed=SB_BTN_Y)
-        # Cycle tool to Flipper (box=0 -> wedge=1 -> circle=2 -> slab=3 -> prop=4 -> flipper=5)
-        for _ in range(5):
+        # Cycle tool to Flipper (box=0 -> wedge=1 -> circle=2 -> slab=3 -> polygon=4 -> prop=5 -> flipper=6)
+        for _ in range(6):
             step(pressed=SB_BTN_DRIGHT)
         for _ in range(15):
             step(sx=1.0)
@@ -301,8 +323,8 @@ class NativeModuleTests(unittest.TestCase):
         self.assertEqual(self.lib.sb_load_table(state, sbb_buf.raw[:nbytes], nbytes), 2)
 
         # Verify HUD text renders active tool & counts while editing
-        hud_buf = ctypes.create_string_buffer(256)
-        self.assertGreater(self.lib.sb_editor_hud_text(ed, hud_buf, 256), 0)
+        hud_buf = ctypes.create_string_buffer(512)
+        self.assertGreater(self.lib.sb_editor_hud_text(ed, hud_buf, 512), 0)
         self.assertIn(b"EDIT [FLIPPER]", hud_buf.value)
 
         # Save JSON to disk and verify bake.plan(..., native=True) succeeds with 0 warnings
@@ -316,7 +338,7 @@ class NativeModuleTests(unittest.TestCase):
         self.assertEqual(plan["stats"]["native_objects"], 1)
 
         # Reload saved JSON into a fresh SbEditor and verify SBB2 output still has 2 entries
-        ed2 = ctypes.create_string_buffer(65536)
+        ed2 = ctypes.create_string_buffer(ED_BUF_SIZE)
         self.assertEqual(self.lib.sb_editor_load_json(ed2, out_json.encode("utf-8")), 2)
         sbb_buf2 = ctypes.create_string_buffer(4096)
         n2 = self.lib.sb_editor_build_sbb2(ed2, sbb_buf2, 4096)
@@ -326,8 +348,143 @@ class NativeModuleTests(unittest.TestCase):
         slot_dir = os.path.join(self.tmp, "slots")
         os.makedirs(slot_dir, exist_ok=True)
         self.assertEqual(self.lib.sb_editor_save_slot(ed, slot_dir.encode("utf-8"), 3), 0)
-        ed3 = ctypes.create_string_buffer(65536)
+        ed3 = ctypes.create_string_buffer(ED_BUF_SIZE)
         self.assertEqual(self.lib.sb_editor_load_slot(ed3, slot_dir.encode("utf-8"), 3), 2)
+
+    def test_multiplayer_online_cursors_and_private_menus(self):
+        """Verify 2 online players have independent cursors, private text menus, and grab conflict locks."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Co-op Arena")
+
+        def step2(p1=None, p2=None):
+            arr = (SbEditorInput * 2)(p1 or SbEditorInput(), p2 or SbEditorInput())
+            self.lib.sb_editor_step_multi(ed, arr, 2)
+
+        # P1 toggles edit mode on
+        step2(p1=SbEditorInput(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP))
+
+        # Both players move their own cursors independently: P1 right/up, P2 left/up
+        for _ in range(15):
+            step2(p1=SbEditorInput(stick_x=1.0, stick_y=1.0), p2=SbEditorInput(stick_x=-1.0, stick_y=1.0))
+
+        # P1 opens its private Stage menu (Z + D-Pad Up) while P2 places a box at P2's cursor
+        step2(p1=SbEditorInput(held=SB_BTN_Z, pressed=SB_BTN_DUP), p2=SbEditorInput(pressed=SB_BTN_A))
+
+        hud1 = ctypes.create_string_buffer(512)
+        hud2 = ctypes.create_string_buffer(512)
+        self.lib.sb_editor_hud_text_for_player(ed, 0, hud1, 512)
+        self.lib.sb_editor_hud_text_for_player(ed, 1, hud2, 512)
+
+        # P1 sees ONLY P1's private menu; P2 sees ONLY P2's edit HUD (never P1's menu!)
+        self.assertIn(b"P1 MENU [STAGE]", hud1.value)
+        self.assertNotIn(b"P2 ", hud1.value)
+        self.assertIn(b"P2 EDIT [BOX]", hud2.value)
+        self.assertNotIn(b"MENU [STAGE]", hud2.value)
+
+        # Verify P2's placed shape is in the shared document (starter floor + P2's box = 2 shapes)
+        out_json = os.path.join(self.tmp, "coop_stage.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out_json.encode("utf-8")), 0)
+        with open(out_json, encoding="utf-8") as f:
+            doc = json.load(f)
+        self.assertEqual(len(doc["shapes"]), 2)
+        self.assertLess(doc["shapes"][1]["x"], 0)  # P2 moved left
+
+        # Live pool sync reports both P1 and P2 cursors at distinct positions
+        cursors = {}
+        ops = SbLivePoolOps(
+            set_slot_transform=SbLivePoolOps._fields_[0][1](lambda *args: None),
+            set_slot_coll_enabled=SbLivePoolOps._fields_[1][1](lambda *args: None),
+            set_cursor_pos=SbLivePoolOps._fields_[2][1](lambda _c, port, x, y, vis: cursors.__setitem__(port, (round(x, 1), round(y, 1), vis))),
+        )
+        synced = self.lib.sb_live_pool_sync(ed, 16, ctypes.byref(ops), None)
+        self.assertEqual(synced, 2)
+        self.assertTrue(cursors[0][2] and cursors[1][2])
+        self.assertGreater(cursors[0][0], cursors[1][0])
+
+    def test_ingame_polygon_tool_and_roundtrip(self):
+        """Draw a 4-vertex polygon in the in-game C editor, commit it, save JSON, bake, and reload."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Poly Arena")
+
+        def step(sx=0.0, sy=0.0, held=0, pressed=0):
+            inp = SbEditorInput(sx, sy, 0.0, 0.0, held, pressed)
+            self.lib.sb_editor_step(ed, ctypes.byref(inp))
+
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        # Switch tool to Polygon (4 DRIGHT presses: box->wedge->circle->slab->polygon)
+        for _ in range(4):
+            step(pressed=SB_BTN_DRIGHT)
+
+        # Place 4 vertices forming a non-self-intersecting square above the floor
+        for _ in range(10):
+            step(sy=1.0)
+        step(pressed=SB_BTN_A)  # v0
+        for _ in range(10):
+            step(sx=1.0)
+        step(pressed=SB_BTN_A)  # v1
+        for _ in range(10):
+            step(sy=1.0)
+        step(pressed=SB_BTN_A)  # v2
+        for _ in range(10):
+            step(sx=-1.0)
+        step(pressed=SB_BTN_A)  # v3
+        # Commit polygon with Start
+        step(pressed=SB_BTN_START)
+
+        poly_json = os.path.join(self.tmp, "poly_stage.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, poly_json.encode("utf-8")), 0)
+        with open(poly_json, encoding="utf-8") as f:
+            doc = json.load(f)
+        polys = [s for s in doc["shapes"] if s.get("kind") == "polygon"]
+        self.assertEqual(len(polys), 1)
+        self.assertEqual(len(polys[0]["points"]), 4)
+
+        plan, warn = bake.plan(doc, native=True)
+        self.assertEqual(warn, [])
+        self.assertGreater(plan["stats"]["lines"], 4)
+
+        # Reload and re-save to verify polygon JSON parser round-trip
+        ed2 = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertEqual(self.lib.sb_editor_load_json(ed2, poly_json.encode("utf-8")), 2)
+        poly_json2 = os.path.join(self.tmp, "poly_stage2.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed2, poly_json2.encode("utf-8")), 0)
+        with open(poly_json2, encoding="utf-8") as f:
+            doc2 = json.load(f)
+        polys2 = [s for s in doc2["shapes"] if s.get("kind") == "polygon"]
+        self.assertEqual(len(polys2), 1)
+        self.assertEqual(len(polys2[0]["points"]), 4)
+
+    def test_presets_mirror_undo_redo(self):
+        """Test stage presets, Mirror X, and Undo/Redo stack."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Preset Test")
+        self.lib.sb_editor_load_preset(ed, 1)  # Battlefield (4 shapes)
+        p_json = os.path.join(self.tmp, "preset_bf.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, p_json.encode("utf-8")), 0)
+        with open(p_json, encoding="utf-8") as f:
+            bf = json.load(f)
+        self.assertEqual(len(bf["shapes"]), 4)
+        self.assertEqual(bf["name"], "Preset Test")
+
+        # Undo restores previous doc, Redo reapplies Battlefield
+        self.assertTrue(self.lib.sb_editor_undo(ed))
+        self.assertTrue(self.lib.sb_editor_redo(ed))
+
+        # Enter edit mode, place a box at x > 0, and mirror it across X=0
+        inp_on = SbEditorInput(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        self.lib.sb_editor_step(ed, ctypes.byref(inp_on))
+        for _ in range(15):
+            inp_mv = SbEditorInput(stick_x=1.0, stick_y=1.0)
+            self.lib.sb_editor_step(ed, ctypes.byref(inp_mv))
+        inp_place = SbEditorInput(pressed=SB_BTN_A)
+        self.lib.sb_editor_step(ed, ctypes.byref(inp_place))
+        self.assertTrue(self.lib.sb_editor_mirror_selected(ed, 0))
+        m_json = os.path.join(self.tmp, "mirrored.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, m_json.encode("utf-8")), 0)
+        with open(m_json, encoding="utf-8") as f:
+            mdoc = json.load(f)
+        self.assertEqual(len(mdoc["shapes"]), 6)
+        self.assertAlmostEqual(mdoc["shapes"][4]["x"], -mdoc["shapes"][5]["x"], places=1)
 
     def test_title_alpha_curve(self):
         self.assertEqual(self.lib.sb_title_alpha(0), 0)

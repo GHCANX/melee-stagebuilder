@@ -38,7 +38,9 @@ def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported
             self.wfile.write(raw)
 
         def do_GET(self):
-            if self.path in ("/", "/index.html"):
+            from urllib.parse import parse_qs, urlparse
+            parsed = urlparse(self.path)
+            if parsed.path in ("/", "/index.html"):
                 with open(EDITOR_HTML, "rb") as f:
                     raw = f.read()
                 self.send_response(200)
@@ -47,13 +49,49 @@ def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported
                 self.end_headers()
                 self.wfile.write(raw)
                 return
-            if self.path == "/api/status":
+            if parsed.path == "/api/status":
                 self._send_json(200, {
                     "ok": True,
                     "has_iso": bool(iso_path or host_dat),
                     "has_melee": bool(melee_exe and iso_path),
                     "out": out_dir,
                 })
+                return
+            if parsed.path == "/api/stages":
+                ex_dir = os.path.join(REPO, "examples")
+                examples = sorted(n for n in os.listdir(ex_dir) if n.endswith(".json")) if os.path.isdir(ex_dir) else []
+                self._send_json(200, {"ok": True, "examples": examples})
+                return
+            if parsed.path == "/api/stage":
+                qs = parse_qs(parsed.query)
+                name = os.path.basename((qs.get("name") or [""])[0])
+                target = os.path.join(REPO, "examples", name)
+                if not name.endswith(".json") or not os.path.isfile(target):
+                    self.send_error(404)
+                    return
+                with open(target, "rb") as f:
+                    raw = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if parsed.path == "/api/download":
+                qs = parse_qs(parsed.query)
+                slug = mu_export.slugify((qs.get("slug") or [""])[0])
+                zpath = os.path.join(out_dir, slug, slug + ".zip")
+                if not os.path.isfile(zpath):
+                    self.send_error(404)
+                    return
+                with open(zpath, "rb") as f:
+                    raw = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", f'attachment; filename="{slug}.zip"')
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
                 return
             self.send_error(404)
 
@@ -89,6 +127,7 @@ def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported
                 launched = True
             self._send_json(200, {
                 "ok": True,
+                "slug": mu_export.slugify(r["plan"]["name"]),
                 "zip": r["zip"],
                 "files": r["files"],
                 "warnings": r["warnings"],
