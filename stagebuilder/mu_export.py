@@ -195,6 +195,7 @@ def resolve_melee_exe(path):
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BOOT_SCRIPT = os.path.join(HERE, "boot_match.txt")
+BOOT_EDITOR_SCRIPT = os.path.join(HERE, "boot_match_editor.txt")
 # External stage ids that Melee Unlocked's --match and MELEE_TEST_VS_STAGE take.
 HOST_STAGE_IDS = {"battlefield": 31, "finaldestination": 32}
 BOOT_FIGHTER = 2  # Fox
@@ -209,7 +210,8 @@ def launch_command(exe, iso, files, host="battlefield", boot=True, game_dll=None
     and presses A and START with a --script that hands the pads back 30 frames into the match. --match also
     attaches the native in-game editor (L + R + D-Pad Up) on a build that has it. The MELEE_TEST_* settings
     are only read when the game binary is started directly, never through the MeleeUnlocked launcher.
-    game_dll sets MELEE_GAME_DLL, to load a game library built with the native Stage Builder module.
+    game_dll sets MELEE_GAME_DLL, to load a game library built with the native Stage Builder module; the boot
+    script then also presses L + R + D-Pad Up so the match opens in the in-game editor.
     """
     env = dict(os.environ if env is None else env)
     cmd = [exe, "--iso", os.path.abspath(iso), "--mod-dir", os.path.abspath(files)]
@@ -217,7 +219,8 @@ def launch_command(exe, iso, files, host="battlefield", boot=True, game_dll=None
         stage = HOST_STAGE_IDS.get(host, 31)
         env.update(MELEE_TEST_GOTO_MAJOR="120:2", MELEE_TEST_CSS_CHAR=str(BOOT_FIGHTER),
                    MELEE_TEST_VS_STAGE=str(stage))
-        cmd += ["--match", f"{stage}:{BOOT_FIGHTER}:{BOOT_FIGHTER}", "--script", BOOT_SCRIPT]
+        script = BOOT_EDITOR_SCRIPT if game_dll else BOOT_SCRIPT
+        cmd += ["--match", f"{stage}:{BOOT_FIGHTER}:{BOOT_FIGHTER}", "--script", script]
     if game_dll:
         env["MELEE_GAME_DLL"] = os.path.abspath(os.path.expanduser(game_dll))
     return cmd, env
