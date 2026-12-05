@@ -46,6 +46,18 @@
 #include <sysdolphin/baselib/mobj.h>
 #include <sysdolphin/baselib/tobj.h>
 #include <dolphin/gx.h>
+#include <stdarg.h>
+#include <printf.h>
+
+/* The decomp's MSL declares vsnprintf but no snprintf (same shim as sb_editor.c). */
+static int sb_gr_snprintf(char* s, size_t n, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vsnprintf(s, n, fmt, ap);
+    va_end(ap);
+    return r;
+}
+#define snprintf sb_gr_snprintf
 
 #define SB_HUD_MAX_LINES 6
 #define SB_POOL_MAX_SLOTS 128 /* sanity bound for the slot counts read from the info joint */
