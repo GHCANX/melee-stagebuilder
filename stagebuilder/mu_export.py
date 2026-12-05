@@ -12,19 +12,22 @@ Outputs, in OUT/<slug>/ (slug = the stage name in lower case):
   <slug>.zip        Melee Unlocked stage import: PC Settings (F1) > Mods > Import / Refresh. It holds
                     "<Name> (GrNBa).dat" (the name Mods shows), screenshot_0.png (its preview) and the stage
                     source. Install several and pick one per match in Mods, or turn on "Random installed stage
-                    skin each match". Stages that change gameplay are offline-only in Melee Unlocked; online, the
-                    standard Battlefield is used.
+                    skin each match". Offline the stage plays as built. Online (Unranked, Teams, Party),
+                    Melee Unlocked 1.0.57 keeps Battlefield's collision and draws the stage's models over it.
   files/GrNBa.dat   a files pack: run melee_source.exe --mod-dir OUT/<slug>/files, or copy GrNBa.dat into
-                    Melee Unlocked's Mods/Files folder (loaded automatically; it makes your game a mod build, so
-                    online Direct plays only against players with the same files).
+                    Melee Unlocked's Mods/Files folder (loaded automatically, except in YouGame mode). Melee
+                    Unlocked 1.0.57 counts the stage as a look: online keeps Battlefield's gameplay under it, and
+                    opponents need no same files.
   <slug>.plan.json  the bake plan (geometry, collision, settings), for inspection
   mex/              with --mex: the stage file and a descriptor for adding it to an m-ex build as a new stage
                     that runs Battlefield's code (no code of its own, the kind Melee Unlocked's Source Port loads
                     natively from an m-ex disc). A reference for m-ex Tool, not a ready package.
 
 --install MU_DIR copies files/GrNBa.dat into MU_DIR/Mods/Files (refuses to replace a different GrNBa.dat there
-unless --force). --launch MU_EXE starts Melee Unlocked with this stage as a --mod-dir layer for a quick test:
-pick Battlefield in Training or VS.
+unless --force). --launch MU_BIN_OR_DIR starts Melee Unlocked with this stage as a --mod-dir layer for a quick
+test: pick Battlefield in Training or VS. It takes the install folder, the game binary (melee_source,
+melee_source.exe) or the launcher (MeleeUnlocked), and always starts the game binary. Both print the installed
+Melee Unlocked version, read from the install's README.txt (the updater keeps the folder's old name).
 """
 import argparse
 import json
@@ -164,20 +167,70 @@ def install(baked, mu_dir, force=False):
     return dst
 
 
+# Melee Unlocked's launcher (the window with Play, Mods, Replays) sits beside the game binary. It does not
+# pass --mod-dir through, so a launch always goes to the game binary itself.
+LAUNCHER_NAMES = ("meleeunlocked", "meleeunlocked.exe", "meleeunlocked.appimage")
+GAME_NAMES_POSIX = ("melee_source", "melee_source.exe")
+GAME_NAMES_NT = ("melee_source.exe", "melee_source")
+# The newest Melee Unlocked release this exporter has been checked against.
+TESTED_MU_VERSION = "1.0.57"
+
+
 def resolve_melee_exe(path):
-    """Resolve a Melee Unlocked executable from either a binary path or an install directory (Linux/macOS/Windows)."""
+    """Resolve the Melee Unlocked game binary from a binary path, the launcher's path, or an install folder."""
     if not path:
         return None
     p = os.path.expanduser(path)
-    if os.path.isfile(p):
+    if os.path.isfile(p) and os.path.basename(p).lower() not in LAUNCHER_NAMES:
         return os.path.abspath(p)
-    if os.path.isdir(p):
-        names = ("melee_source.exe", "melee_source") if os.name == "nt" else ("melee_source", "melee_source.exe")
-        for nm in names:
-            cand = os.path.join(p, nm)
+    folder = os.path.dirname(p) if os.path.isfile(p) else p
+    if os.path.isdir(folder):
+        for nm in (GAME_NAMES_NT if os.name == "nt" else GAME_NAMES_POSIX):
+            cand = os.path.join(folder, nm)
             if os.path.isfile(cand):
                 return os.path.abspath(cand)
     return os.path.abspath(p)
+
+
+def mu_version(path):
+    """The Melee Unlocked version of an install (folder, game binary or launcher), or None.
+
+    The updater writes each release over the same folder, so the folder's name can be an older version than
+    the one inside it. README.txt's first line ("Melee Unlocked 1.0.57 for Linux") and the first line of
+    melee_port.log ("Melee Unlocked 1.0.57, ...") name the release actually installed.
+    """
+    if not path:
+        return None
+    p = os.path.expanduser(path)
+    folder = os.path.dirname(p) if os.path.isfile(p) else p
+    for name in ("README.txt", "melee_port.log"):
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as f:
+                first = f.readline()
+        except OSError:
+            continue
+        m = re.match(r"\s*Melee Unlocked (\d+(?:\.\d+)+)", first)
+        if m:
+            return m.group(1)
+    return None
+
+
+def version_tuple(v):
+    return tuple(int(x) for x in v.split("."))
+
+
+def mu_notes(version):
+    """Lines worth printing about a Melee Unlocked version before playing a built stage on it."""
+    notes = []
+    if version is None:
+        return notes
+    if version_tuple(version) > version_tuple(TESTED_MU_VERSION):
+        notes.append(f"Melee Unlocked {version} is newer than {TESTED_MU_VERSION}, the newest version this exporter "
+                     "was checked against")
+    notes.append("online, Unranked, Teams and Party keep Battlefield's own collision and draw this stage's models "
+                 "over it, so platforms can show where there is no floor; play built stages offline, or in Direct "
+                 "with Mods in Direct on at both ends")
+    return notes
 
 
 def main(argv=None):
@@ -195,7 +248,7 @@ def main(argv=None):
     ap.add_argument("--install", metavar="MU_DIR", help="copy GrNBa.dat into MU_DIR/Mods/Files")
     ap.add_argument("--force", action="store_true", help="with --install: replace a different GrNBa.dat")
     ap.add_argument("--launch", metavar="MU_BIN_OR_DIR",
-                    help="start Melee Unlocked (pass melee_source / melee_source.exe or its install folder)")
+                    help="start Melee Unlocked (pass its install folder, melee_source / melee_source.exe, or the MeleeUnlocked launcher)")
     a = ap.parse_args(argv)
     if not a.iso and not a.host_dat:
         ap.error("give --iso (or set MELEE_ISO) or --host-dat")
@@ -208,6 +261,12 @@ def main(argv=None):
         print("warning:", w)
     print(f"Melee Unlocked import: {r['zip']}")
     print(f"files pack:            {r['files']}")
+    version = mu_version(a.install or a.launch)
+    if version:
+        print(f"Melee Unlocked:        {version}")
+    if a.install or a.launch:
+        for n in mu_notes(version):
+            print("note:", n)
     if a.install:
         print(f"installed:             {install(r['baked'], a.install, a.force)}")
     if a.launch:

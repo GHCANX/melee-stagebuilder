@@ -29,7 +29,11 @@ Static Recomp and in Dolphin.
 3. In Melee Unlocked, open PC Settings (F1), go to **Mods**, choose **Import / Refresh**, and pick
    `exported/my_stage/my_stage.zip`. Restart when it asks, then choose Battlefield.
 
-To try a stage straight away instead, launch Melee Unlocked with it loaded as a mod layer (pass your Melee Unlocked folder or binary — `melee_source` on Linux/macOS, `melee_source.exe` on Windows):
+Tested with Melee Unlocked 1.0.57. The updater writes each release over the same folder, so a folder named
+`MeleeUnlocked-1.0.51` can hold 1.0.57: `--install`, `--launch` and `--melee` print the version actually
+installed (from its `README.txt`).
+
+To try a stage straight away instead, launch Melee Unlocked with it loaded as a mod layer. Pass your Melee Unlocked folder, its game binary (`melee_source` on Linux/macOS, `melee_source.exe` on Windows) or its `MeleeUnlocked` launcher; the game binary is what gets started, because the launcher does not pass the stage on:
 
 ```bash
 python3 stagebuilder/mu_export.py my_stage.json --iso path/to/melee.iso --launch path/to/MeleeUnlocked
@@ -57,10 +61,12 @@ Both **Battlefield (`GrNBa.dat`)** and **Final Destination (`GrNLa.dat`)** are s
 | `<name>.plan.json` | The baked geometry, collision and settings, for inspection. |
 | `mex/` | With `--mex`: the stage file plus a descriptor for adding it to an m-ex build as a new stage that uses Battlefield's code. |
 
-**Online play.** Melee Unlocked only allows stage mods online when they change textures alone. A built
-stage changes gameplay, so with the zip import it is offline-only, and online matches use the standard
-Battlefield. A files pack in `Mods/Files` makes your game a mod build: online Direct then matches you only
-with players who have the same files.
+**Online play.** Since Melee Unlocked 1.0.57 (the version this exporter is checked against), a built stage
+stays on online as a look only. Unranked, Teams and Party keep Battlefield's own collision, spawns and blast
+zones, and draw your stage's models over them, so a platform can show where there is no floor (the game's log
+says `the skin draws floor N away from its collision`). Opponents need no same files. Play built stages
+offline, or in Direct with *Mods in Direct* on at both ends, where the whole stage is used. In YouGame mode,
+`Mods/Files` is ignored and mods come from the listing.
 
 ### Native Melee Unlocked module (`--native`) & Online Multiplayer In-Game Editor
 

@@ -232,6 +232,36 @@ class Format(unittest.TestCase):
                 f.write(b"")
             self.assertEqual(mu_export.resolve_melee_exe(d), os.path.abspath(win_bin))
 
+    def test_resolve_melee_exe_from_launcher(self):
+        import tempfile
+        import mu_export
+        with tempfile.TemporaryDirectory() as d:
+            game = os.path.join(d, "melee_source.exe" if os.name == "nt" else "melee_source")
+            launcher = os.path.join(d, "MeleeUnlocked.exe" if os.name == "nt" else "MeleeUnlocked")
+            for path in (game, launcher):
+                with open(path, "wb") as f:
+                    f.write(b"")
+            self.assertEqual(mu_export.resolve_melee_exe(launcher), os.path.abspath(game))
+
+    def test_mu_version(self):
+        import tempfile
+        import mu_export
+        # The updater writes new releases over the old folder, so the folder name is not the version.
+        with tempfile.TemporaryDirectory(suffix="MeleeUnlocked-1.0.51") as d:
+            self.assertIsNone(mu_export.mu_version(d))
+            with open(os.path.join(d, "melee_port.log"), "w") as f:
+                f.write("Melee Unlocked 1.0.57, /x/melee_source\nmemory: ...\n")
+            self.assertEqual(mu_export.mu_version(d), "1.0.57")
+            with open(os.path.join(d, "README.txt"), "w") as f:
+                f.write("Melee Unlocked 1.0.58 for Linux\n\nMelee Unlocked runs ...\n")
+            exe = os.path.join(d, "melee_source")
+            with open(exe, "wb") as f:
+                f.write(b"")
+            self.assertEqual(mu_export.mu_version(exe), "1.0.58")
+        self.assertEqual(mu_export.mu_notes(None), [])
+        self.assertEqual(len(mu_export.mu_notes("1.0.57")), 1)
+        self.assertIn("newer than", mu_export.mu_notes("1.0.60")[0])
+
 
 if __name__ == "__main__":
     unittest.main()
