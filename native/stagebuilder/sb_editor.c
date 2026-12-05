@@ -489,6 +489,14 @@ static void step_one_player(SbEditor* ed, uint8_t port, const SbEditorInput* in)
     }
     if (!pl->joined) return;
 
+    /* X finishes a polygon draft. Melee pauses the match on Start, so the HUD offers X (and
+     * L + R + D-Pad Up to playtest); Start still works where the game does not pause. */
+    if ((in->pressed & SB_BTN_X) && !(in->held & SB_BTN_L) && pl->tool == SB_TOOL_POLYGON &&
+        pl->poly_draft_n >= 3u && pl->menu_page == SB_MENU_NONE) {
+        commit_polygon_draft(ed, pl);
+        return;
+    }
+
     /* Start: finish polygon draft if in progress, otherwise exit edit mode to live playtest. */
     if (in->pressed & SB_BTN_START) {
         if (pl->poly_draft_n >= 3u) {
@@ -1067,7 +1075,7 @@ int sb_editor_hud_text_for_player(const SbEditor* ed, uint8_t local_port, char* 
             "P%u EDIT [POLYGON]   Corners: %u   Cursor: %.0f, %.0f\n"
             "Left Stick: Move Crosshair\n"
             "A: Add Corner   B: Remove Last Corner\n"
-            "Start: Finish Polygon Shape\n"
+            "X: Finish Polygon Shape\n"
             "Z: Grid Snap %s   D-Pad Left or Right: Tool",
             (unsigned)(local_port + 1u), (unsigned)pl->poly_draft_n, pl->cursor_x, pl->cursor_y,
             pl->snap ? "ON" : "OFF");
@@ -1081,7 +1089,7 @@ int sb_editor_hud_text_for_player(const SbEditor* ed, uint8_t local_port, char* 
             "Left Stick: Move   C-Stick: Resize   L or R: Rotate\n"
             "X: Solidity   Y: Effect   D-Pad Down: Texture\n"
             "Hold L and X: Mirror   B: Delete Shape\n"
-            "A: Drop or Grab   Start: Playtest Stage",
+            "A: Drop or Grab   L+R+D-Pad Up: Playtest",
             (unsigned)(local_port + 1u), tool_name,
             pl->sel_index + 1, k_kinds[s->kind % 5u], k_solidity[s->solidity % 3u],
             k_textures[s->texture % 16u], s->w, s->h, s->rot_deg, k_behaviours[s->behav_kind % 7u]);
@@ -1092,7 +1100,7 @@ int sb_editor_hud_text_for_player(const SbEditor* ed, uint8_t local_port, char* 
         "Left Stick: Move Crosshair   A: Place or Grab\n"
         "D-Pad Left or Right: Change Tool   Z: Grid Snap\n"
         "Hold Z and D-Pad Up: Stage or Preset Menu\n"
-        "Start: Playtest   Hold Z and L or R: Undo or Redo",
+        "L+R+D-Pad Up: Playtest   Hold Z and L or R: Undo/Redo",
         (unsigned)(local_port + 1u), tool_name, pl->cursor_x, pl->cursor_y, pl->snap ? "ON" : "OFF",
         ed->doc.shape_count, ed->doc.prop_count, ed->doc.obj_count);
 }
