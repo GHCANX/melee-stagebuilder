@@ -109,7 +109,8 @@ static class Synth
             Check(links[k].JOBJIndex < tl.Count && (links[k].JOBJIndex % 2) == 0, $"link joint {links[k].JOBJIndex}");
         // live pool: [box slots][tri slots][cursor][palette][info]; info's translation names the slot counts
         var infoJ = tl[tl.Count - 1];
-        Check((int)infoJ.TX == boxSlots && (int)infoJ.TY == triSlots && (int)infoJ.TZ == 2, "live pool info joint");
+        Check((int)infoJ.TX == boxSlots && (int)infoJ.TY == triSlots && (int)infoJ.TZ == 3 &&
+              (poolGroups.Length == 0 || (int)infoJ.SX == poolGroups[0]), "live pool info joint");
         int palDobjs = 0;
         for (var d = tl[tl.Count - 2].Dobj; d != null; d = d.Next) palDobjs++;
         Check(palDobjs == 16, "live pool texture palette");

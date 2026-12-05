@@ -3,6 +3,7 @@
 
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 /*
  * Each box slot is a unit cube that the host scales, rotates and moves, with a dynamic unit-square collision
@@ -13,7 +14,9 @@
  * edge and one to the cursor) so corners stay visible.
  */
 
-#define SB_POOL_EDGE_THICKNESS 1.5f
+#define SB_POOL_EDGE_THICKNESS 1.5f  /* polygon draft edges */
+#define SB_POOL_SOLID_EDGE     4.0f  /* collision bars of solid circles, wedges and polygons */
+#define SB_POOL_DRAFT_DEPTH    12.0f
 #define SB_POOL_CORNER_SIZE    4.0f
 #define SB_POOL_DEG2RAD        (3.14159265f / 180.0f)
 
@@ -23,7 +26,13 @@ typedef struct PoolWriter {
     uint16_t box_cap, box_used;
     uint16_t tri_cap, tri_used;
     uint8_t texture; /* texture of the shape being written */
+    uint16_t owner;  /* shape index of the slots being written (SB_POOL_NO_OWNER: drafts, markers) */
+    float z, depth;  /* the shape's depth offset and depth (towards / away from the camera) */
 } PoolWriter;
+
+static void put_depth(PoolWriter* pw, bool tri, uint16_t slot) {
+    if (pw->ops->set_slot_depth) pw->ops->set_slot_depth(pw->ctx, tri, slot, pw->z, pw->depth);
+}
 
 static void put_block(PoolWriter* pw, float x, float y, float w, float h, float rot_rad, bool coll) {
     if (pw->box_used >= pw->box_cap) return;
@@ -31,6 +40,8 @@ static void put_block(PoolWriter* pw, float x, float y, float w, float h, float 
     if (pw->ops->set_slot_transform) pw->ops->set_slot_transform(pw->ctx, slot, x, y, w, h, rot_rad, true);
     if (pw->ops->set_slot_texture) pw->ops->set_slot_texture(pw->ctx, false, slot, pw->texture);
     if (pw->ops->set_slot_coll_enabled) pw->ops->set_slot_coll_enabled(pw->ctx, slot, coll);
+    if (pw->ops->set_slot_owner) pw->ops->set_slot_owner(pw->ctx, slot, pw->owner);
+    put_depth(pw, false, slot);
 }
 
 static void put_bar(PoolWriter* pw, float ax, float ay, float bx, float by, bool coll) {
@@ -53,6 +64,7 @@ static void put_right_tri(PoolWriter* pw, float px, float py, float ux, float uy
     uint16_t slot = pw->tri_used++;
     pw->ops->set_tri_transform(pw->ctx, slot, px, py, su, sv, atan2f(uy, ux), true);
     if (pw->ops->set_slot_texture) pw->ops->set_slot_texture(pw->ctx, true, slot, pw->texture);
+    put_depth(pw, true, slot);
 }
 
 static void put_triangle(PoolWriter* pw, const float a[2], const float b[2], const float c[2]) {
@@ -133,11 +145,51 @@ static void put_draft(PoolWriter* pw, const SbPlayerState* pl) {
     }
 }
 
+/* A solid outline's collision: one bar per edge, exactly as long as the edge and set inside the shape, so its
+ * outer face lies on the edge. Neighbouring bars' outer faces then meet at the corners with no lip or overlap
+ * to catch a fighter walking from one edge onto the next; where bars overlap, it is inside the shape. */
 static void put_outline_bars(PoolWriter* pw, const float pts[][2], uint8_t n, bool coll) {
+    float area = 0.0f;
     for (uint8_t i = 0; i < n; i++) {
         uint8_t j = (uint8_t)((i + 1u) % n);
-        put_bar(pw, pts[i][0], pts[i][1], pts[j][0], pts[j][1], coll);
+        area += pts[i][0] * pts[j][1] - pts[j][0] * pts[i][1];
     }
+    float side = area >= 0.0f ? 1.0f : -1.0f; /* inward normal: left of each edge when counter-clockwise */
+    float t = SB_POOL_SOLID_EDGE;
+    for (uint8_t i = 0; i < n; i++) {
+        uint8_t j = (uint8_t)((i + 1u) % n);
+        float dx = pts[j][0] - pts[i][0], dy = pts[j][1] - pts[i][1];
+        float len = sqrtf(dx * dx + dy * dy);
+        if (len < 0.01f) continue;
+        float nx = -dy / len * side, ny = dx / len * side;
+        float cx = (pts[i][0] + pts[j][0]) * 0.5f + nx * t * 0.5f;
+        float cy = (pts[i][1] + pts[j][1]) * 0.5f + ny * t * 0.5f;
+        put_block(pw, cx, cy, len, t, atan2f(dy, dx), coll);
+    }
+}
+
+/* Drops corners where the outline doubles back on itself (a zero-area spike): its two edges would leave
+ * collision bars on top of each other that catch a fighter walking over the corner (stagebuilder/bake.py
+ * prune_spikes does the same for baked shapes). Returns the new corner count. */
+static uint8_t prune_spikes(float pts[][2], uint8_t n) {
+    bool changed = true;
+    while (changed && n >= 3u) {
+        changed = false;
+        for (uint8_t i = 0; i < n; i++) {
+            const float* a = pts[(i + n - 1u) % n];
+            const float* b = pts[i];
+            const float* c = pts[(i + 1u) % n];
+            float ux = b[0] - a[0], uy = b[1] - a[1], vx = c[0] - b[0], vy = c[1] - b[1];
+            float lu = sqrtf(ux * ux + uy * uy), lv = sqrtf(vx * vx + vy * vy);
+            if (lu < 1e-3f || lv < 1e-3f || (fabsf(ux * vy - uy * vx) <= 1e-3f * lu * lv && ux * vx + uy * vy < 0.0f)) {
+                for (uint8_t j = i; j + 1u < n; j++) { pts[j][0] = pts[j + 1u][0]; pts[j][1] = pts[j + 1u][1]; }
+                n--;
+                changed = true;
+                break;
+            }
+        }
+    }
+    return n;
 }
 
 /* Where a move/spin shape is at this frame of playtest (bake.py / Bake.cs MoverAnim). */
@@ -155,9 +207,11 @@ static void animate(const SbEdShape* s, uint32_t frame, float* x, float* y, floa
     }
 }
 
-static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t frame) {
-    float sx = s->x, sy = s->y, rot = s->rot_deg * SB_POOL_DEG2RAD;
+static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t frame, float ox, float oy) {
+    float sx = s->x + ox, sy = s->y + oy, rot = s->rot_deg * SB_POOL_DEG2RAD;
     if (live) animate(s, frame, &sx, &sy, &rot);
+    pw->z = s->z;
+    pw->depth = s->depth > 0.0f ? s->depth : SB_ED_DEFAULT_DEPTH;
     float c = cosf(rot), sn = sinf(rot);
     bool solid = s->solidity != 0u;
     bool coll = live && solid;
@@ -167,6 +221,8 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
     if (s->kind == 4u && s->poly_count >= 3u) {
         n = s->poly_count > SB_ED_MAX_POLY_PTS ? (uint8_t)SB_ED_MAX_POLY_PTS : s->poly_count;
         for (uint8_t i = 0; i < n; i++) { local[i][0] = s->poly_pts[i][0]; local[i][1] = s->poly_pts[i][1]; }
+        n = prune_spikes(local, n);
+        if (n < 3u) return;
     } else if (s->kind == 1u) { /* wedge rising to the right; mirror: to the left */
         float hw = s->w * 0.5f, hh = s->h * 0.5f;
         bool mirror = (s->flags & 2u) != 0u;
@@ -203,14 +259,22 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
 
 uint16_t sb_live_pool_sync2(const SbEditor* ed, uint16_t box_capacity, uint16_t tri_capacity,
                             const SbLivePoolOps* ops, void* ctx, uint16_t* tris_used) {
-    return sb_live_pool_sync_frame(ed, box_capacity, tri_capacity, ops, ctx, tris_used, 0u);
+    return sb_live_pool_sync_live(ed, box_capacity, tri_capacity, ops, ctx, tris_used, NULL);
 }
 
 uint16_t sb_live_pool_sync_frame(const SbEditor* ed, uint16_t box_capacity, uint16_t tri_capacity,
                                  const SbLivePoolOps* ops, void* ctx, uint16_t* tris_used, uint32_t frame) {
+    SbPoolLive live;
+    memset(&live, 0, sizeof(live));
+    live.frame = frame;
+    return sb_live_pool_sync_live(ed, box_capacity, tri_capacity, ops, ctx, tris_used, &live);
+}
+
+uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint16_t tri_capacity,
+                                const SbLivePoolOps* ops, void* ctx, uint16_t* tris_used, const SbPoolLive* live) {
     if (!ed || !ops) return 0u;
     PoolWriter pw = { ops, ctx, box_capacity, 0u, ops->set_tri_transform ? tri_capacity : 0u, 0u,
-                      (uint8_t)SB_POOL_EDIT_TEXTURE };
+                      (uint8_t)SB_POOL_EDIT_TEXTURE, SB_POOL_NO_OWNER, 0.0f, SB_POOL_DRAFT_DEPTH };
     if (ed->active) {
         for (uint8_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
             const SbPlayerState* pl = &ed->players[p];
@@ -218,9 +282,18 @@ uint16_t sb_live_pool_sync_frame(const SbEditor* ed, uint16_t box_capacity, uint
             if (pl->joined && pl->tool == SB_TOOL_POLYGON) put_draft(&pw, pl);
         }
     }
-    for (uint16_t i = 0; i < ed->doc.shape_count; i++) {
-        put_shape(&pw, &ed->doc.shapes[i], !ed->active, frame);
+    bool playing = !ed->active;
+    for (uint16_t i = 0; i < ed->doc.shape_count && i < SB_ED_MAX_SHAPES; i++) {
+        /* In playtest, a crumbled or broken shape is gone (its slots stay hidden, and with them its collision)
+         * and a crumbling one shakes or falls by its offset. */
+        if (playing && live && (live->hidden >> i) & 1u) continue;
+        float ox = (playing && live) ? live->offset[i][0] : 0.0f, oy = (playing && live) ? live->offset[i][1] : 0.0f;
+        pw.owner = i;
+        put_shape(&pw, &ed->doc.shapes[i], playing, live ? live->frame : 0u, ox, oy);
     }
+    pw.owner = SB_POOL_NO_OWNER;
+    pw.z = 0.0f;
+    pw.depth = SB_POOL_DRAFT_DEPTH;
     if (ed->active) {
         /* Flippers and item spawners are game objects that appear in playtest; while editing, a diamond marks
          * each one (metal for flippers, lava for item spawners) so it can be seen, grabbed and moved. */
@@ -235,6 +308,7 @@ uint16_t sb_live_pool_sync_frame(const SbEditor* ed, uint16_t box_capacity, uint
     for (uint16_t i = pw.box_used; i < box_capacity; i++) {
         if (ops->set_slot_transform) ops->set_slot_transform(ctx, i, 0.0f, -9500.0f, 1.0f, 1.0f, 0.0f, false);
         if (ops->set_slot_coll_enabled) ops->set_slot_coll_enabled(ctx, i, false);
+        if (ops->set_slot_owner) ops->set_slot_owner(ctx, i, SB_POOL_NO_OWNER);
     }
     if (ops->set_tri_transform) {
         for (uint16_t i = pw.tri_used; i < pw.tri_cap; i++) {
