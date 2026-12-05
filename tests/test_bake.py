@@ -243,6 +243,32 @@ class Format(unittest.TestCase):
                     f.write(b"")
             self.assertEqual(mu_export.resolve_melee_exe(launcher), os.path.abspath(game))
 
+    def test_launch_command_boots_into_match(self):
+        import mu_export
+        cmd, env = mu_export.launch_command("/mu/melee_source", "melee.iso", "out/files", "finaldestination",
+                                            env={})
+        self.assertEqual(cmd[:5], ["/mu/melee_source", "--iso", os.path.abspath("melee.iso"),
+                                   "--mod-dir", os.path.abspath("out/files")])
+        self.assertEqual(cmd[cmd.index("--match") + 1], "32:2:2")
+        self.assertTrue(os.path.isfile(cmd[cmd.index("--script") + 1]))
+        self.assertEqual(env, {"MELEE_TEST_GOTO_MAJOR": "120:2", "MELEE_TEST_CSS_CHAR": "2",
+                               "MELEE_TEST_VS_STAGE": "32"})
+        cmd, env = mu_export.launch_command("/mu/melee_source", "melee.iso", "out/files", boot=False,
+                                            game_dll="/b/melee_game.so", env={})
+        self.assertNotIn("--match", cmd)
+        self.assertNotIn("--script", cmd)
+        self.assertEqual(env, {"MELEE_GAME_DLL": "/b/melee_game.so"})
+
+    def test_boot_script_syntax(self):
+        import re
+        import mu_export
+        with open(mu_export.BOOT_SCRIPT) as f:
+            lines = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
+        tok = r"(A|B|X|Y|Z|L|R|START|DU|DD|DL|DR|p=[1-6]|[sc][xy]=-?\d+|[lr]=\d+)"
+        for ln in lines:
+            self.assertRegex(ln, rf"^(@(release|scene|match|matchrt|loop) [\d:]+|\d+( {tok})*)$")
+        self.assertIn("@release 30", lines)
+
     def test_mu_version(self):
         import tempfile
         import mu_export
