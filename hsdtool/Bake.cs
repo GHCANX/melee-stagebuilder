@@ -1,4 +1,4 @@
-// Bakes a Stage Builder plan (stagebuilder/bake.py, "mu-stage-plan/1") into a host stage's .dat as plain data:
+// Bakes a Stage Builder plan (stagebuilder/bake.py, "mu-stage-plan/2") into a host stage's .dat as plain data:
 // no code, no runtime layout. Melee Unlocked's Source Port runs the retail stage code from C source and never
 // runs PowerPC from a disc, so the stage has to be something the host's own code already drives.
 //
@@ -25,6 +25,9 @@ using HSDRaw.Tools;
 
 static class Bake
 {
+    // The plan layout this baker reads; stagebuilder/bake.py PLAN_FORMAT must match.
+    const string PlanFormat = "mu-stage-plan/2";
+
     sealed record HostRoles(int Static, int Movers, int[] Backgrounds, int SinglePlayerBg, int Groups);
     static readonly Dictionary<string, HostRoles> Hosts = new()
     {
@@ -36,7 +39,13 @@ static class Bake
     {
         using var json = JsonDocument.Parse(File.ReadAllText(planPath));
         var plan = json.RootElement;
-        if (plan.GetProperty("format").GetString() != "mu-stage-plan/1") throw new Exception("not a mu-stage-plan/1 file");
+        string format = plan.TryGetProperty("format", out var fe) ? fe.GetString() ?? "" : "";
+        if (format != PlanFormat)
+            throw new Exception(format.StartsWith("mu-stage-plan/")
+                ? $"the plan is {format} but this hsdtool bakes {PlanFormat}: the plan was made by an older or newer "
+                  + "stagebuilder/bake.py than hsdtool. If the editor server (serve.py) was running while the code was "
+                  + "updated, restart it and bake again"
+                : $"not a {PlanFormat} file");
         string host = plan.GetProperty("host").GetString()!;
         var roles = Hosts[host];
         Console.WriteLine($"Baking \"{plan.GetProperty("name").GetString()}\" into {Path.GetFileName(baseDat)} ({host})...");
