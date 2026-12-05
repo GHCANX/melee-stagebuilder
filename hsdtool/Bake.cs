@@ -200,6 +200,28 @@ static class Bake
         return j;
     }
 
+    const float PoolParkY = -9500f;
+
+    // A right-triangle prism: corner at the origin, legs of length 1 along +x and +y, z from z0 to z1.
+    static List<GX_Vertex> UnitRightPrism(float z0, float z1)
+    {
+        var t = new List<GX_Vertex>();
+        float d = (float)Math.Sqrt(0.5);
+        void Tri((float x, float y, float z) a, (float x, float y, float z) b, (float x, float y, float z) c, (float, float, float) n)
+        {
+            // CW winding for CULLFRONT, as in Kit.AddQuad
+            t.Add(Kit.MakeV(a.x, a.y, a.z, n.Item1, n.Item2, n.Item3, 0f, 1f));
+            t.Add(Kit.MakeV(c.x, c.y, c.z, n.Item1, n.Item2, n.Item3, 0f, 0f));
+            t.Add(Kit.MakeV(b.x, b.y, b.z, n.Item1, n.Item2, n.Item3, 1f, 1f));
+        }
+        Tri((0, 0, z1), (1, 0, z1), (0, 1, z1), (0, 0, 1));
+        Tri((1, 0, z0), (0, 0, z0), (0, 1, z0), (0, 0, -1));
+        Kit.AddQuad(t, (0, 0, z0), (1, 0, z0), (1, 0, z1), (0, 0, z1), (0, -1, 0));
+        Kit.AddQuad(t, (0, 0, z0), (0, 0, z1), (0, 1, z1), (0, 1, z0), (-1, 0, 0));
+        Kit.AddQuad(t, (1, 0, z1), (1, 0, z0), (0, 1, z0), (0, 1, z1), (d, d, 0));
+        return t;
+    }
+
     // Movers: root -> (parent_i -> child_i)* -> (obj_anchor_j)*.
     // DFS joint index of parent_i = 1 + 2i, child_i = 2 + 2i; object anchors follow after 2 * count.
     static SBM_Map_GOBJ MoverGroup(POBJ_Generator gen, HSD_TOBJ[] bank, JsonElement plan,
@@ -249,21 +271,41 @@ static class Bake
             }
         }
         objJoints = objJointList.ToArray();
-        // Append 48 hidden live-editor shape pool joints (1x1x12 unit cubes scaled in-game)
-        // followed by 1 bright unlit yellow 3D cursor marker joint at the end of mover_gobj.
-        const int LivePoolSlots = 48; // must match SB_LIVE_POOL_SLOTS in native/stagebuilder/mu_gr_stagebuilder.c
+        // The in-game editor's live pool, from plan.live_pool (stagebuilder/bake.py), after the object anchors:
+        //   box slots   unit cubes (1 x 1 x 12), each linked to its plan collision group (a dynamic unit square)
+        //   tri slots   unit right-triangle prisms (corner at the origin, legs along +x and +y), drawn only
+        //   cursor      a bright unlit yellow marker
+        //   info        an empty hidden joint whose translation is (box slots, tri slots, 1): the native module
+        //               finds the pool by counting back from it (native/stagebuilder/mu_gr_stagebuilder.c)
+        // Pool joints start 9500 units below the stage, so their collision is out of play until the editor moves
+        // them (and stays there on a Melee Unlocked without the native module).
+        var pool = plan.GetProperty("live_pool");
+        int boxSlots = pool.GetProperty("box_slots").GetInt32(), triSlots = pool.GetProperty("tri_slots").GetInt32();
+        var poolGroups = pool.GetProperty("groups").EnumerateArray().Select(g => g.GetInt32()).ToArray();
+        if (poolGroups.Length != boxSlots) throw new Exception("live pool groups");
+        int poolBase = 1 + 2 * count + objJoints.Length;
         var unitTris = new List<GX_Vertex>();
         Kit.AddBox(unitTris, -0.5f, 0.5f, -0.5f, 0.5f, -6f, 6f);
         var unitPobj = Parts.Mesh(gen, unitTris);
         var poolMobj = Parts.Mobj(bank[9]); // checker texture for high visibility while editing
         poolMobj.Material.DiffuseColor = System.Drawing.Color.FromArgb(255, 110, 210, 255);
         poolMobj.Material.AmbientColor = System.Drawing.Color.FromArgb(255, 90, 170, 210);
-        for (int s = 0; s < LivePoolSlots; s++)
+        for (int s = 0; s < boxSlots; s++)
         {
-            var pj = Joint(0, 0, 0);
+            var pj = Joint(0, PoolParkY, 0);
             pj.Flags |= JOBJ_FLAG.HIDDEN;
             pj.Dobj = new HSD_DOBJ { Mobj = poolMobj, Pobj = unitPobj };
             parents.Add(pj);
+            parentAnims.Add(new HSD_AnimJoint());
+            links.Add((poolGroups[s], poolBase + s));
+        }
+        var triPobj = Parts.Mesh(gen, UnitRightPrism(-6f, 6f));
+        for (int s = 0; s < triSlots; s++)
+        {
+            var tj = Joint(0, PoolParkY, 0);
+            tj.Flags |= JOBJ_FLAG.HIDDEN;
+            tj.Dobj = new HSD_DOBJ { Mobj = poolMobj, Pobj = triPobj };
+            parents.Add(tj);
             parentAnims.Add(new HSD_AnimJoint());
         }
         var curTris = new List<GX_Vertex>();
@@ -277,12 +319,16 @@ static class Bake
         curJ.Dobj = new HSD_DOBJ { Mobj = curMobj, Pobj = Parts.Mesh(gen, curTris) };
         parents.Add(curJ);
         parentAnims.Add(new HSD_AnimJoint());
+        var info = Joint(boxSlots, triSlots, 1f);
+        info.Flags |= JOBJ_FLAG.HIDDEN;
+        parents.Add(info);
+        parentAnims.Add(new HSD_AnimJoint());
 
         Chain(root, parents);
         for (int k = 0; k < parentAnims.Count - 1; k++) parentAnims[k].Next = parentAnims[k + 1];
         rootAnim.Child = parentAnims[0];
         var group = Group(root, rootAnim, links);
-        int expected = 1 + 2 * count + objJoints.Length + LivePoolSlots + 1;
+        int expected = poolBase + boxSlots + triSlots + 2;
         if (root.TreeList.Count != expected) throw new Exception("mover joint layout");
         return group;
     }

@@ -53,7 +53,7 @@ process.stdout.write(JSON.stringify(out));
         self.assertEqual(ed["BACKGROUNDS"], bake.BACKGROUNDS)
         self.assertEqual(ed["BEHAVIOURS"], stagedoc.BEHAVIOURS)
         self.assertEqual(ed["ITEMS"], stagedoc.ITEMS)
-        self.assertEqual(ed["MAX_LINES"], bake.MAX_LINES)
+        self.assertEqual(ed["MAX_LINES"], bake.MAX_LINES - bake.LIVE_POOL_LINES)
 
         # STARTER must bake with no warnings
         plan, warn = bake.plan(ed["STARTER"])

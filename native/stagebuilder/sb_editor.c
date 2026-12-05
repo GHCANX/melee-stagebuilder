@@ -14,7 +14,89 @@ static int sb_native_snprintf(char* s, size_t n, const char* fmt, ...) {
     return r;
 }
 #define snprintf sb_native_snprintf
+
+/* The decomp brings its own stdio (MSL), so reach the host C runtime's file functions by symbol name, the way
+ * sourceport/game/shim/mu_replay.c does. Paths are relative to the game folder (the working directory). */
+void* sb_crt_fopen(const char* path, const char* mode) __asm__("fopen");
+size_t sb_crt_fwrite(const void* buf, size_t size, size_t n, void* f) __asm__("fwrite");
+size_t sb_crt_fread(void* buf, size_t size, size_t n, void* f) __asm__("fread");
+int sb_crt_fclose(void* f) __asm__("fclose");
+#ifdef _WIN32
+int sb_crt_mkdir(const char* path) __asm__("_mkdir");
+#define SB_MKDIR(p) sb_crt_mkdir(p)
+#else
+int sb_crt_mkdir(const char* path, unsigned int mode) __asm__("mkdir");
+#define SB_MKDIR(p) sb_crt_mkdir((p), 0755u)
 #endif
+static int sb_crt_fprintf(void* f, const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n < 0) return n;
+    if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;
+    return (int)sb_crt_fwrite(buf, 1, (size_t)n, f);
+}
+#define SB_FILE void
+#define sb_fopen sb_crt_fopen
+#define sb_fread sb_crt_fread
+#define sb_fclose sb_crt_fclose
+#define fprintf sb_crt_fprintf
+#else
+#define SB_FILE FILE
+#define sb_fopen fopen
+#define sb_fread fread
+#define sb_fclose fclose
+#ifdef _WIN32
+#include <direct.h>
+#define SB_MKDIR(p) _mkdir(p)
+#else
+#include <sys/stat.h>
+#define SB_MKDIR(p) mkdir((p), 0755)
+#endif
+#endif
+
+/* Create each missing folder on the way to path (errors are left to the fopen that follows). */
+static void sb_make_parent_dirs(const char* path) {
+    char dir[512];
+    size_t n = strlen(path);
+    if (n >= sizeof(dir)) return;
+    for (size_t i = 1; i < n; i++) {
+        if (path[i] == '/' || path[i] == '\\') {
+            memcpy(dir, path, i);
+            dir[i] = '\0';
+            (void)SB_MKDIR(dir);
+        }
+    }
+}
+
+/* strtod-free float parsing (the decomp's libc has no sscanf): [ws] [+-] digits [. digits] [e[+-]digits] */
+static const char* sb_parse_float(const char* p, float* out) {
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
+    double sign = 1.0, v = 0.0;
+    if (*p == '-' || *p == '+') { if (*p == '-') sign = -1.0; p++; }
+    bool digits = false;
+    while (*p >= '0' && *p <= '9') { v = v * 10.0 + (double)(*p - '0'); p++; digits = true; }
+    if (*p == '.') {
+        double scale = 0.1;
+        p++;
+        while (*p >= '0' && *p <= '9') { v += (double)(*p - '0') * scale; scale *= 0.1; p++; digits = true; }
+    }
+    if (!digits) return NULL;
+    if (*p == 'e' || *p == 'E') {
+        const char* e = p + 1;
+        int esign = 1, ev = 0;
+        if (*e == '-' || *e == '+') { if (*e == '-') esign = -1; e++; }
+        if (*e >= '0' && *e <= '9') {
+            while (*e >= '0' && *e <= '9') { ev = ev * 10 + (*e - '0'); e++; }
+            while (ev-- > 0) v = esign > 0 ? v * 10.0 : v / 10.0;
+            p = e;
+        }
+    }
+    *out = (float)(sign * v);
+    return p;
+}
 
 static const char* const k_kinds[] = { "box", "wedge", "circle", "slab", "polygon" };
 static const char* const k_solidity[] = { "deco", "solid", "platform" };
@@ -723,20 +805,10 @@ int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
     return (int)need;
 }
 
-#ifdef MU_NATIVE
-int sb_editor_save_json(const SbEditor* ed, const char* path) {
-    (void)ed; (void)path;
-    return -1;
-}
-
-int sb_editor_load_json(SbEditor* ed, const char* path) {
-    (void)ed; (void)path;
-    return -1;
-}
-#else
 int sb_editor_save_json(const SbEditor* ed, const char* path) {
     if (!ed || !path) return -1;
-    FILE* f = fopen(path, "wb");
+    sb_make_parent_dirs(path);
+    SB_FILE* f = sb_fopen(path, "wb");
     if (!f) return -1;
     const SbEdDoc* d = &ed->doc;
     fprintf(f, "{\n");
@@ -816,7 +888,7 @@ int sb_editor_save_json(const SbEditor* ed, const char* path) {
     }
     fprintf(f, "  ]\n");
     fprintf(f, "}\n");
-    fclose(f);
+    sb_fclose(f);
     return 0;
 }
 
@@ -853,7 +925,7 @@ static bool json_extract_num(const char* obj, const char* key, float* out) {
     p++;
     while (*p == ' ' || *p == '\t') p++;
     float v = 0.0f;
-    if (sscanf(p, "%f", &v) != 1) return false;
+    if (!sb_parse_float(p, &v)) return false;
     *out = v;
     return true;
 }
@@ -874,11 +946,11 @@ static bool json_extract_bool(const char* obj, const char* key, bool* out) {
 
 int sb_editor_load_json(SbEditor* ed, const char* path) {
     if (!ed || !path) return -1;
-    FILE* f = fopen(path, "rb");
+    SB_FILE* f = sb_fopen(path, "rb");
     if (!f) return -1;
     char buf[32768];
-    size_t nread = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
+    size_t nread = sb_fread(buf, 1, sizeof(buf) - 1, f);
+    sb_fclose(f);
     buf[nread] = '\0';
 
     char name[24] = "InGame Stage";
@@ -940,7 +1012,9 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
                         const char* lp = strchr(q, '[');
                         if (!lp) break;
                         float px = 0.0f, py = 0.0f;
-                        if (sscanf(lp + 1, "%f , %f", &px, &py) == 2) {
+                        const char* ep = sb_parse_float(lp + 1, &px);
+                        while (ep && (*ep == ' ' || *ep == '\t')) ep++;
+                        if (ep && *ep == ',' && sb_parse_float(ep + 1, &py)) {
                             s->poly_pts[s->poly_count][0] = px;
                             s->poly_pts[s->poly_count][1] = py;
                             s->poly_count++;
@@ -1021,7 +1095,6 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
     }
     return (int)ed->doc.shape_count;
 }
-#endif /* MU_NATIVE */
 
 int sb_editor_save_slot(const SbEditor* ed, const char* dir, uint32_t slot) {
     char path[512];

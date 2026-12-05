@@ -125,6 +125,7 @@ class SbLivePoolOps(ctypes.Structure):
         ("set_slot_transform", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_bool)),
         ("set_slot_coll_enabled", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool)),
         ("set_cursor_pos", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_float, ctypes.c_float, ctypes.c_bool)),
+        ("set_tri_transform", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_bool)),
     ]
 
 
@@ -173,6 +174,9 @@ class NativeModuleTests(unittest.TestCase):
         cls.lib.sb_editor_build_sbb2.restype = ctypes.c_int
         cls.lib.sb_live_pool_sync.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p]
         cls.lib.sb_live_pool_sync.restype = ctypes.c_uint16
+        cls.lib.sb_live_pool_sync2.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16, ctypes.POINTER(SbLivePoolOps),
+                                               ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint16)]
+        cls.lib.sb_live_pool_sync2.restype = ctypes.c_uint16
 
     def test_all_iso_features(self):
         state = ctypes.create_string_buffer(8192)
@@ -469,7 +473,7 @@ class NativeModuleTests(unittest.TestCase):
             slots[slot] = (round(x, 2), round(y, 2), round(w, 2), round(h, 2), round(rot, 3), visible)
 
         ops = SbLivePoolOps(SbLivePoolOps._fields_[0][1](on_transform), SbLivePoolOps._fields_[1][1](lambda *a: None),
-                            SbLivePoolOps._fields_[2][1](lambda *a: None))
+                            SbLivePoolOps._fields_[2][1](lambda *a: None), SbLivePoolOps._fields_[3][1](0))
 
         def sync(cap=48):
             slots.clear()
@@ -517,15 +521,73 @@ class NativeModuleTests(unittest.TestCase):
         self.assertTrue(all(e[3] == 1.5 for e in edges))
         self.assertFalse(slots[used][5])  # leftover slots are hidden
 
-    def test_live_pool_size_matches_baker(self):
+    def test_live_pool_layout_comes_from_the_baked_file(self):
+        """The native module reads the pool's slot counts from the info joint hsdtool writes, so nothing is hardcoded."""
         import re
-        with open(os.path.join(REPO, "hsdtool", "Bake.cs"), encoding="utf-8") as f:
-            cs = int(re.search(r"const int LivePoolSlots = (\d+);", f.read()).group(1))
         with open(os.path.join(NATIVE_DIR, "mu_gr_stagebuilder.c"), encoding="utf-8") as f:
             src = f.read()
-        c = int(re.search(r"#define SB_LIVE_POOL_SLOTS (\d+)", src).group(1))
-        self.assertEqual(cs, c)
+        self.assertNotIn("SB_LIVE_POOL_SLOTS", src)
+        self.assertIn("info->translate", src)
         self.assertNotIn('"X"', src)  # the yellow cursor joint is the only crosshair
+        plan, _ = bake.plan({"name": "P", "shapes": [{"kind": "box", "x": 0, "y": -10, "w": 100, "h": 20}]})
+        lp = plan["live_pool"]
+        self.assertEqual((lp["box_slots"], lp["tri_slots"]), (bake.LIVE_POOL_BOX_SLOTS, bake.LIVE_POOL_TRI_SLOTS))
+        self.assertEqual(len(lp["groups"]), lp["box_slots"])
+        dyn = plan["collision"]["groups"][lp["groups"][0]]["dynamic"]
+        self.assertEqual(dyn[1], 4)  # a dynamic unit square per box slot
+
+    def test_live_pool_fills_polygons_and_decoration(self):
+        """With triangle slots, polygons, wedges and decoration boxes are filled; only solid shapes get box slots."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Fill")
+        self.lib.sb_editor_load_preset(ed, 0)
+        boxes, tris = {}, {}
+
+        def on_box(ctx, slot, x, y, w, h, rot, visible):
+            boxes[slot] = (x, y, w, h, rot, visible)
+
+        def on_tri(ctx, slot, x, y, sx, sy, rot, visible):
+            tris[slot] = (x, y, sx, sy, rot, visible)
+
+        ops = SbLivePoolOps(SbLivePoolOps._fields_[0][1](on_box), SbLivePoolOps._fields_[1][1](lambda *a: None),
+                            SbLivePoolOps._fields_[2][1](lambda *a: None), SbLivePoolOps._fields_[3][1](on_tri))
+        keep = [ops]
+
+        def sync():
+            boxes.clear()
+            tris.clear()
+            nt = ctypes.c_uint16(0)
+            nb = self.lib.sb_live_pool_sync2(ed, 48, 48, ctypes.byref(ops), None, ctypes.byref(nt))
+            return nb, nt.value
+
+        def step(sx=0.0, sy=0.0, held=0, pressed=0):
+            inp = SbEditorInput(sx, sy, 0.0, 0.0, held, pressed)
+            self.lib.sb_editor_step(ed, ctypes.byref(inp))
+
+        nb0, nt0 = sync()
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        for _ in range(4):
+            step(pressed=SB_BTN_DRIGHT)
+        moves = [(0, 10), (10, 0), (0, 10)]  # a right triangle, legs 30 and 30
+        for i, (mx, my) in enumerate(moves):
+            for _ in range(mx):
+                step(sx=1.0)
+            for _ in range(my):
+                step(sy=1.0)
+            if i < 2:
+                step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_X)
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)  # playtest
+        nb, nt = sync()
+        self.assertEqual(nb - nb0, 3)  # solid polygon: one collision bar per edge
+        new_tris = [tris[i] for i in range(nt0, nt)]
+        self.assertEqual(len(new_tris), 2)  # a triangle splits into two right triangles
+        area = sum(0.5 * t[2] * t[3] for t in new_tris)
+        self.assertAlmostEqual(area, 0.5 * 30 * 30, places=2)
+        for i in range(nt, 48):
+            self.assertFalse(tris[i][5])  # unused triangle slots hidden
+        _ = keep
 
     def test_hud_text_fits_the_in_game_text_box(self):
         """The in-game HUD shows at most 6 lines, and SisLib eats '+', '[' and ']'."""
@@ -549,6 +611,48 @@ class NativeModuleTests(unittest.TestCase):
             self.assertNotIn("+", body, t)
             for line in body.split("\n"):  # wider lines run off the right edge in-game
                 self.assertLessEqual(len(line), 52, line)
+
+    def test_install_script_patches_are_idempotent(self):
+        """install_native_module.py adds the editor hooks and the --match boot once, and skips them after."""
+        sys.path.insert(0, os.path.join(REPO, "scripts"))
+        import install_native_module as inm
+        files = {
+            "sourceport/extern/melee/src/melee/gr/grbattle.c":
+                "void grBattle_OnInit(void)\n{\n    grLib_801C9A10();\n    isDemoFight = 0;\n}\n\nvoid grBattle_OnLoad(void) {}\n",
+            "sourceport/extern/melee/src/melee/gr/grlast.c":
+                "static void grLast_OnInit(void)\n{\n    Camera_800311CC(30000);\n}\n",
+            "sourceport/game/shim/mu_boot_match.c":
+                "static void vs_prep(GameModeState* state)\n{\n"
+                "    VsModeData* vs = gmVsMelee_GetVsData();\n"
+                "    mu_replay_apply_game_info(&vs->start, info);\n"
+                "    gmVsMelee_EnterVs(state, vs, NULL, NULL);\n"
+                "    mu_replay_apply_game_info(gm_GetGameModeStateEnterData(state), info);\n}\n"
+                "static int build_info(void)\n{\n"
+                "    mu_tourney_game_info(info, stage, 33, 0, 0x78, 33, 1);\n"
+                "    for (i = 0; i < 6; ++i) {\n"
+                "        p[1] = (unsigned char) (cpu[i] ? 1 : 0);\n"
+                "    }\n}\n",
+            "sourceport/game/shim/mu_vi.c":
+                "static void mu_retrace_event(void* a, intptr_t count)\n{\n"
+                "    if (mu_post_retrace)\n        mu_post_retrace((u32) count);\n}\n",
+        }
+        with tempfile.TemporaryDirectory() as d:
+            for rel, text in files.items():
+                os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+                with open(os.path.join(d, rel), "w") as f:
+                    f.write(text)
+            inm.patch_checkout(d)
+            snap = {rel: open(os.path.join(d, rel)).read() for rel in files}
+            inm.patch_checkout(d)  # second run changes nothing
+            for rel in files:
+                self.assertEqual(open(os.path.join(d, rel)).read(), snap[rel])
+            self.assertIn("sb_attach_runtime(6);", snap["sourceport/extern/melee/src/melee/gr/grbattle.c"])
+            self.assertIn("sb_attach_runtime(3);", snap["sourceport/extern/melee/src/melee/gr/grlast.c"])
+            bm = snap["sourceport/game/shim/mu_boot_match.c"]
+            for needle in ("p[2] = 99;", "p[4] = (unsigned char) i;", "info[16] = info[17]", "rules.timer_enabled = 0",
+                           "void mu_boot_match_auto_tick(void)"):
+                self.assertIn(needle, bm)
+            self.assertIn("mu_boot_match_auto_tick();", snap["sourceport/game/shim/mu_vi.c"])
 
     def test_presets_mirror_undo_redo(self):
         """Test stage presets, Mirror X, and Undo/Redo stack."""
