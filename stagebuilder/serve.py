@@ -11,7 +11,6 @@ Binds to 127.0.0.1 only. Opens editor/index.html at http://127.0.0.1:<port>/ and
 import argparse
 import json
 import os
-import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -24,7 +23,7 @@ import mu_export  # noqa: E402
 import stagedoc  # noqa: E402
 
 
-def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported"):
+def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported", boot=True, game_dll=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass
@@ -122,8 +121,8 @@ def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported
                 if not (melee_exe and iso_path):
                     self._send_json(400, {"ok": False, "error": "launch needs both --melee and --iso"})
                     return
-                cmd = [melee_exe, "--iso", iso_path, "--mod-dir", r["files"]]
-                subprocess.Popen(cmd, cwd=os.path.dirname(os.path.abspath(melee_exe)))
+                mu_export.launch(melee_exe, iso_path, r["files"], r["plan"].get("host", "battlefield"),
+                                 boot=boot and not req.get("menu", False), game_dll=game_dll)
                 launched = True
             self._send_json(200, {
                 "ok": True,
@@ -143,12 +142,17 @@ def main(argv=None):
     ap.add_argument("--host-dat", help="pre-extracted host .dat (for testing without an ISO)")
     ap.add_argument("--melee", default=os.environ.get("MELEE_UNLOCKED"),
                     help="Melee Unlocked install folder, game binary (melee_source / melee_source.exe) or launcher ($MELEE_UNLOCKED)")
+    ap.add_argument("--menu", action="store_true",
+                    help="Bake & Launch starts on the main menu instead of going straight into a match on the stage")
+    ap.add_argument("--game-dll", default=os.environ.get("MELEE_GAME_DLL"), metavar="MELEE_GAME_SO",
+                    help="game library to load (MELEE_GAME_DLL), e.g. a build with the native in-game editor")
     ap.add_argument("-o", "--out", default="exported", help="output directory (default: exported/)")
     ap.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default: 8765)")
     ap.add_argument("--open", action="store_true", help="open the editor in your default browser")
     a = ap.parse_args(argv)
     melee_exe = mu_export.resolve_melee_exe(a.melee) if a.melee else None
-    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(a.iso, a.host_dat, melee_exe, a.out))
+    srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(a.iso, a.host_dat, melee_exe, a.out,
+                                                                         boot=not a.menu, game_dll=a.game_dll))
     url = f"http://127.0.0.1:{a.port}/"
     print(f"Stage Builder running at {url}  (Ctrl+C to stop)")
     if melee_exe:
