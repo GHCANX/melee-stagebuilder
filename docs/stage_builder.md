@@ -146,6 +146,16 @@ Checked against Melee Unlocked 1.0.57 (December 2026), on a Linux install loadin
 - **Launcher and game binary.** Linux and Windows installs have a launcher (`MeleeUnlocked`) beside the game
   binary (`melee_source`, `melee_source_compat` for processors without AVX2). The game binary takes `--iso`
   and `--mod-dir`; `mu_export.py --launch` resolves a launcher path or folder to it.
+- **Booting into a match.** Release builds refuse `--boot-match`, and `--match <stage>:<p1>:<p2>` only replaces
+  the stage and fighters of a VS match started from the menus. So `--launch` and Bake & Launch also set
+  `MELEE_TEST_GOTO_MAJOR=120:2` (jump to VS character select), `MELEE_TEST_CSS_CHAR=2` (cursors on Fox) and
+  `MELEE_TEST_VS_STAGE=31` or `32` (skip stage select), and pass `--script stagebuilder/boot_match.txt`, which
+  presses A for both ports and START, then hands the pads back 30 frames into the match (`@release 30`). The
+  `MELEE_TEST_*` settings are read only when the game binary is started directly, not by the launcher.
+  Checked on 1.0.57: character select at frame 120, the match on Battlefield at frame 244.
+- **Native in-game editor.** `MELEE_GAME_DLL=<path>` makes the host load another `melee_game` library
+  (`--game-dll` sets it). The library must use the same host API as the install (1.0.54 is 38, 1.0.57 is 39),
+  or the game stops with `refused host API version`. On a matching build, `--match` attaches the editor.
 - **m-ex discs.** A disc with `MxDt.dat` is detected as m-ex and plays on both engines. The Source Port loads
   its files and builds a native row for each added stage (`sourceport/game/shim/mu_mex_stage.c`). It matches
   every callback and table word of the row against the retail rows. A row whose words all name retail code

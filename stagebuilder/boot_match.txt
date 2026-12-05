@@ -1,0 +1,14 @@
+# Melee Unlocked --script used by --launch and the editor's Bake & Launch.
+# With MELEE_TEST_GOTO_MAJOR=120:2 the game jumps to VS character select, MELEE_TEST_CSS_CHAR puts the
+# cursors on a fighter and MELEE_TEST_VS_STAGE skips stage select. This script then confirms both
+# players and presses START, and hands every port back to the real controllers 30 frames into the match.
+# Syntax: "<frame> [tokens]" per line, tokens A B X Y Z L R START DU DD DL DR, p=<port>; "@scene 2" counts
+# frames from VS character select; "@release N" ends the script N frames after the match starts.
+@release 30
+@scene 2
+60 A
+61
+62 A p=2
+63 p=2
+120 START
+121
