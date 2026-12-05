@@ -1,13 +1,9 @@
-# Like boot_match.txt, then opens the native in-game Stage Builder editor (L + R + D-Pad Up on port 1)
-# just after the match starts, and hands the pads back. Used when a --game-dll is given.
-@release 120
-@scene 2
-60 A
-61
-62 A p=2
-63 p=2
-120 START
-121
-200 L+R
-203 L+R+DU
-206
+# Used by --launch / Bake & Launch with --game-dll (a Melee Unlocked game library built with the native Stage
+# Builder module). That library boots straight into the --match stage by itself (99 stocks, no time limit), so
+# this script only opens the in-game editor (L + R + D-Pad Up on port 1) half a second into the match, then hands
+# every port back to the real controllers. Tokens are separated by spaces ('+' is not parsed).
+@release 60
+@match
+30 L R
+33 L R DU
+36

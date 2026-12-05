@@ -48,6 +48,11 @@ HOSTS = {
 
 # Melee's collision budget: mpIsland's visited[0x600] caps a stage at 1535 lines.
 MAX_LINES = 1535
+# The in-game editor's live pool (hsdtool/Bake.cs, native/stagebuilder/mu_gr_stagebuilder.c): box slots (unit cubes,
+# each with a 4-line dynamic collision square) and triangle slots (unit right-triangle prisms, drawn only).
+LIVE_POOL_BOX_SLOTS = 48
+LIVE_POOL_TRI_SLOTS = 48
+LIVE_POOL_LINES = 4 * LIVE_POOL_BOX_SLOTS
 MAX_ITEM_SPAWNS = 20
 
 # CollPhysics bits (HSDRaw): Top 1, Bottom 2, Right 4, Left 8; 0x10 = dynamic (re-sorted every frame from the
@@ -405,14 +410,22 @@ def plan(doc, native=False):
         warn.append("no solid or platform shape: fighters will fall")
     # a dummy floor far below the blast zone keeps the collision data valid even for an empty stage
     coll.add_slab((-1.0, -9500.0), (1.0, -9500.0), 0, None, 0, False)
-    n = coll.line_count()
-    if n > MAX_LINES:
-        raise stagedoc.DocError(f"{n} collision lines: Melee allows at most {MAX_LINES}. Use fewer or simpler "
+    stage_groups = len(coll.groups)
+    stage_lines = coll.line_count()
+    if stage_lines > MAX_LINES - LIVE_POOL_LINES:
+        raise stagedoc.DocError(f"{stage_lines} collision lines: Melee allows at most {MAX_LINES}, and the in-game "
+                                f"editor keeps {LIVE_POOL_LINES} for shapes placed in a match. Use fewer or simpler "
                                 "solid shapes (a circle is 16 lines, a box 4)")
+    # The in-game editor's live pool: one dynamic unit square per box slot, linked to that slot's joint (hsdtool
+    # puts the joints far below the blast zone; the native module scales, rotates and moves them in a match).
+    pool_groups = []
+    for _ in range(LIVE_POOL_BOX_SLOTS):
+        pool_groups.append(coll.add_loop([(-0.5, 0.5), (0.5, 0.5), (0.5, -0.5), (-0.5, -0.5)], 0, 1, True))
+    n = coll.line_count()
     bgm = BGM[d["music"]]
     items = [list(p) for p in d["items"]]
     for i, (x, y) in enumerate(d["spawns"]):
-        if not any(_above(x, y, g) for g in coll.groups[:-1]):
+        if not any(_above(x, y, g) for g in coll.groups[:stage_groups - 1]):
             warn.append(f"spawn {i + 1} ({x:g}, {y:g}) is not above any solid shape")
     out = dict(
         format=PLAN_FORMAT, host=d["host"], host_file=host["file"], name=d["name"],
@@ -422,7 +435,8 @@ def plan(doc, native=False):
         camera_distance=d["camera_distance"],
         item_rates=[[stagedoc.ITEMS.index(k), v] for k, v in sorted(d["item_rates"].items())],
         static=static_meshes, movers=movers, props=props, collision=coll.build(),
-        stats=dict(lines=n, shapes=len(d["shapes"]), movers=len(movers), props=len(props),
+        live_pool=dict(box_slots=LIVE_POOL_BOX_SLOTS, tri_slots=LIVE_POOL_TRI_SLOTS, groups=pool_groups),
+        stats=dict(lines=n, stage_lines=stage_lines, pool_lines=n - stage_lines, shapes=len(d["shapes"]), movers=len(movers), props=len(props),
                    native_behaviours=len(native_behaviours), native_objects=len(native_objects)))
     if native:
         out["native"] = dict(

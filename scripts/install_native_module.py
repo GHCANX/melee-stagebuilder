@@ -5,6 +5,15 @@
 
 Melee Unlocked's CMake (MU_MEX_STAGES=ON) automatically globs mexstages/*/*.c and registers
 the single-line `const MuGrStage mu_gr_stagebuilder = { ... };` descriptor in mu_gr_stagebuilder.c.
+
+It also patches the checkout (each patch is skipped when already there, and the script stops with a message
+when the code it expects has moved):
+  - Battlefield's and Final Destination's init (decomp gr/grbattle.c, gr/grlast.c) call sb_attach_runtime, so
+    the in-game editor attaches to stock-hosted stages;
+  - the --match boot (sourceport/game/shim/mu_boot_match.c, mu_vi.c) starts the match by itself from the main
+    menu, with 99 stocks, no time limit, pause allowed and each fighter in its own port.
+Build with the same Melee Unlocked version as the install you run it in (the host refuses another version's
+game library). Checked against v1.0.57.
 """
 import argparse
 import os
@@ -37,10 +46,120 @@ def install(mu_repo):
     return dst_dir
 
 
+HOOK = ("#ifdef MU_NATIVE\n"
+        "    {{\n"
+        "        extern void sb_attach_runtime(int mover_map_id);\n"
+        "        sb_attach_runtime({map_id});\n"
+        "    }}\n"
+        "#endif\n")
+
+# (relative path, text that shows the patch is already there, anchor, replacement)
+DECOMP_PATCHES = (
+    ("src/melee/gr/grbattle.c", "sb_attach_runtime",
+     "    isDemoFight = 0;\n}\n",
+     "    isDemoFight = 0;\n" + HOOK.format(map_id=6) + "}\n"),
+    ("src/melee/gr/grlast.c", "sb_attach_runtime",
+     "    Camera_800311CC(30000);\n}\n",
+     "    Camera_800311CC(30000);\n" + HOOK.format(map_id=3) + "}\n"),
+)
+
+SHIM_PATCHES = (
+    ("sourceport/game/shim/mu_boot_match.c", "rules.timer_enabled = 0",
+     "    VsModeData* vs = gmVsMelee_GetVsData();\n"
+     "    mu_replay_apply_game_info(&vs->start, info);\n"
+     "    gmVsMelee_EnterVs(state, vs, NULL, NULL);\n"
+     "    mu_replay_apply_game_info(gm_GetGameModeStateEnterData(state), info);\n",
+     "    VsModeData* vs = gmVsMelee_GetVsData();\n"
+     "    StartMeleeData* enter;\n"
+     "    lbDvd_SetupVsPreloadCache();\n"
+     "    mu_replay_apply_game_info(&vs->start, info);\n"
+     "    gmVsMelee_EnterVs(state, vs, NULL, NULL);\n"
+     "    enter = gm_GetGameModeStateEnterData(state);\n"
+     "    mu_replay_apply_game_info(enter, info);\n"
+     "    enter->rules.timer_enabled = 0; /* stagebuilder: no clock in stage tests */\n"
+     "    enter->rules.time_limit = 0;\n"),
+    ("sourceport/game/shim/mu_boot_match.c", "/* no time limit */",
+     "    mu_tourney_game_info(info, stage, 33, 0, 0x78, 33, 1);\n",
+     "    mu_tourney_game_info(info, stage, 33, 0, 0x78, 33, 1);\n"
+     "    info[2] &= (unsigned char)~0x08; /* allow pause in solo/local stage testing */\n"
+     "    info[16] = info[17] = info[18] = info[19] = 0; /* no time limit */\n"),
+    ("sourceport/game/shim/mu_boot_match.c", "p[2] = 99;",
+     "        p[1] = (unsigned char) (cpu[i] ? 1 : 0);\n",
+     "        p[1] = (unsigned char) (cpu[i] ? 1 : 0);\n"
+     "        p[2] = 99; /* max u8 stock count in Melee (99 stocks) */\n"),
+    ("sourceport/game/shim/mu_boot_match.c", "p[4] = (unsigned char) i;",
+     "        p[2] = 99; /* max u8 stock count in Melee (99 stocks) */\n",
+     "        p[2] = 99; /* max u8 stock count in Melee (99 stocks) */\n"
+     "        p[4] = (unsigned char) i; /* PlayerInitData.slot: each fighter in its own port (P1, P2, ...) */\n"),
+    ("sourceport/game/shim/mu_boot_match.c", "mu_boot_match_auto_tick",
+     None,
+     "\n"
+     "/* stagebuilder: with --match, start the match 2 s into the main menu (once). */\n"
+     "void mu_boot_match_auto_tick(void)\n"
+     "{\n"
+     "    static int asked = 0;\n"
+     "    static int menu_frames = 0;\n"
+     "    if (asked) return;\n"
+     "    if (gm_GetCurrentGameMode() != GM_MENU) { menu_frames = 0; return; }\n"
+     "    if (++menu_frames < 120) return;\n"
+     "    asked = 1;\n"
+     "    {\n"
+     "        int r = mu_boot_match_boot();\n"
+     "        OSReport(\"sb_autoboot: mu_boot_match_boot() -> %d\\n\", r);\n"
+     "    }\n"
+     "}\n"),
+    ("sourceport/game/shim/mu_vi.c", "mu_boot_match_auto_tick",
+     "        mu_post_retrace((u32) count);\n",
+     "        mu_post_retrace((u32) count);\n"
+     "    {\n"
+     "        void mu_boot_match_auto_tick(void);\n"
+     "        mu_boot_match_auto_tick();\n"
+     "    }\n"),
+)
+
+
+def apply_patches(root, patches):
+    for rel, marker, anchor, repl in patches:
+        path = os.path.join(root, rel)
+        if not os.path.isfile(path):
+            raise SystemExit(f"error: {path} not found")
+        with open(path, encoding="utf-8", newline="") as f:
+            text = f.read()
+        if marker in text:
+            continue
+        if anchor is None:
+            text = text.rstrip("\n") + "\n" + repl
+        elif text.count(anchor) == 1:
+            text = text.replace(anchor, repl)
+        else:
+            raise SystemExit(f"error: {path}: the code this patch expects is not there (or not once); "
+                             f"is this a different Melee Unlocked version than the script was checked against?")
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        print(f"patched {path}")
+
+
+def decomp_roots(mu_repo):
+    roots = [os.path.join(mu_repo, "sourceport", "extern", "melee"), os.path.join(mu_repo, "build-native", "decomp")]
+    return [r for r in roots if os.path.isfile(os.path.join(r, DECOMP_PATCHES[0][0]))]
+
+
+def patch_checkout(mu_repo):
+    apply_patches(mu_repo, SHIM_PATCHES)
+    roots = decomp_roots(mu_repo)
+    if not roots:
+        print("note: decomp sources not found yet; the grbattle.c/grlast.c hooks are added after "
+              "prepare_native_sources.py runs (--build)")
+    for root in roots:
+        apply_patches(root, DECOMP_PATCHES)
+
+
 def build_game(mu_repo, build_dir, cpu="AVX2"):
     prep = os.path.join(mu_repo, "tools", "prepare_native_sources.py")
     if os.path.isfile(prep):
         subprocess.run([sys.executable, prep], cwd=mu_repo, check=True)
+    for root in decomp_roots(mu_repo):  # prepare_native_sources.py can rewrite the decomp sources
+        apply_patches(root, DECOMP_PATCHES)
     game_src = os.path.join(mu_repo, "sourceport", "game")
     if not os.path.isdir(game_src):
         raise SystemExit(f"error: {game_src} not found")
@@ -77,6 +196,7 @@ def main(argv=None):
     ap.add_argument("--cpu", choices=("SSE2", "AVX", "AVX2"), default="AVX2", help="CPU baseline for melee_game (default: AVX2)")
     a = ap.parse_args(argv)
     install(a.melee_unlocked_dir)
+    patch_checkout(a.melee_unlocked_dir)
     if a.build:
         build_game(a.melee_unlocked_dir, a.build_dir, cpu=a.cpu)
     return 0
