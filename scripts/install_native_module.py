@@ -37,17 +37,48 @@ def install(mu_repo):
     return dst_dir
 
 
+def build_game(mu_repo, build_dir, cpu="AVX2"):
+    prep = os.path.join(mu_repo, "tools", "prepare_native_sources.py")
+    if os.path.isfile(prep):
+        subprocess.run([sys.executable, prep], cwd=mu_repo, check=True)
+    game_src = os.path.join(mu_repo, "sourceport", "game")
+    if not os.path.isdir(game_src):
+        raise SystemExit(f"error: {game_src} not found")
+    bdir = os.path.join(mu_repo, build_dir)
+    cmd = [
+        "cmake",
+        "-S", game_src,
+        "-B", bdir,
+        "-DMU_MEX_STAGES=ON",
+        "-DCMAKE_BUILD_TYPE=Release",
+        f"-DMELEE_CPU_BASELINE={cpu}",
+    ]
+    if shutil.which("ninja"):
+        cmd += ["-G", "Ninja"]
+    if sys.platform == "linux":
+        cc = shutil.which("gcc-14") or shutil.which("gcc")
+        cxx = shutil.which("g++-14") or shutil.which("g++")
+        if cc:
+            cmd.append(f"-DCMAKE_C_COMPILER={cc}")
+        if cxx:
+            cmd.append(f"-DCMAKE_CXX_COMPILER={cxx}")
+    decomp = os.path.join(mu_repo, "build-native", "decomp")
+    if os.path.isdir(os.path.join(decomp, "src", "melee")):
+        cmd.append(f"-DMELEE_DECOMP_DIR={decomp}")
+    subprocess.run(cmd, check=True)
+    subprocess.run(["cmake", "--build", bdir, "--target", "melee_game", "--parallel"], check=True)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Install Stage Builder native module into a Melee Unlocked checkout")
     ap.add_argument("melee_unlocked_dir", help="path to your hero88go/melee-unlocked checkout")
-    ap.add_argument("--build", action="store_true", help="configure and build with cmake after installing")
+    ap.add_argument("--build", action="store_true", help="configure and build melee_game with cmake after installing")
     ap.add_argument("--build-dir", default="build-stagebuilder", help="CMake build directory name")
+    ap.add_argument("--cpu", choices=("SSE2", "AVX", "AVX2"), default="AVX2", help="CPU baseline for melee_game (default: AVX2)")
     a = ap.parse_args(argv)
     install(a.melee_unlocked_dir)
     if a.build:
-        bdir = os.path.join(a.melee_unlocked_dir, a.build_dir)
-        subprocess.run(["cmake", "-S", a.melee_unlocked_dir, "-B", bdir, "-DMU_MEX_STAGES=ON"], check=True)
-        subprocess.run(["cmake", "--build", bdir, "--config", "Release", "--parallel"], check=True)
+        build_game(a.melee_unlocked_dir, a.build_dir, cpu=a.cpu)
     return 0
 
 

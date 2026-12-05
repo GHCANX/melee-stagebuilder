@@ -24,8 +24,9 @@ Outputs, in OUT/<slug>/ (slug = the stage name in lower case):
                     natively from an m-ex disc). A reference for m-ex Tool, not a ready package.
 
 --install MU_DIR copies files/GrNBa.dat into MU_DIR/Mods/Files (refuses to replace a different GrNBa.dat there
-unless --force). --launch MU_BIN_OR_DIR starts Melee Unlocked with this stage as a --mod-dir layer for a quick
-test: pick Battlefield in Training or VS. It takes the install folder, the game binary (melee_source,
+unless --force). --launch MU_BIN_OR_DIR starts Melee Unlocked with this stage as a --mod-dir layer and goes
+straight into a 2-player VS match on it (two Foxes; the real pads take over half a second in). --menu starts
+on the main menu instead. --game-dll loads a game library built with the native in-game editor. It takes the install folder, the game binary (melee_source,
 melee_source.exe) or the launcher (MeleeUnlocked), and always starts the game binary. Both print the installed
 Melee Unlocked version, read from the install's README.txt (the updater keeps the folder's old name).
 """
@@ -192,6 +193,45 @@ def resolve_melee_exe(path):
     return os.path.abspath(p)
 
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+BOOT_SCRIPT = os.path.join(HERE, "boot_match.txt")
+BOOT_EDITOR_SCRIPT = os.path.join(HERE, "boot_match_editor.txt")
+# External stage ids that Melee Unlocked's --match and MELEE_TEST_VS_STAGE take.
+HOST_STAGE_IDS = {"battlefield": 31, "finaldestination": 32}
+BOOT_FIGHTER = 2  # Fox
+
+
+def launch_command(exe, iso, files, host="battlefield", boot=True, game_dll=None, env=None):
+    """The command line and environment that start Melee Unlocked with a baked stage.
+
+    With boot=True the game goes straight into a 2-player VS match on the stage: the release builds refuse
+    --boot-match, so this jumps to VS character select (MELEE_TEST_GOTO_MAJOR), picks Fox for both ports
+    (MELEE_TEST_CSS_CHAR), skips stage select (MELEE_TEST_VS_STAGE), forces the stage and fighters (--match)
+    and presses A and START with a --script that hands the pads back 30 frames into the match. --match also
+    attaches the native in-game editor (L + R + D-Pad Up) on a build that has it. The MELEE_TEST_* settings
+    are only read when the game binary is started directly, never through the MeleeUnlocked launcher.
+    game_dll sets MELEE_GAME_DLL, to load a game library built with the native Stage Builder module; the boot
+    script then also presses L + R + D-Pad Up so the match opens in the in-game editor.
+    """
+    env = dict(os.environ if env is None else env)
+    cmd = [exe, "--iso", os.path.abspath(iso), "--mod-dir", os.path.abspath(files)]
+    if boot:
+        stage = HOST_STAGE_IDS.get(host, 31)
+        env.update(MELEE_TEST_GOTO_MAJOR="120:2", MELEE_TEST_CSS_CHAR=str(BOOT_FIGHTER),
+                   MELEE_TEST_VS_STAGE=str(stage))
+        script = BOOT_EDITOR_SCRIPT if game_dll else BOOT_SCRIPT
+        cmd += ["--match", f"{stage}:{BOOT_FIGHTER}:{BOOT_FIGHTER}", "--script", script]
+    if game_dll:
+        env["MELEE_GAME_DLL"] = os.path.abspath(os.path.expanduser(game_dll))
+    return cmd, env
+
+
+def launch(exe, iso, files, host="battlefield", boot=True, game_dll=None):
+    cmd, env = launch_command(exe, iso, files, host, boot, game_dll)
+    subprocess.Popen(cmd, cwd=os.path.dirname(os.path.abspath(exe)), env=env)
+    return cmd
+
+
 def mu_version(path):
     """The Melee Unlocked version of an install (folder, game binary or launcher), or None.
 
@@ -249,6 +289,11 @@ def main(argv=None):
     ap.add_argument("--force", action="store_true", help="with --install: replace a different GrNBa.dat")
     ap.add_argument("--launch", metavar="MU_BIN_OR_DIR",
                     help="start Melee Unlocked (pass its install folder, melee_source / melee_source.exe, or the MeleeUnlocked launcher)")
+    ap.add_argument("--menu", action="store_true",
+                    help="with --launch: start on the main menu instead of going straight into a match on the stage")
+    ap.add_argument("--game-dll", default=os.environ.get("MELEE_GAME_DLL"), metavar="MELEE_GAME_SO",
+                    help="with --launch: game library to load (MELEE_GAME_DLL), e.g. a build with the native "
+                         "in-game editor from scripts/install_native_module.py; it must match the installed version")
     a = ap.parse_args(argv)
     if not a.iso and not a.host_dat:
         ap.error("give --iso (or set MELEE_ISO) or --host-dat")
@@ -273,9 +318,9 @@ def main(argv=None):
         if not a.iso:
             ap.error("--launch needs --iso")
         exe = resolve_melee_exe(a.launch)
-        cmd = [exe, "--iso", a.iso, "--mod-dir", r["files"]]
+        cmd = launch(exe, a.iso, r["files"], r["plan"].get("host", "battlefield"),
+                     boot=not a.menu, game_dll=a.game_dll)
         print("launching:", " ".join(cmd))
-        subprocess.Popen(cmd, cwd=os.path.dirname(os.path.abspath(exe)))
     return 0
 
 

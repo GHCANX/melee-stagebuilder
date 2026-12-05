@@ -48,7 +48,7 @@ static class Kit
         };
         var dobj = new HSD_DOBJ { Mobj = mobj, Pobj = pobj };
         j.Dobj = dobj;
-        j.Flags = JOBJ_FLAG.CLASSICAL_SCALING | JOBJ_FLAG.OPA;
+        j.Flags = JOBJ_FLAG.CLASSICAL_SCALING | JOBJ_FLAG.OPA | JOBJ_FLAG.ROOT_OPA;
         return j;
     }
     public static void AddSlab(List<GX_Vertex> tris, (float x, float y) a, (float x, float y) b, float t, float z0, float z1, bool capA, bool capB)

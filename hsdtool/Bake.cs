@@ -126,7 +126,7 @@ static class Bake
     static HSD_JOBJ Joint(float x, float y, float z = 0f)
     {
         var j = Kit.MakeJOBJ(x, y, z);
-        j.Flags = JOBJ_FLAG.CLASSICAL_SCALING | JOBJ_FLAG.OPA;
+        j.Flags = JOBJ_FLAG.CLASSICAL_SCALING | JOBJ_FLAG.OPA | JOBJ_FLAG.ROOT_OPA;
         return j;
     }
 
@@ -249,18 +249,40 @@ static class Bake
             }
         }
         objJoints = objJointList.ToArray();
-        if (parents.Count == 0)
+        // Append 48 hidden live-editor shape pool joints (1x1x12 unit cubes scaled in-game)
+        // followed by 1 bright unlit yellow 3D cursor marker joint at the end of mover_gobj.
+        const int LivePoolSlots = 48; // must match SB_LIVE_POOL_SLOTS in native/stagebuilder/mu_gr_stagebuilder.c
+        var unitTris = new List<GX_Vertex>();
+        Kit.AddBox(unitTris, -0.5f, 0.5f, -0.5f, 0.5f, -6f, 6f);
+        var unitPobj = Parts.Mesh(gen, unitTris);
+        var poolMobj = Parts.Mobj(bank[9]); // checker texture for high visibility while editing
+        poolMobj.Material.DiffuseColor = System.Drawing.Color.FromArgb(255, 110, 210, 255);
+        poolMobj.Material.AmbientColor = System.Drawing.Color.FromArgb(255, 90, 170, 210);
+        for (int s = 0; s < LivePoolSlots; s++)
         {
-            var empty = Joint(0, 0);
-            empty.Flags |= JOBJ_FLAG.HIDDEN;
-            parents.Add(empty);
+            var pj = Joint(0, 0, 0);
+            pj.Flags |= JOBJ_FLAG.HIDDEN;
+            pj.Dobj = new HSD_DOBJ { Mobj = poolMobj, Pobj = unitPobj };
+            parents.Add(pj);
             parentAnims.Add(new HSD_AnimJoint());
         }
+        var curTris = new List<GX_Vertex>();
+        Kit.AddBox(curTris, -2.5f, 2.5f, -2.5f, 2.5f, -7f, 7f);
+        var curMobj = Parts.Mobj(bank[10]); // white texture, unlit bright yellow
+        curMobj.RenderFlags = RENDER_MODE.CONSTANT | RENDER_MODE.TEX0;
+        curMobj.Material.DiffuseColor = System.Drawing.Color.FromArgb(255, 255, 235, 40);
+        curMobj.Material.AmbientColor = System.Drawing.Color.FromArgb(255, 255, 235, 40);
+        var curJ = Joint(0, 0, 2f);
+        curJ.Flags |= JOBJ_FLAG.HIDDEN;
+        curJ.Dobj = new HSD_DOBJ { Mobj = curMobj, Pobj = Parts.Mesh(gen, curTris) };
+        parents.Add(curJ);
+        parentAnims.Add(new HSD_AnimJoint());
+
         Chain(root, parents);
         for (int k = 0; k < parentAnims.Count - 1; k++) parentAnims[k].Next = parentAnims[k + 1];
         rootAnim.Child = parentAnims[0];
         var group = Group(root, rootAnim, links);
-        int expected = 1 + (count == 0 && objJoints.Length == 0 ? 1 : 2 * count + objJoints.Length);
+        int expected = 1 + 2 * count + objJoints.Length + LivePoolSlots + 1;
         if (root.TreeList.Count != expected) throw new Exception("mover joint layout");
         return group;
     }

@@ -6,8 +6,10 @@
 /*
  * Deterministic live geometry & collision pool synchronizer for in-match playtesting.
  *
- * Maps SbEdDoc shapes[0..pool_size-1] onto pre-allocated mover/pool joints and collision
- * groups so shapes placed or moved in the in-game editor update live without restarting.
+ * Maps the editor's shapes onto pre-allocated mover/pool joints and collision groups so shapes
+ * placed or moved in the in-game editor update live without restarting. A polygon takes one
+ * slot per edge, and a polygon being drawn shows a marker per corner plus its edges. Returns
+ * the number of slots used.
  */
 
 typedef struct SbLivePoolOps {

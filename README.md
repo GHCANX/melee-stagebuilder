@@ -47,6 +47,12 @@ Or run the local browser bridge for one-click **Bake Now** / **Bake & Launch** r
 
 (On Windows, use `stagebuilder.bat` or `python stagebuilder/serve.py ...`.)
 
+`--launch` and **Bake & Launch** go straight into a 2-player VS match on the stage (two Foxes; your
+controllers take over half a second in), with no menus to click through. Pass `--menu` to start on the main
+menu instead. With a game library built with the native module (see below), add
+`--game-dll path/to/melee_game.so` and the in-game editor is attached when the match starts; toggle it with
+**L + R + D-Pad Up**. The library must be built from the same Melee Unlocked version as the install.
+
 Both **Battlefield (`GrNBa.dat`)** and **Final Destination (`GrNLa.dat`)** are supported as host stages.
 
 ### What you get

@@ -454,6 +454,102 @@ class NativeModuleTests(unittest.TestCase):
         self.assertEqual(len(polys2), 1)
         self.assertEqual(len(polys2[0]["points"]), 4)
 
+    def test_live_pool_draws_polygon_corners_and_edges(self):
+        """The live pool shows each placed corner while drawing and the polygon's edges once committed."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Pool")
+
+        def step(sx=0.0, sy=0.0, held=0, pressed=0):
+            inp = SbEditorInput(sx, sy, 0.0, 0.0, held, pressed)
+            self.lib.sb_editor_step(ed, ctypes.byref(inp))
+
+        slots = {}
+
+        def on_transform(ctx, slot, x, y, w, h, rot, visible):
+            slots[slot] = (round(x, 2), round(y, 2), round(w, 2), round(h, 2), round(rot, 3), visible)
+
+        ops = SbLivePoolOps(SbLivePoolOps._fields_[0][1](on_transform), SbLivePoolOps._fields_[1][1](lambda *a: None),
+                            SbLivePoolOps._fields_[2][1](lambda *a: None))
+
+        def sync(cap=48):
+            slots.clear()
+            used = self.lib.sb_live_pool_sync(ed, cap, ctypes.byref(ops), None)
+            return used, [slots[i] for i in range(used)]
+
+        used0, _ = sync()  # the starter stage's own shapes
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        for _ in range(4):
+            step(pressed=SB_BTN_DRIGHT)
+        for _ in range(10):
+            step(sy=1.0)
+        step(pressed=SB_BTN_A)
+        for _ in range(10):
+            step(sx=1.0)
+        step(pressed=SB_BTN_A)
+        for _ in range(5):
+            step(sy=1.0)
+        used, got = sync()
+        # 2 corner markers, 1 edge between them, 1 edge from the last corner to the cursor
+        self.assertEqual(used, used0 + 4)
+        x0, y0 = got[0][:2]
+        self.assertEqual(got[0][2:4], (4.0, 4.0))
+        self.assertEqual(got[1][:2], (x0 + 30.0, y0))
+        self.assertEqual(got[2][:3], (x0 + 15.0, y0, 31.5))
+        self.assertEqual(got[3][:3], (x0 + 30.0, y0 + 7.5, 16.5))
+        for _ in range(5):
+            step(sy=1.0)
+        step(pressed=SB_BTN_A)
+        # a self-crossing 4th corner keeps the draft instead of dropping it
+        for _ in range(10):
+            step(sx=1.0)
+        for _ in range(5):
+            step(sy=-1.0)
+        step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_X)
+        used, _ = sync()
+        self.assertEqual(used, used0 + 4 + 3)  # still a draft: 4 corners, 3 edges (cursor on the last corner)
+        step(pressed=SB_BTN_B)  # take the crossing corner back
+        step(pressed=SB_BTN_X)  # X commits the triangle (Start pauses the match in-game)
+        used, got = sync()
+        self.assertEqual(used, used0 + 3)  # three edge bars, no draft
+        edges = got[used0:]
+        self.assertEqual(sorted(round(e[2], 1) for e in edges), [31.5, 31.5, round(30 * 2 ** 0.5 + 1.5, 1)])
+        self.assertTrue(all(e[3] == 1.5 for e in edges))
+        self.assertFalse(slots[used][5])  # leftover slots are hidden
+
+    def test_live_pool_size_matches_baker(self):
+        import re
+        with open(os.path.join(REPO, "hsdtool", "Bake.cs"), encoding="utf-8") as f:
+            cs = int(re.search(r"const int LivePoolSlots = (\d+);", f.read()).group(1))
+        with open(os.path.join(NATIVE_DIR, "mu_gr_stagebuilder.c"), encoding="utf-8") as f:
+            src = f.read()
+        c = int(re.search(r"#define SB_LIVE_POOL_SLOTS (\d+)", src).group(1))
+        self.assertEqual(cs, c)
+        self.assertNotIn('"X"', src)  # the yellow cursor joint is the only crosshair
+
+    def test_hud_text_fits_the_in_game_text_box(self):
+        """The in-game HUD shows at most 6 lines, and SisLib eats '+', '[' and ']'."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Hud")
+        buf = ctypes.create_string_buffer(512)
+
+        def step(pressed=0, held=0):
+            inp = SbEditorInput(0.0, 0.0, 0.0, 0.0, held, pressed)
+            self.lib.sb_editor_step(ed, ctypes.byref(inp))
+
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        texts = []
+        for _ in range(6):  # every tool, with and without a selection
+            self.lib.sb_editor_hud_text_for_player(ed, 0, buf, 512)
+            texts.append(buf.value.decode())
+            step(pressed=SB_BTN_DRIGHT)
+        for t in texts:
+            self.assertLessEqual(len(t.split("\n")), 6, t)
+            body = t.split("\n", 1)[1]
+            self.assertNotIn("+", body, t)
+            for line in body.split("\n"):  # wider lines run off the right edge in-game
+                self.assertLessEqual(len(line), 52, line)
+
     def test_presets_mirror_undo_redo(self):
         """Test stage presets, Mirror X, and Undo/Redo stack."""
         ed = ctypes.create_string_buffer(ED_BUF_SIZE)

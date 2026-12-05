@@ -3,6 +3,18 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef MU_NATIVE
+#include <stdarg.h>
+#include <printf.h>
+static int sb_native_snprintf(char* s, size_t n, const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int r = vsnprintf(s, n, fmt, ap);
+    va_end(ap);
+    return r;
+}
+#define snprintf sb_native_snprintf
+#endif
 
 static const char* const k_kinds[] = { "box", "wedge", "circle", "slab", "polygon" };
 static const char* const k_solidity[] = { "deco", "solid", "platform" };
@@ -40,7 +52,11 @@ static const char* const k_presets[] = {
 };
 
 static float snap_val(float v, bool snap) {
-    return snap ? floorf(v / 5.0f + 0.5f) * 5.0f : v;
+    if (!snap) return v;
+    float t = v / 5.0f + 0.5f;
+    int ti = (int)t;
+    if ((float)ti > t) ti--;
+    return (float)ti * 5.0f;
 }
 
 static void push_undo(SbEditor* ed) {
@@ -317,8 +333,8 @@ static bool commit_polygon_draft(SbEditor* ed, SbPlayerState* pl) {
         pl->poly_draft_n = 0;
         return false;
     }
+    /* A crossing outline keeps the draft so the player can take corners back with B. */
     if (sb_poly_crosses(pl->poly_draft, pl->poly_draft_n) || ed->doc.shape_count >= SB_ED_MAX_SHAPES) {
-        pl->poly_draft_n = 0;
         return false;
     }
     push_undo(ed);
@@ -472,6 +488,14 @@ static void step_one_player(SbEditor* ed, uint8_t port, const SbEditorInput* in)
         pl->joined = true;
     }
     if (!pl->joined) return;
+
+    /* X finishes a polygon draft. Melee pauses the match on Start, so the HUD offers X (and
+     * L + R + D-Pad Up to playtest); Start still works where the game does not pause. */
+    if ((in->pressed & SB_BTN_X) && !(in->held & SB_BTN_L) && pl->tool == SB_TOOL_POLYGON &&
+        pl->poly_draft_n >= 3u && pl->menu_page == SB_MENU_NONE) {
+        commit_polygon_draft(ed, pl);
+        return;
+    }
 
     /* Start: finish polygon draft if in progress, otherwise exit edit mode to live playtest. */
     if (in->pressed & SB_BTN_START) {
@@ -699,6 +723,17 @@ int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
     return (int)need;
 }
 
+#ifdef MU_NATIVE
+int sb_editor_save_json(const SbEditor* ed, const char* path) {
+    (void)ed; (void)path;
+    return -1;
+}
+
+int sb_editor_load_json(SbEditor* ed, const char* path) {
+    (void)ed; (void)path;
+    return -1;
+}
+#else
 int sb_editor_save_json(const SbEditor* ed, const char* path) {
     if (!ed || !path) return -1;
     FILE* f = fopen(path, "wb");
@@ -986,6 +1021,7 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
     }
     return (int)ed->doc.shape_count;
 }
+#endif /* MU_NATIVE */
 
 int sb_editor_save_slot(const SbEditor* ed, const char* dir, uint32_t slot) {
     char path[512];
@@ -1010,34 +1046,61 @@ int sb_editor_hud_text_for_player(const SbEditor* ed, uint8_t local_port, char* 
     const SbPlayerState* pl = &ed->players[local_port];
     const char* tool_name = k_tools[pl->tool % SB_TOOL_COUNT];
     if (pl->menu_page == SB_MENU_STAGE) {
+        static const char* const k_stage_rows[5] = { "Host", "Music", "Light", "Background", "Title Card" };
+        uint8_t row = pl->menu_row % 5u;
         return snprintf(buf, cap,
-            "P%u MENU [STAGE] >Row%u | Host:%s Mus:%s Light:%s BG:%s Title:%s | A:Toggle B:Close",
-            (unsigned)(local_port + 1u), (unsigned)pl->menu_row,
+            "P%u MENU [STAGE]   Editing: %s\n"
+            "Host: %s   Music: %s\n"
+            "Light: %s   BG: %s   Title: %s\n"
+            "D-Pad Up or Down: Pick Setting\n"
+            "A or D-Pad Left or Right: Change Value\n"
+            "Hold Z and D-Pad Up: Presets   B: Close Menu",
+            (unsigned)(local_port + 1u), k_stage_rows[row],
             k_hosts[ed->doc.host % 2u], k_music[ed->doc.music % 12u],
             k_lights[ed->doc.light % 8u], k_bgs[ed->doc.backgrounds[0] % 5u],
             ed->doc.title_card ? "ON" : "OFF");
     }
     if (pl->menu_page == SB_MENU_PRESET) {
         return snprintf(buf, cap,
-            "P%u MENU [PRESET] >%s | A:Load Template B:Close",
+            "P%u MENU [PRESET]\n"
+            "Template: %s\n"
+            "D-Pad Up or Down: Choose Template\n"
+            "A: Load Template\n"
+            "Hold Z and D-Pad Up: Back to Editor\n"
+            "B: Close Menu",
             (unsigned)(local_port + 1u), k_presets[pl->menu_row % SB_PRESET_COUNT]);
     }
     if (pl->tool == SB_TOOL_POLYGON && pl->poly_draft_n > 0u) {
         return snprintf(buf, cap,
-            "P%u EDIT [POLYGON] (%u pts) (%.0f,%.0f) | A:AddPt Start:Finish B:UndoPt",
-            (unsigned)(local_port + 1u), (unsigned)pl->poly_draft_n, pl->cursor_x, pl->cursor_y);
+            "P%u EDIT [POLYGON]   Corners: %u   Cursor: %.0f, %.0f\n"
+            "Left Stick: Move Crosshair\n"
+            "A: Add Corner   B: Remove Last Corner\n"
+            "X: Finish Polygon Shape\n"
+            "Z: Grid Snap %s   D-Pad Left or Right: Tool",
+            (unsigned)(local_port + 1u), (unsigned)pl->poly_draft_n, pl->cursor_x, pl->cursor_y,
+            pl->snap ? "ON" : "OFF");
     }
     if ((pl->sel_kind == SB_SEL_SHAPE || pl->sel_kind == SB_SEL_POLY_PT) &&
         pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.shape_count) {
         const SbEdShape* s = &ed->doc.shapes[pl->sel_index];
         return snprintf(buf, cap,
-            "P%u EDIT [%s] (%.0f,%.0f) SNAP:%s | SHAPE#%d %s %s %s BH:%s (%.0fx%.0f %.0fdeg)",
-            (unsigned)(local_port + 1u), tool_name, pl->cursor_x, pl->cursor_y, pl->snap ? "ON" : "OFF",
+            "P%u EDIT [%s]   Shape %d: %s %s %s\n"
+            "Size: %.0fx%.0f   Rot: %.0f deg   Effect: %s\n"
+            "Left Stick: Move   C-Stick: Resize   L or R: Rotate\n"
+            "X: Solidity   Y: Effect   D-Pad Down: Texture\n"
+            "Hold L and X: Mirror   B: Delete Shape\n"
+            "A: Drop or Grab   Hold L and R, D-Pad Up: Playtest",
+            (unsigned)(local_port + 1u), tool_name,
             pl->sel_index + 1, k_kinds[s->kind % 5u], k_solidity[s->solidity % 3u],
-            k_textures[s->texture % 16u], k_behaviours[s->behav_kind % 7u], s->w, s->h, s->rot_deg);
+            k_textures[s->texture % 16u], s->w, s->h, s->rot_deg, k_behaviours[s->behav_kind % 7u]);
     }
     return snprintf(buf, cap,
-        "P%u EDIT [%s] (%.0f,%.0f) SNAP:%s | %u SHP %u PRP %u OBJ | Z+Up:Menu Start:Play",
+        "P%u EDIT [%s]   Cursor: %.0f, %.0f   Snap: %s\n"
+        "Stage: %u Shapes   %u Props   %u Objects\n"
+        "Left Stick: Move Crosshair   A: Place or Grab\n"
+        "D-Pad Left or Right: Change Tool   Z: Grid Snap\n"
+        "Z and D-Pad Up: Menus   Z and L or R: Undo or Redo\n"
+        "Hold L and R, D-Pad Up: Playtest",
         (unsigned)(local_port + 1u), tool_name, pl->cursor_x, pl->cursor_y, pl->snap ? "ON" : "OFF",
         ed->doc.shape_count, ed->doc.prop_count, ed->doc.obj_count);
 }
