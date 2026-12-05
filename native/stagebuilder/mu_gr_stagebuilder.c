@@ -71,9 +71,9 @@ static int sb_gr_snprintf(char* s, size_t n, const char* fmt, ...) {
 #define SB_HUD_TEXTS (2 + 2 * SB_HUD_ROWS * SB_HUD_COLS + 3 * SB_HUD_ROWS * SB_HUD_COLS)
 
 /* Editor camera: framing half-size around the cursor at zoom 1 (C-Stick scales it). */
-#define SB_CAM_EXT_H 130.0f
-#define SB_CAM_EXT_UP 90.0f
-#define SB_CAM_EXT_DOWN 75.0f
+#define SB_CAM_EXT_H 45.0f
+#define SB_CAM_EXT_UP 30.0f
+#define SB_CAM_EXT_DOWN 25.0f
 
 typedef struct SbRuntimeCtx {
     HSD_GObj*    mover_gobj;   /* map gobj 6 (BF) / 3 (FD): movers, crumble/breakable joints, object anchors, live pool */
@@ -627,11 +627,10 @@ static void host_update_editor_camera(SbRuntimeCtx* rc, float cx, float cy, floa
             stage_info.cam_info = rc->saved_cam;
             for (HSD_GObj* fg = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER]; fg != NULL && fi < SB_MAX_FIGHTERS; fg = fg->next, fi++) {
                 Fighter* fp = GET_FIGHTER(fg);
-                if (fp && fp->x890_cameraBox) {
-                    fp->x890_cameraBox->state = (CmSubjectState)rc->saved_subject_state[fi];
-                    fp->x890_cameraBox->force_inactive = 0;
-                }
+                if (fp && fp->x890_cameraBox) fp->x890_cameraBox->state = (CmSubjectState)rc->saved_subject_state[fi];
             }
+            /* Only Home-Run Contest uses force_inactive, so clearing it on every subject restores the match. */
+            for (CmSubject* cs = cm_804D6468; cs != NULL; cs = cs->prev) cs->force_inactive = 0;
             rc->cam_saved = false;
         }
         return;
@@ -648,24 +647,20 @@ static void host_update_editor_camera(SbRuntimeCtx* rc, float cx, float cy, floa
         ci->cam_bounds.right = stage_info.blast_zone.right - ox;
         ci->cam_bounds.top = stage_info.blast_zone.top - oy;
         ci->cam_bounds.bottom = stage_info.blast_zone.bottom - oy;
-        ci->cam_max_depth = rc->saved_cam.cam_max_depth * 5.0f;
+        ci->cam_max_depth = rc->saved_cam.cam_max_depth * 8.0f;
         ci->cam_zoom_rate = rc->saved_cam.cam_zoom_rate * 0.4f;
         rc->cam_saved = true;
-    }
-    fi = 0;
-    for (HSD_GObj* fg = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER]; fg != NULL && fi < SB_MAX_FIGHTERS; fg = fg->next, fi++) {
-        Fighter* fp = GET_FIGHTER(fg);
-        /* force_inactive as well: the fighter's own camera-box update sets state back to Active every frame,
-         * while force_inactive is only cleared when a subject is created (cm/camera.c). */
-        if (fp && fp->x890_cameraBox) {
-            fp->x890_cameraBox->state = CmSubjectState_Inactive;
-            fp->x890_cameraBox->force_inactive = 1;
-        }
     }
     if (!rc->cam_subject) {
         rc->cam_subject = Camera_80029020();
     }
     if (!rc->cam_subject) return;
+    /* Every other camera subject (fighters, items such as the stage's flippers) is left out of framing, so the
+     * view centres on the cursor. force_inactive, not state: a fighter's camera-box update sets state back to
+     * Active every frame, while force_inactive is only cleared when a subject is created (cm/camera.c). */
+    for (CmSubject* cs = cm_804D6468; cs != NULL; cs = cs->prev) {
+        if (cs != rc->cam_subject) cs->force_inactive = 1;
+    }
     rc->cam_subject->state = CmSubjectState_Active;
     rc->cam_subject->force_inactive = 0;
     rc->cam_subject->pos.x = cx;
