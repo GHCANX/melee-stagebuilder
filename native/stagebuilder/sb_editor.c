@@ -38,6 +38,14 @@ static int sb_crt_fprintf(void* f, const char* fmt, ...) {
     if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;
     return (int)sb_crt_fwrite(buf, 1, (size_t)n, f);
 }
+/* MSL's <string.h> has no strstr. */
+static const char* sb_strstr(const char* hay, const char* needle) {
+    size_t n = strlen(needle);
+    if (n == 0) return hay;
+    for (; *hay; hay++) if (*hay == *needle && strncmp(hay, needle, n) == 0) return hay;
+    return NULL;
+}
+#define strstr sb_strstr
 #define SB_FILE void
 #define sb_fopen sb_crt_fopen
 #define sb_fread sb_crt_fread
