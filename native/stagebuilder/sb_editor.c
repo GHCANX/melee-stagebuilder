@@ -1099,7 +1099,7 @@ int sb_editor_hud_text_for_player(const SbEditor* ed, uint8_t local_port, char* 
         "Stage: %u Shapes   %u Props   %u Objects\n"
         "Left Stick: Move Crosshair   A: Place or Grab\n"
         "D-Pad Left or Right: Change Tool   Z: Grid Snap\n"
-        "Hold Z and D-Pad Up: Menus   Hold Z and L or R: Undo or Redo\n"
+        "Z and D-Pad Up: Menus   Z and L or R: Undo or Redo\n"
         "Hold L and R, D-Pad Up: Playtest",
         (unsigned)(local_port + 1u), tool_name, pl->cursor_x, pl->cursor_y, pl->snap ? "ON" : "OFF",
         ed->doc.shape_count, ed->doc.prop_count, ed->doc.obj_count);
