@@ -1,4 +1,5 @@
 #include "sb_live_pool.h"
+#include "gr_stagebuilder.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -21,12 +22,14 @@ typedef struct PoolWriter {
     void* ctx;
     uint16_t box_cap, box_used;
     uint16_t tri_cap, tri_used;
+    uint8_t texture; /* texture of the shape being written */
 } PoolWriter;
 
 static void put_block(PoolWriter* pw, float x, float y, float w, float h, float rot_rad, bool coll) {
     if (pw->box_used >= pw->box_cap) return;
     uint16_t slot = pw->box_used++;
     if (pw->ops->set_slot_transform) pw->ops->set_slot_transform(pw->ctx, slot, x, y, w, h, rot_rad, true);
+    if (pw->ops->set_slot_texture) pw->ops->set_slot_texture(pw->ctx, false, slot, pw->texture);
     if (pw->ops->set_slot_coll_enabled) pw->ops->set_slot_coll_enabled(pw->ctx, slot, coll);
 }
 
@@ -47,7 +50,9 @@ static void put_right_tri(PoolWriter* pw, float px, float py, float ux, float uy
     }
     float su = sqrtf(ux * ux + uy * uy), sv = sqrtf(vx * vx + vy * vy);
     if (su < 0.01f || sv < 0.01f) return;
-    pw->ops->set_tri_transform(pw->ctx, pw->tri_used++, px, py, su, sv, atan2f(uy, ux), true);
+    uint16_t slot = pw->tri_used++;
+    pw->ops->set_tri_transform(pw->ctx, slot, px, py, su, sv, atan2f(uy, ux), true);
+    if (pw->ops->set_slot_texture) pw->ops->set_slot_texture(pw->ctx, true, slot, pw->texture);
 }
 
 static void put_triangle(PoolWriter* pw, const float a[2], const float b[2], const float c[2]) {
@@ -135,13 +140,30 @@ static void put_outline_bars(PoolWriter* pw, const float pts[][2], uint8_t n, bo
     }
 }
 
-static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live) {
-    float rot = s->rot_deg * SB_POOL_DEG2RAD;
+/* Where a move/spin shape is at this frame of playtest (bake.py / Bake.cs MoverAnim). */
+static void animate(const SbEdShape* s, uint32_t frame, float* x, float* y, float* rot) {
+    if (s->behav_kind == SB_BH_MOVE) {
+        uint32_t period = s->behav_period >= 2u ? s->behav_period : 240u;
+        float t = (float)(frame % period) / (float)period;
+        float k = 0.5f - 0.5f * cosf(t * 2.0f * 3.14159265f); /* 0 -> 1 at half period -> 0, eased */
+        *x += s->behav_a * k;
+        *y += s->behav_b * k;
+    } else if (s->behav_kind == SB_BH_SPIN) {
+        uint32_t period = s->behav_period >= 2u ? s->behav_period : 360u;
+        float turn = (float)(frame % period) / (float)period * 2.0f * 3.14159265f;
+        *rot += s->behav_cw ? -turn : turn;
+    }
+}
+
+static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t frame) {
+    float sx = s->x, sy = s->y, rot = s->rot_deg * SB_POOL_DEG2RAD;
+    if (live) animate(s, frame, &sx, &sy, &rot);
     float c = cosf(rot), sn = sinf(rot);
     bool solid = s->solidity != 0u;
     bool coll = live && solid;
     float local[SB_ED_MAX_POLY_PTS][2];
     uint8_t n = 0;
+    pw->texture = (uint8_t)(s->texture % 16u);
     if (s->kind == 4u && s->poly_count >= 3u) {
         n = s->poly_count > SB_ED_MAX_POLY_PTS ? (uint8_t)SB_ED_MAX_POLY_PTS : s->poly_count;
         for (uint8_t i = 0; i < n; i++) { local[i][0] = s->poly_pts[i][0]; local[i][1] = s->poly_pts[i][1]; }
@@ -152,10 +174,17 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live) {
         local[1][0] = mirror ? -hw : hw; local[1][1] = hh;
         local[2][0] = hw; local[2][1] = -hh;
         n = 3;
+    } else if (s->kind == 2u && pw->tri_cap > 0u) { /* circle: the baker's 16-gon with a flat top, clockwise */
+        for (uint8_t i = 0; i < 16u; i++) {
+            float a = 3.14159265f / 2.0f + 3.14159265f / 16.0f - (float)i * 3.14159265f / 8.0f;
+            local[i][0] = s->w * 0.5f * cosf(a);
+            local[i][1] = s->h * 0.5f * sinf(a);
+        }
+        n = 16;
     } else if (solid || pw->tri_cap == 0u) {
-        put_block(pw, s->x, s->y, s->w, s->h, rot, coll);
+        put_block(pw, sx, sy, s->w, s->h, rot, coll);
         return;
-    } else { /* decoration box, slab or circle: filled, no collision */
+    } else { /* decoration box or slab: filled, no collision */
         float hw = s->w * 0.5f, hh = s->h * 0.5f;
         local[0][0] = -hw; local[0][1] = -hh;
         local[1][0] = -hw; local[1][1] = hh;
@@ -165,8 +194,8 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live) {
     }
     float world[SB_ED_MAX_POLY_PTS][2];
     for (uint8_t i = 0; i < n; i++) {
-        world[i][0] = s->x + local[i][0] * c - local[i][1] * sn;
-        world[i][1] = s->y + local[i][0] * sn + local[i][1] * c;
+        world[i][0] = sx + local[i][0] * c - local[i][1] * sn;
+        world[i][1] = sy + local[i][0] * sn + local[i][1] * c;
     }
     put_fill(pw, world, n);
     if (solid || pw->tri_cap == 0u) put_outline_bars(pw, world, n, coll);
@@ -174,16 +203,34 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live) {
 
 uint16_t sb_live_pool_sync2(const SbEditor* ed, uint16_t box_capacity, uint16_t tri_capacity,
                             const SbLivePoolOps* ops, void* ctx, uint16_t* tris_used) {
+    return sb_live_pool_sync_frame(ed, box_capacity, tri_capacity, ops, ctx, tris_used, 0u);
+}
+
+uint16_t sb_live_pool_sync_frame(const SbEditor* ed, uint16_t box_capacity, uint16_t tri_capacity,
+                                 const SbLivePoolOps* ops, void* ctx, uint16_t* tris_used, uint32_t frame) {
     if (!ed || !ops) return 0u;
-    PoolWriter pw = { ops, ctx, box_capacity, 0u, ops->set_tri_transform ? tri_capacity : 0u, 0u };
+    PoolWriter pw = { ops, ctx, box_capacity, 0u, ops->set_tri_transform ? tri_capacity : 0u, 0u,
+                      (uint8_t)SB_POOL_EDIT_TEXTURE };
     if (ed->active) {
         for (uint8_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
             const SbPlayerState* pl = &ed->players[p];
+            pw.texture = (uint8_t)SB_POOL_EDIT_TEXTURE;
             if (pl->joined && pl->tool == SB_TOOL_POLYGON) put_draft(&pw, pl);
         }
     }
     for (uint16_t i = 0; i < ed->doc.shape_count; i++) {
-        put_shape(&pw, &ed->doc.shapes[i], !ed->active);
+        put_shape(&pw, &ed->doc.shapes[i], !ed->active, frame);
+    }
+    if (ed->active) {
+        /* Flippers and item spawners are game objects that appear in playtest; while editing, a diamond marks
+         * each one (metal for flippers, lava for item spawners) so it can be seen, grabbed and moved. */
+        for (uint16_t i = 0; i < ed->doc.obj_count; i++) {
+            const SbEdObject* ob = &ed->doc.objects[i];
+            float r = SB_POOL_OBJECT_MARKER;
+            float d[4][2] = { { ob->x, ob->y + r }, { ob->x + r, ob->y }, { ob->x, ob->y - r }, { ob->x - r, ob->y } };
+            pw.texture = (uint8_t)(ob->kind == SB_OBJ_FLIPPER ? SB_POOL_FLIPPER_TEXTURE : SB_POOL_ITEM_TEXTURE);
+            put_fill(&pw, d, 4);
+        }
     }
     for (uint16_t i = pw.box_used; i < box_capacity; i++) {
         if (ops->set_slot_transform) ops->set_slot_transform(ctx, i, 0.0f, -9500.0f, 1.0f, 1.0f, 0.0f, false);

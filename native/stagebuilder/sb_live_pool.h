@@ -19,7 +19,14 @@ typedef struct SbLivePoolOps {
     /* Triangle slots: a unit right triangle (corner at the origin, legs along +x and +y) scaled by (sx, sy),
      * rotated by rot_rad about its corner and moved to (x, y). Drawn only, never solid. */
     void (*set_tri_transform)(void* ctx, uint16_t slot, float x, float y, float sx, float sy, float rot_rad, bool visible);
+    /* The texture (0..15, stagedoc TEXTURES order) a visible slot shows; tri = false for box slots. */
+    void (*set_slot_texture)(void* ctx, bool tri, uint16_t slot, uint8_t texture);
 } SbLivePoolOps;
+
+#define SB_POOL_EDIT_TEXTURE 9u     /* checker: polygon drafts and corner markers */
+#define SB_POOL_FLIPPER_TEXTURE 5u  /* metal: flipper markers while editing */
+#define SB_POOL_ITEM_TEXTURE 7u     /* lava: item spawner markers while editing */
+#define SB_POOL_OBJECT_MARKER 8.0f  /* marker half-size, matching the editor's 10-unit grab box */
 
 /* Box slots only (no fills): kept for hosts without triangle slots. */
 SB_API uint16_t sb_live_pool_sync(const SbEditor* ed, uint16_t pool_capacity,
@@ -30,5 +37,12 @@ SB_API uint16_t sb_live_pool_sync(const SbEditor* ed, uint16_t pool_capacity,
  * boxes. Returns box slots used; *tris_used (optional) gets triangle slots used. */
 SB_API uint16_t sb_live_pool_sync2(const SbEditor* ed, uint16_t box_capacity, uint16_t tri_capacity,
                                    const SbLivePoolOps* ops, void* ctx, uint16_t* tris_used);
+
+/* Like sb_live_pool_sync2, at a match frame: in playtest, shapes with a move or spin effect are drawn (and
+ * collide) where the baked joint animation would put them: move eases out to (dx, dy) and back each period,
+ * spin turns once per period (default periods 240 and 360 frames, as stagebuilder/bake.py). Circles are the
+ * baker's 16-gon. */
+SB_API uint16_t sb_live_pool_sync_frame(const SbEditor* ed, uint16_t box_capacity, uint16_t tri_capacity,
+                                        const SbLivePoolOps* ops, void* ctx, uint16_t* tris_used, uint32_t frame);
 
 #endif /* SB_LIVE_POOL_H */
