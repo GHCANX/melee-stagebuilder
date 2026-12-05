@@ -151,6 +151,25 @@ def line_kind(dx, dy):
     return LEFT if dy > 0 else RIGHT
 
 
+def prune_spikes(pts):
+    """Drops corners where the outline doubles back on itself (a zero-area spike, as a polygon closed by walking
+    back over its first edge). A spike leaves two lines on top of each other, which catch fighters walking over
+    the corner. Repeats until none is left, so a spike several corners long goes too."""
+    pts = list(pts)
+    changed = True
+    while changed and len(pts) >= 3:
+        changed = False
+        for i in range(len(pts)):
+            a, b, c = pts[i - 1], pts[i], pts[(i + 1) % len(pts)]
+            ux, uy, vx, vy = b[0] - a[0], b[1] - a[1], c[0] - b[0], c[1] - b[1]
+            lu, lv = math.hypot(ux, uy), math.hypot(vx, vy)
+            if lu < 1e-4 or lv < 1e-4 or (abs(ux * vy - uy * vx) <= 1e-3 * lu * lv and ux * vx + uy * vy < 0):
+                del pts[i]
+                changed = True
+                break
+    return pts
+
+
 class Collision:
     """Collects per-group closed loops / chains, then lays the lines out the way coll_data wants them:
     sections by type (top, bottom, right, left, dynamic), each group's lines contiguous in each section."""
@@ -166,6 +185,7 @@ class Collision:
                 clean.append(pt)
         if len(clean) >= 2 and math.hypot(clean[0][0] - clean[-1][0], clean[0][1] - clean[-1][1]) < 1e-4:
             clean.pop()
+        clean = prune_spikes(clean)
         if len(clean) < 3:
             return None
         pts = clean

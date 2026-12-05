@@ -136,7 +136,13 @@ class SbLivePoolOps(ctypes.Structure):
         ("set_cursor_pos", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_float, ctypes.c_float, ctypes.c_bool)),
         ("set_tri_transform", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_bool)),
         ("set_slot_texture", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_uint8)),
+        ("set_slot_owner", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16)),
+        ("set_slot_depth", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_float, ctypes.c_float)),
     ]
+
+
+class SbPoolLive(ctypes.Structure):
+    _fields_ = [("frame", ctypes.c_uint32), ("hidden", ctypes.c_uint64), ("offset", (ctypes.c_float * 2) * 64)]
 
 
 ED_BUF_SIZE = 1024 * 1024  # generously sized for SbEditor (includes 16-deep undo/redo stacks)
@@ -534,8 +540,19 @@ class NativeModuleTests(unittest.TestCase):
         used, got = sync()
         self.assertEqual(used, used0 + 3)  # three edge bars, no draft
         edges = got[used0:]
-        self.assertEqual(sorted(round(e[2], 1) for e in edges), [31.5, 31.5, round(30 * 2 ** 0.5 + 1.5, 1)])
-        self.assertTrue(all(e[3] == 1.5 for e in edges))
+        # each bar is exactly as long as its edge and set inside the triangle, so neighbouring bars' outer faces
+        # meet at the corners with no lip to walk into
+        self.assertEqual(sorted(round(e[2], 1) for e in edges), [30.0, 30.0, round(30 * 2 ** 0.5, 1)])
+        self.assertTrue(all(e[3] == 4.0 for e in edges))
+        cx = sum(c[0] for c in [(x0, y0), (x0 + 30.0, y0), (x0 + 30.0, y0 + 30.0)]) / 3
+        cy = sum(c[1] for c in [(x0, y0), (x0 + 30.0, y0), (x0 + 30.0, y0 + 30.0)]) / 3
+        for e in edges:  # the outer face's midpoint is 2 units out from the bar's centre, on the triangle's edge
+            nx, ny = -math.sin(e[4]), math.cos(e[4])
+            if (cx - e[0]) * nx + (cy - e[1]) * ny > 0:
+                nx, ny = -nx, -ny
+            fx, fy = e[0] + 2.0 * nx, e[1] + 2.0 * ny
+            on_edge = (abs(fy - y0) < 0.05 or abs(fx - (x0 + 30.0)) < 0.05 or abs((fx - x0) - (fy - y0)) < 0.05)
+            self.assertTrue(on_edge, (e, fx, fy))
         self.assertFalse(slots[used][5])  # leftover slots are hidden
 
     def test_live_pool_layout_comes_from_the_baked_file(self):
@@ -693,6 +710,131 @@ class NativeModuleTests(unittest.TestCase):
         _, nt_play = sync(ed)
         self.assertEqual(nt_play, nt_before)
         _ = ops
+
+    def test_effects_and_depth_on_shapes_placed_in_game(self):
+        """Effects on shapes placed in a match reach them through the live pool: the editor's SBB2 table keys each
+        behaviour to its shape, every box slot reports the shape it belongs to, crumbled or broken shapes take no
+        slots, crumble offsets move them, and holding D-Pad Up makes the C-Stick set a shape's depth."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Live")
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        boxes, owners, depths = {}, {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, w, h, r, v))),
+            SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda *a: None),
+            SbLivePoolOps._fields_[4][1](lambda *a: None),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+            SbLivePoolOps._fields_[6][1](lambda c, tri, i, z, d: depths.__setitem__((bool(tri), i), round(d, 2))),
+        )
+
+        def sync(live=None):
+            boxes.clear(); owners.clear(); depths.clear()
+            nt = ctypes.c_uint16(0)
+            return self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt),
+                                                   ctypes.byref(live) if live is not None else None)
+
+        def step(sx=0.0, sy=0.0, cy=0.0, held=0, pressed=0):
+            inp = SbEditorInput(sx, sy, 0.0, cy, held, pressed)
+            self.lib.sb_editor_step(ed, ctypes.byref(inp))
+
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        nb = sync()
+        k = max(owners[i] for i in range(nb)) + 1  # the starter stage's shapes are 0 .. k-1
+        for _ in range(20):
+            step(sy=1.0)
+        step(pressed=SB_BTN_A)  # a solid box: shape k
+        for _ in range(4):
+            step(pressed=SB_BTN_Y)  # none -> move -> spin -> crumble -> bounce
+        nb = sync()
+        mine = [i for i in range(nb) if owners[i] == k]
+        self.assertEqual(len(mine), 1)
+        self.assertTrue(all(owners[i] == 0xFFFF for i in range(nb, 64)))
+        self.assertEqual(depths[(False, mine[0])], 20.0)  # the default depth
+
+        sbb = ctypes.create_string_buffer(4096)
+        n = self.lib.sb_editor_build_sbb2(ed, sbb, 4096)
+        entry = sbb.raw[36:36 + 36]
+        self.assertEqual(entry[0], SB_BH_BOUNCE)
+        self.assertEqual(struct.unpack(">HH", entry[2:6]), (0x8000 | k, 0x8000 | k))  # group and joint: shape k's key
+        self.assertGreater(n, 36)
+
+        # hold D-Pad Up: the C-Stick sets depth, not height
+        h_before = boxes[mine[0]][3]
+        for _ in range(10):
+            step(cy=1.0, held=SB_BTN_DUP)
+        sync()
+        mine = [i for i in owners if owners[i] == k]
+        self.assertEqual(depths[(False, mine[0])], 40.0)
+        self.assertEqual(boxes[mine[0]][3], h_before)
+        out_json = os.path.join(self.tmp, "depth_stage.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out_json.encode("utf-8")), 0)
+        with open(out_json, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["shapes"][k]["depth"], 40)
+        ed2 = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed2, out_json.encode("utf-8")), 0)
+
+        # in playtest, a gone shape takes no slots and an offset moves it; while editing both are ignored
+        live = SbPoolLive()
+        live.hidden = 1 << k
+        nb_edit = sync(live)
+        self.assertIn(k, owners.values())
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)  # playtest
+        sync(live)
+        self.assertNotIn(k, owners.values())
+        live.hidden = 0
+        live.offset[k][0], live.offset[k][1] = 3.0, -7.0
+        sync()
+        x0 = [boxes[i] for i in owners if owners[i] == k][0]
+        sync(live)
+        x1 = [boxes[i] for i in owners if owners[i] == k][0]
+        self.assertAlmostEqual(x1[0] - x0[0], 3.0, places=4)
+        self.assertAlmostEqual(x1[1] - x0[1], -7.0, places=4)
+        self.assertGreater(nb_edit, 0)
+        _ = ops
+
+    def test_live_pool_drops_doubled_back_polygon_corners(self):
+        """A polygon whose outline doubles back over itself (a zero-area spike) gets no overlapping edge bars."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Spike")
+        step = lambda **k: self.lib.sb_editor_step(ed, ctypes.byref(SbEditorInput(k.get("sx", 0.0), k.get("sy", 0.0), 0.0, 0.0, k.get("held", 0), k.get("pressed", 0))))
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        _, sync, boxes, _, _ = self._pool_recorder()
+        nb0, _ = sync(ed)
+        # a square polygon, then poke a spike in by hand: the corner list ends going up the first edge and back
+        doc_off = 4 + 4 * 156  # SbEditor: active + pad, 4 SbPlayerState
+        for _ in range(4):
+            step(pressed=SB_BTN_DRIGHT)
+        for mx, my in [(0, 0), (10, 0), (0, 10), (-10, 0)]:
+            for _ in range(abs(mx)):
+                step(sx=1.0 if mx > 0 else -1.0)
+            for _ in range(abs(my)):
+                step(sy=1.0 if my > 0 else -1.0)
+            step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_X)
+        nb1, _ = sync(ed)
+        self.assertEqual(nb1 - nb0, 4)
+        self.assertAlmostEqual(sum(boxes[i][2] for i in range(nb0, nb1)), 120.0, places=2)
+        # SbEdDoc: shape_count at +112, shapes at +356, 176 bytes each (kind +0, poly_count +44, points +48)
+        raw = bytearray(ed.raw)
+        count = struct.unpack_from("<H", raw, doc_off + 112)[0]
+        sh = doc_off + 356 + 176 * (count - 1)
+        self.assertEqual((raw[sh], raw[sh + 44]), (4, 4))
+        pts = [struct.unpack_from("<ff", raw, sh + 48 + 8 * i) for i in range(4)]
+        a, b = pts[0], pts[1]
+        spike = [a, (a[0] + (b[0] - a[0]) * 0.5, a[1] + (b[1] - a[1]) * 0.5)]  # back to A, up the first edge, closing back
+        for i, p in enumerate(spike):
+            struct.pack_into("<ff", raw, sh + 48 + 8 * (4 + i), *p)
+        raw[sh + 44] = 6
+        ctypes.memmove(ed, bytes(raw), len(raw))
+        nb2, _ = sync(ed)
+        # the spike is dropped: the bars cover the square's perimeter once (a straight edge may be split in two)
+        self.assertAlmostEqual(sum(boxes[i][2] for i in range(nb0, nb2)), 120.0, places=2)
+        _ = boxes
 
     def test_cstick_zooms_when_nothing_is_selected(self):
         """The C-Stick resizes the shape under the cursor; moving off it lets it go, and then the C-Stick zooms."""
