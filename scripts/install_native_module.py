@@ -63,6 +63,10 @@ DECOMP_PATCHES = (
      "    Camera_800311CC(30000);\n" + HOOK.format(map_id=3) + "}\n"),
 )
 
+OPTIONAL = "optional"  # a patch applied only where its anchor is found
+SLOT_LINE = ("        p[4] = (unsigned char) (i + 1); "
+             "/* PlayerInitData.slot is 1-based (0 = own index): fighter i on port i (P1, P2, ...) */\n")
+
 SHIM_PATCHES = (
     ("sourceport/game/shim/mu_boot_match.c", "rules.timer_enabled = 0",
      "    VsModeData* vs = gmVsMelee_GetVsData();\n"
@@ -87,10 +91,14 @@ SHIM_PATCHES = (
      "        p[1] = (unsigned char) (cpu[i] ? 1 : 0);\n",
      "        p[1] = (unsigned char) (cpu[i] ? 1 : 0);\n"
      "        p[2] = 99; /* max u8 stock count in Melee (99 stocks) */\n"),
-    ("sourceport/game/shim/mu_boot_match.c", "p[4] = (unsigned char) i;",
+    # PlayerInitData.slot is 1-based (0 = the player's own index; gm/gmvs.c reads port = slot - 1). Earlier
+    # versions of this patch wrote i, which put every fighter on port 1: rewrite that line where it is.
+    ("sourceport/game/shim/mu_boot_match.c", "p[4] = (unsigned char) (i + 1);",
+     "        p[4] = (unsigned char) i; /* PlayerInitData.slot: each fighter in its own port (P1, P2, ...) */\n",
+     SLOT_LINE, OPTIONAL),
+    ("sourceport/game/shim/mu_boot_match.c", "p[4] = (unsigned char) (i + 1);",
      "        p[2] = 99; /* max u8 stock count in Melee (99 stocks) */\n",
-     "        p[2] = 99; /* max u8 stock count in Melee (99 stocks) */\n"
-     "        p[4] = (unsigned char) i; /* PlayerInitData.slot: each fighter in its own port (P1, P2, ...) */\n"),
+     "        p[2] = 99; /* max u8 stock count in Melee (99 stocks) */\n" + SLOT_LINE),
     ("sourceport/game/shim/mu_boot_match.c", "mu_boot_match_auto_tick",
      None,
      "\n"
@@ -119,7 +127,7 @@ SHIM_PATCHES = (
 
 
 def apply_patches(root, patches):
-    for rel, marker, anchor, repl in patches:
+    for rel, marker, anchor, repl, *flags in patches:
         path = os.path.join(root, rel)
         if not os.path.isfile(path):
             raise SystemExit(f"error: {path} not found")
@@ -133,6 +141,8 @@ def apply_patches(root, patches):
             text = text.rstrip("\n") + "\n" + repl
         elif text.count(anchor) == 1:
             text = text.replace(anchor, repl)
+        elif OPTIONAL in flags and anchor not in text:
+            continue
         else:
             raise SystemExit(f"error: {path}: the code this patch expects is not there (or not once); "
                              f"is this a different Melee Unlocked version than the script was checked against?")

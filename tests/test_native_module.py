@@ -655,10 +655,23 @@ class NativeModuleTests(unittest.TestCase):
             self.assertIn("sb_attach_runtime(6);", snap["sourceport/extern/melee/src/melee/gr/grbattle.c"])
             self.assertIn("sb_attach_runtime(3);", snap["sourceport/extern/melee/src/melee/gr/grlast.c"])
             bm = snap["sourceport/game/shim/mu_boot_match.c"]
-            for needle in ("p[2] = 99;", "p[4] = (unsigned char) i;", "info[16] = info[17]", "rules.timer_enabled = 0",
+            self.assertEqual(bm.count("p[4] ="), 1)
+            for needle in ("p[2] = 99;", "p[4] = (unsigned char) (i + 1);", "info[16] = info[17]", "rules.timer_enabled = 0",
                            "void mu_boot_match_auto_tick(void)"):
                 self.assertIn(needle, bm)
             self.assertIn("mu_boot_match_auto_tick();", snap["sourceport/game/shim/mu_vi.c"])
+            # a tree patched by the earlier version (slot = i, every fighter on port 1) is corrected in place
+            bmp = os.path.join(d, "sourceport/game/shim/mu_boot_match.c")
+            with open(bmp) as f:
+                old = f.read().replace(inm.SLOT_LINE, "        p[4] = (unsigned char) i; /* PlayerInitData.slot: "
+                                                      "each fighter in its own port (P1, P2, ...) */\n")
+            with open(bmp, "w") as f:
+                f.write(old)
+            inm.patch_checkout(d)
+            with open(bmp) as f:
+                fixed = f.read()
+            self.assertEqual(fixed.count("p[4] ="), 1)
+            self.assertIn("p[4] = (unsigned char) (i + 1);", fixed)
 
     def test_presets_mirror_undo_redo(self):
         """Test stage presets, Mirror X, and Undo/Redo stack."""
