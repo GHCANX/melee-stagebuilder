@@ -28,6 +28,7 @@ typedef struct PoolWriter {
     uint8_t texture; /* texture of the shape being written */
     uint16_t owner;  /* shape index of the slots being written (SB_POOL_NO_OWNER: drafts, markers) */
     float z, depth;  /* the shape's depth offset and depth (towards / away from the camera) */
+    uint8_t outline_cap, outline_used, outline_verts;
 } PoolWriter;
 
 static void put_depth(PoolWriter* pw, bool tri, uint16_t slot) {
@@ -192,6 +193,46 @@ static uint8_t prune_spikes(float pts[][2], uint8_t n) {
     return n;
 }
 
+/* A solid outline as one linked collision loop: clockwise, resampled to the loop's corner count by splitting
+ * the longest edge until it fits. Returns false when no loop is free or the outline has too many corners. */
+static bool put_outline_loop(PoolWriter* pw, const float pts[][2], uint8_t n) {
+    uint8_t m = pw->outline_verts;
+    if (!pw->ops->set_outline || pw->outline_used >= pw->outline_cap || n < 3u || n > m ||
+        m > SB_POOL_MAX_OUTLINE_VERTS) {
+        return false;
+    }
+    float loop[SB_POOL_MAX_OUTLINE_VERTS][2];
+    float area = 0.0f;
+    for (uint8_t i = 0; i < n; i++) {
+        uint8_t j = (uint8_t)((i + 1u) % n);
+        area += pts[i][0] * pts[j][1] - pts[j][0] * pts[i][1];
+    }
+    for (uint8_t i = 0; i < n; i++) { /* clockwise, as the baker's loops */
+        uint8_t k = area > 0.0f ? (uint8_t)(n - 1u - i) : i;
+        loop[i][0] = pts[k][0];
+        loop[i][1] = pts[k][1];
+    }
+    uint8_t c = n;
+    while (c < m) {
+        uint8_t best = 0;
+        float bl = -1.0f;
+        for (uint8_t i = 0; i < c; i++) {
+            uint8_t j = (uint8_t)((i + 1u) % c);
+            float dx = loop[j][0] - loop[i][0], dy = loop[j][1] - loop[i][1];
+            float l = dx * dx + dy * dy;
+            if (l > bl) { bl = l; best = i; }
+        }
+        uint8_t j = (uint8_t)((best + 1u) % c);
+        float mx = (loop[best][0] + loop[j][0]) * 0.5f, my = (loop[best][1] + loop[j][1]) * 0.5f;
+        for (uint8_t k = c; k > best + 1u; k--) { loop[k][0] = loop[k - 1u][0]; loop[k][1] = loop[k - 1u][1]; }
+        loop[best + 1u][0] = mx;
+        loop[best + 1u][1] = my;
+        c++;
+    }
+    pw->ops->set_outline(pw->ctx, pw->outline_used++, &loop[0][0], m, pw->owner, true);
+    return true;
+}
+
 /* Where a move/spin shape is at this frame of playtest (bake.py / Bake.cs MoverAnim). */
 static void animate(const SbEdShape* s, uint32_t frame, float* x, float* y, float* rot) {
     if (s->behav_kind == SB_BH_MOVE) {
@@ -254,6 +295,7 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
         world[i][1] = sy + local[i][0] * sn + local[i][1] * c;
     }
     put_fill(pw, world, n);
+    if (solid && pw->tri_cap > 0u && put_outline_loop(pw, world, n)) return;
     if (solid || pw->tri_cap == 0u) put_outline_bars(pw, world, n, coll);
 }
 
@@ -274,7 +316,8 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
                                 const SbLivePoolOps* ops, void* ctx, uint16_t* tris_used, const SbPoolLive* live) {
     if (!ed || !ops) return 0u;
     PoolWriter pw = { ops, ctx, box_capacity, 0u, ops->set_tri_transform ? tri_capacity : 0u, 0u,
-                      (uint8_t)SB_POOL_EDIT_TEXTURE, SB_POOL_NO_OWNER, 0.0f, SB_POOL_DRAFT_DEPTH };
+                      (uint8_t)SB_POOL_EDIT_TEXTURE, SB_POOL_NO_OWNER, 0.0f, SB_POOL_DRAFT_DEPTH,
+                      live ? live->outlines : 0u, 0u, live ? live->outline_verts : 0u };
     if (ed->active) {
         for (uint8_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
             const SbPlayerState* pl = &ed->players[p];
@@ -314,6 +357,9 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         for (uint16_t i = pw.tri_used; i < pw.tri_cap; i++) {
             ops->set_tri_transform(ctx, i, 0.0f, -9500.0f, 1.0f, 1.0f, 0.0f, false);
         }
+    }
+    if (ops->set_outline) {
+        for (uint8_t i = pw.outline_used; i < pw.outline_cap; i++) ops->set_outline(ctx, i, NULL, 0u, SB_POOL_NO_OWNER, false);
     }
     if (ops->set_cursor_pos) {
         for (uint8_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
