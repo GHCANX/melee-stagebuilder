@@ -275,8 +275,13 @@ static class Bake
         //   box slots   unit cubes (1 x 1 x 12), each linked to its plan collision group (a dynamic unit square)
         //   tri slots   unit right-triangle prisms (corner at the origin, legs along +x and +y), drawn only
         //   cursor      a bright unlit yellow marker
-        //   info        an empty hidden joint whose translation is (box slots, tri slots, 1): the native module
-        //               finds the pool by counting back from it (native/stagebuilder/mu_gr_stagebuilder.c)
+        //   palette     a hidden joint holding one DObj per bank texture (stagedoc TEXTURES order): the native
+        //               module copies a texture's image into a slot's own TObj when a shape's texture changes
+        //   info        an empty hidden joint whose translation is (box slots, tri slots, 2): the native module
+        //               finds the pool by counting back from it (native/stagebuilder/mu_gr_stagebuilder.c);
+        //               z = 2 marks this layout (z = 1 was the layout without the palette)
+        // Every slot has its own MObj and TObj (sharing the bank image data), so the native module can give each
+        // slot its own texture and tile it by the slot's size.
         // Pool joints start 9500 units below the stage, so their collision is out of play until the editor moves
         // them (and stays there on a Melee Unlocked without the native module).
         var pool = plan.GetProperty("live_pool");
@@ -287,14 +292,12 @@ static class Bake
         var unitTris = new List<GX_Vertex>();
         Kit.AddBox(unitTris, -0.5f, 0.5f, -0.5f, 0.5f, -6f, 6f);
         var unitPobj = Parts.Mesh(gen, unitTris);
-        var poolMobj = Parts.Mobj(bank[9]); // checker texture for high visibility while editing
-        poolMobj.Material.DiffuseColor = System.Drawing.Color.FromArgb(255, 110, 210, 255);
-        poolMobj.Material.AmbientColor = System.Drawing.Color.FromArgb(255, 90, 170, 210);
+        HSD_MOBJ SlotMobj() => Parts.Mobj(Textures.Share(bank[9])); // checker until the native module sets it
         for (int s = 0; s < boxSlots; s++)
         {
             var pj = Joint(0, PoolParkY, 0);
             pj.Flags |= JOBJ_FLAG.HIDDEN;
-            pj.Dobj = new HSD_DOBJ { Mobj = poolMobj, Pobj = unitPobj };
+            pj.Dobj = new HSD_DOBJ { Mobj = SlotMobj(), Pobj = unitPobj };
             parents.Add(pj);
             parentAnims.Add(new HSD_AnimJoint());
             links.Add((poolGroups[s], poolBase + s));
@@ -304,7 +307,7 @@ static class Bake
         {
             var tj = Joint(0, PoolParkY, 0);
             tj.Flags |= JOBJ_FLAG.HIDDEN;
-            tj.Dobj = new HSD_DOBJ { Mobj = poolMobj, Pobj = triPobj };
+            tj.Dobj = new HSD_DOBJ { Mobj = SlotMobj(), Pobj = triPobj };
             parents.Add(tj);
             parentAnims.Add(new HSD_AnimJoint());
         }
@@ -319,7 +322,12 @@ static class Bake
         curJ.Dobj = new HSD_DOBJ { Mobj = curMobj, Pobj = Parts.Mesh(gen, curTris) };
         parents.Add(curJ);
         parentAnims.Add(new HSD_AnimJoint());
-        var info = Joint(boxSlots, triSlots, 1f);
+        var palette = Joint(0, PoolParkY, 0);
+        palette.Flags |= JOBJ_FLAG.HIDDEN;
+        ChainDobjs(palette, bank.Select(t => new HSD_DOBJ { Mobj = Parts.Mobj(t), Pobj = triPobj }));
+        parents.Add(palette);
+        parentAnims.Add(new HSD_AnimJoint());
+        var info = Joint(boxSlots, triSlots, 2f);
         info.Flags |= JOBJ_FLAG.HIDDEN;
         parents.Add(info);
         parentAnims.Add(new HSD_AnimJoint());
@@ -328,7 +336,7 @@ static class Bake
         for (int k = 0; k < parentAnims.Count - 1; k++) parentAnims[k].Next = parentAnims[k + 1];
         rootAnim.Child = parentAnims[0];
         var group = Group(root, rootAnim, links);
-        int expected = poolBase + boxSlots + triSlots + 2;
+        int expected = poolBase + boxSlots + triSlots + 3;
         if (root.TreeList.Count != expected) throw new Exception("mover joint layout");
         return group;
     }

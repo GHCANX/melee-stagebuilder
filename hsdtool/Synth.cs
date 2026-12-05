@@ -107,10 +107,13 @@ static class Synth
         var tl = mg6.RootNode.TreeList;
         for (int k = 0; k < moverLinks && k < links.Length; k++)
             Check(links[k].JOBJIndex < tl.Count && (links[k].JOBJIndex % 2) == 0, $"link joint {links[k].JOBJIndex}");
-        // live pool: [box slots][tri slots][cursor][info]; info's translation names the slot counts
+        // live pool: [box slots][tri slots][cursor][palette][info]; info's translation names the slot counts
         var infoJ = tl[tl.Count - 1];
-        Check((int)infoJ.TX == boxSlots && (int)infoJ.TY == triSlots, "live pool info joint");
-        int poolBase = tl.Count - 2 - triSlots - boxSlots;
+        Check((int)infoJ.TX == boxSlots && (int)infoJ.TY == triSlots && (int)infoJ.TZ == 2, "live pool info joint");
+        int palDobjs = 0;
+        for (var d = tl[tl.Count - 2].Dobj; d != null; d = d.Next) palDobjs++;
+        Check(palDobjs == 16, "live pool texture palette");
+        int poolBase = tl.Count - 3 - triSlots - boxSlots;
         for (int s2 = 0; s2 < poolGroups.Length && moverLinks + s2 < links.Length; s2++)
         {
             var l = links[moverLinks + s2];
