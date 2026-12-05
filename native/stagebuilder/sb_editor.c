@@ -1089,7 +1089,7 @@ int sb_editor_hud_text_for_player(const SbEditor* ed, uint8_t local_port, char* 
             "Left Stick: Move   C-Stick: Resize   L or R: Rotate\n"
             "X: Solidity   Y: Effect   D-Pad Down: Texture\n"
             "Hold L and X: Mirror   B: Delete Shape\n"
-            "A: Drop or Grab   L+R+D-Pad Up: Playtest",
+            "A: Drop or Grab   Hold L and R, D-Pad Up: Playtest",
             (unsigned)(local_port + 1u), tool_name,
             pl->sel_index + 1, k_kinds[s->kind % 5u], k_solidity[s->solidity % 3u],
             k_textures[s->texture % 16u], s->w, s->h, s->rot_deg, k_behaviours[s->behav_kind % 7u]);
@@ -1099,8 +1099,8 @@ int sb_editor_hud_text_for_player(const SbEditor* ed, uint8_t local_port, char* 
         "Stage: %u Shapes   %u Props   %u Objects\n"
         "Left Stick: Move Crosshair   A: Place or Grab\n"
         "D-Pad Left or Right: Change Tool   Z: Grid Snap\n"
-        "Hold Z and D-Pad Up: Stage or Preset Menu\n"
-        "L+R+D-Pad Up: Playtest   Hold Z and L or R: Undo/Redo",
+        "Hold Z and D-Pad Up: Menus   Hold Z and L or R: Undo or Redo\n"
+        "Hold L and R, D-Pad Up: Playtest",
         (unsigned)(local_port + 1u), tool_name, pl->cursor_x, pl->cursor_y, pl->snap ? "ON" : "OFF",
         ed->doc.shape_count, ed->doc.prop_count, ed->doc.obj_count);
 }

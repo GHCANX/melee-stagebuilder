@@ -527,6 +527,27 @@ class NativeModuleTests(unittest.TestCase):
         self.assertEqual(cs, c)
         self.assertNotIn('"X"', src)  # the yellow cursor joint is the only crosshair
 
+    def test_hud_text_fits_the_in_game_text_box(self):
+        """The in-game HUD shows at most 6 lines, and SisLib eats '+', '[' and ']'."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Hud")
+        buf = ctypes.create_string_buffer(512)
+
+        def step(pressed=0, held=0):
+            inp = SbEditorInput(0.0, 0.0, 0.0, 0.0, held, pressed)
+            self.lib.sb_editor_step(ed, ctypes.byref(inp))
+
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        texts = []
+        for _ in range(6):  # every tool, with and without a selection
+            self.lib.sb_editor_hud_text_for_player(ed, 0, buf, 512)
+            texts.append(buf.value.decode())
+            step(pressed=SB_BTN_DRIGHT)
+        for t in texts:
+            self.assertLessEqual(len(t.split("\n")), 6, t)
+            body = t.split("\n", 1)[1]
+            self.assertNotIn("+", body, t)
+
     def test_presets_mirror_undo_redo(self):
         """Test stage presets, Mirror X, and Undo/Redo stack."""
         ed = ctypes.create_string_buffer(ED_BUF_SIZE)
