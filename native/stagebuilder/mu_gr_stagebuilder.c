@@ -639,6 +639,11 @@ static void sb_drop_fighters_from_group(uint16_t g) {
         if (mpJointFromLine(fp->coll_data.floor.index) != (int)g) continue;
         ftCo_Fall_Enter(fg);
     }
+    /* Fall alone is not enough: the lines have not moved yet this frame, so the fighter would land straight
+     * back on them and then ride them down. Hidden lines are skipped by the landing check; the group's next
+     * mpJoint update moves them and unhides them, since its joint stays visible. */
+    CollJoint* joints = mpGetGroundCollJoint();
+    if (joints && joints[g].inner) mpJointHide(g);
 }
 
 static void pool_set_slot_owner(void* ctx, uint16_t slot, uint16_t shape) {
