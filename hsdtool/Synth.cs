@@ -96,10 +96,26 @@ static class Synth
         int moverIdx = plan.GetProperty("host").GetString() == "finaldestination" ? 3 : 6;
         var mg6 = mgs[moverIdx];
         var links = mg6.CollisionLinks?.Array ?? Array.Empty<SBM_Map_GOBJ_CollisionLink>();
-        int expectLinks = plan.GetProperty("movers").EnumerateArray().Sum(m => m.GetProperty("groups").GetArrayLength());
-        Check(links.Length == expectLinks && mg6.CollisionLinkCount == expectLinks, $"mover links {links.Length} (want {expectLinks})");
+        int moverLinks = plan.GetProperty("movers").EnumerateArray().Sum(m => m.GetProperty("groups").GetArrayLength());
+        var pool = plan.GetProperty("live_pool");
+        var poolGroups = pool.GetProperty("groups").EnumerateArray().Select(g => g.GetInt32()).ToArray();
+        int boxSlots = pool.GetProperty("box_slots").GetInt32(), triSlots = pool.GetProperty("tri_slots").GetInt32();
+        int expectLinks = moverLinks + poolGroups.Length;
+        // HSDRaw sizes the array from the gap to the next struct, so it can read back longer: trust the count
+        Check(mg6.CollisionLinkCount == expectLinks && links.Length >= expectLinks,
+              $"mover links {mg6.CollisionLinkCount}/{links.Length} (want {expectLinks})");
         var tl = mg6.RootNode.TreeList;
-        foreach (var l in links) Check(l.JOBJIndex < tl.Count && (l.JOBJIndex % 2) == 0, $"link joint {l.JOBJIndex}");
+        for (int k = 0; k < moverLinks && k < links.Length; k++)
+            Check(links[k].JOBJIndex < tl.Count && (links[k].JOBJIndex % 2) == 0, $"link joint {links[k].JOBJIndex}");
+        // live pool: [box slots][tri slots][cursor][info]; info's translation names the slot counts
+        var infoJ = tl[tl.Count - 1];
+        Check((int)infoJ.TX == boxSlots && (int)infoJ.TY == triSlots, "live pool info joint");
+        int poolBase = tl.Count - 2 - triSlots - boxSlots;
+        for (int s2 = 0; s2 < poolGroups.Length && moverLinks + s2 < links.Length; s2++)
+        {
+            var l = links[moverLinks + s2];
+            Check(l.CollisionIndex == poolGroups[s2] && l.JOBJIndex == poolBase + s2, $"live pool link {s2}");
+        }
         Check(mg6.Lights != null && mg6.Lights.Array.Length == 1, "group 6 keeps its lights");
         var loops = mg6._s.GetReference<HSDAccessor>(0x28);
         Check(hasAnimMover == (loops != null && loops._s.GetByte(0) == 1), "anim_loops");

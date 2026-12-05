@@ -121,7 +121,7 @@ const ITEMS = ["capsule","crate","barrel","egg","party_ball","barrel_cannon","bo
   "tomato","starman","bat","beam_sword","parasol","green_shell","red_shell","ray_gun","freezie","food",
   "mine","flipper","super_scope","star_rod","lips_stick","fan","fire_flower","mushroom",
   "poison_mushroom","hammer","warp_star","screw_attack","bunny_hood","metal_box","cloaking_device","poke_ball"];
-const MAX_LINES = 1535;
+const MAX_LINES = 1535 - 4 * 48;  // Melee's 1,535 minus the in-game editor's live pool (stagebuilder/bake.py LIVE_POOL_LINES)
 
 const STARTER = {
   name: "My Stage", host: "battlefield", backgrounds: ["sky"], music: "battlefield", light: "day",
@@ -320,7 +320,7 @@ function warnings() {
   if (doc.camera_distance && !(20 <= doc.camera_distance[0] && doc.camera_distance[0] < doc.camera_distance[1] && doc.camera_distance[1] <= 20000))
     w.push("Camera zoom range must satisfy 20 <= min < max <= 20000.");
   const n = lineCount();
-  if (n > MAX_LINES) w.push(`${n} collision lines: Melee allows ${MAX_LINES}.`);
+  if (n > MAX_LINES) w.push(`${n} collision lines: the budget is ${MAX_LINES} (Melee's 1,535 minus 192 kept for the in-game editor).`);
   return w;
 }
 

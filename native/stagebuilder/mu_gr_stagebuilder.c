@@ -44,12 +44,16 @@
 #include <sysdolphin/baselib/sislib.h>
 
 #define SB_HUD_MAX_LINES 6
-#define SB_LIVE_POOL_SLOTS 48 /* must match LivePoolSlots in hsdtool/Bake.cs */
+#define SB_POOL_MAX_SLOTS 128 /* sanity bound for the slot counts read from the info joint */
 
 typedef struct SbRuntimeCtx {
     HSD_GObj*    mover_gobj;   /* map gobj 6 (BF) / 3 (FD): movers, crumble/breakable joints, object anchors, live pool */
-    uint16_t     live_pool_base;
+    uint16_t     live_pool_base;   /* first box slot joint */
+    uint16_t     box_slots;
+    uint16_t     tri_pool_base;    /* first triangle slot joint */
+    uint16_t     tri_slots;
     uint16_t     cursor_jobj_idx;
+    bool         pool_synced;
     CmSubject*   cam_subject;
     HSD_Text*    title_text;
     int          text_canvas;
@@ -264,13 +268,27 @@ static uint16_t sb_count_joints(HSD_GObj* gobj) {
 
 static void pool_set_slot_transform(void* ctx, uint16_t slot, float x, float y, float w, float h, float rot_rad, bool visible) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
-    if (rc->live_pool_base == SB_NO_INDEX || slot >= SB_LIVE_POOL_SLOTS) return;
+    if (rc->live_pool_base == SB_NO_INDEX || slot >= rc->box_slots) return;
     HSD_JObj* j = sb_get_joint(rc->mover_gobj, (uint16_t)(rc->live_pool_base + slot));
     if (!j) return;
     HSD_JObjSetTranslateX(j, x);
     HSD_JObjSetTranslateY(j, y);
-    HSD_JObjSetScaleX(j, w > 1.0f ? w : 1.0f);
-    HSD_JObjSetScaleY(j, h > 1.0f ? h : 1.0f);
+    HSD_JObjSetScaleX(j, w > 0.05f ? w : 0.05f);
+    HSD_JObjSetScaleY(j, h > 0.05f ? h : 0.05f);
+    HSD_JObjSetRotationZ(j, rot_rad);
+    if (visible) HSD_JObjClearFlags(j, JOBJ_HIDDEN);
+    else HSD_JObjSetFlags(j, JOBJ_HIDDEN);
+}
+
+static void pool_set_tri_transform(void* ctx, uint16_t slot, float x, float y, float sx, float sy, float rot_rad, bool visible) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (rc->tri_pool_base == SB_NO_INDEX || slot >= rc->tri_slots) return;
+    HSD_JObj* j = sb_get_joint(rc->mover_gobj, (uint16_t)(rc->tri_pool_base + slot));
+    if (!j) return;
+    HSD_JObjSetTranslateX(j, x);
+    HSD_JObjSetTranslateY(j, y);
+    HSD_JObjSetScaleX(j, sx > 0.05f ? sx : 0.05f);
+    HSD_JObjSetScaleY(j, sy > 0.05f ? sy : 0.05f);
     HSD_JObjSetRotationZ(j, rot_rad);
     if (visible) HSD_JObjClearFlags(j, JOBJ_HIDDEN);
     else HSD_JObjSetFlags(j, JOBJ_HIDDEN);
@@ -313,8 +331,9 @@ static void host_update_editor_camera(SbRuntimeCtx* rc, float cx, float cy, bool
 }
 
 static void pool_set_slot_coll_enabled(void* ctx, uint16_t slot, bool enabled) {
-    /* Do not hide baked stage collision groups while editing; crumble/breakable behaviours
-     * manage their own collision groups through host_set_group_enabled directly. */
+    /* Each box slot's collision square is linked to its joint, so it moves, scales and turns with the cube
+     * (dynamic lines are re-sorted every frame). Unused slots sit 9500 units below the stage, decoration is
+     * drawn with triangle slots, and fighters are frozen while editing: nothing needs switching off. */
     (void)ctx; (void)slot; (void)enabled;
 }
 
@@ -322,11 +341,24 @@ static const SbLivePoolOps k_pool_ops = {
     .set_slot_transform    = pool_set_slot_transform,
     .set_slot_coll_enabled = pool_set_slot_coll_enabled,
     .set_cursor_pos        = NULL,
+    .set_tri_transform     = pool_set_tri_transform,
 };
+
+static void sb_pool_sync(SbRuntimeCtx* rc) {
+    sb_live_pool_sync2(&rc->editor, rc->box_slots, rc->tri_slots, &k_pool_ops, rc, NULL);
+    rc->pool_synced = true;
+}
 
 static void sb_proc(HSD_GObj* gobj) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)gobj->user_data;
     if (!rc) return;
+    if (!rc->pool_synced) sb_pool_sync(rc); /* shapes loaded from ingame_stage.json show from the first frame */
+    {
+        /* Stage testing has no use for the match clock, and it sits over the editor's menu: keep it hidden
+         * (NULL-safe, and ifTime_UpdateTimers does not clear the flag again). */
+        extern void ifTime_HideTimers(void);
+        ifTime_HideTimers();
+    }
 
     /* Feed all 4 player controllers deterministically in port order (rollback-safe online). */
     SbEditorInput inputs[SB_ED_MAX_PLAYERS];
@@ -366,7 +398,7 @@ static void sb_proc(HSD_GObj* gobj) {
         float cx = rc->editor.players[s_local_port].cursor_x;
         float cy = rc->editor.players[s_local_port].cursor_y;
         host_update_editor_camera(rc, cx, cy, true);
-        sb_live_pool_sync(&rc->editor, SB_LIVE_POOL_SLOTS, &k_pool_ops, rc);
+        sb_pool_sync(rc);
         host_update_cursor_3d(rc, cx, cy, true);
         return;
     }
@@ -376,11 +408,14 @@ static void sb_proc(HSD_GObj* gobj) {
         host_update_editor_camera(rc, 0.0f, 0.0f, false);
         host_update_cursor_3d(rc, 0.0f, 0.0f, false);
         host_update_title_card(rc, "", 0, false);
-        sb_live_pool_sync(&rc->editor, SB_LIVE_POOL_SLOTS, &k_pool_ops, rc);
+        sb_pool_sync(rc);
         sb_editor_save_json(&rc->editor, "Mods/StageBuilder/ingame_stage.json");
         uint8_t sbb_buf[4096];
         int n = sb_editor_build_sbb2(&rc->editor, sbb_buf, sizeof(sbb_buf));
-        if (n > 0) sb_load_table(&rc->state, sbb_buf, (uint32_t)n);
+        if (n > 0) {
+            sb_load_table(&rc->state, sbb_buf, (uint32_t)n);
+            rc->state.title_age = SB_TITLE_DURATION; /* the title card plays at match start, not after each edit */
+        }
     }
 
     SbFighterSnapshot snaps[SB_MAX_FIGHTERS];
@@ -425,6 +460,7 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
     memset(rc, 0, sizeof(*rc));
     rc->text_canvas = -1;
     rc->live_pool_base = SB_NO_INDEX;
+    rc->tri_pool_base = SB_NO_INDEX;
     rc->cursor_jobj_idx = SB_NO_INDEX;
     if (sb_editor_load_json(&rc->editor, "Mods/StageBuilder/ingame_stage.json") < 0) {
         sb_editor_init(&rc->editor, "Stage Builder");
@@ -438,14 +474,25 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
         if (gp && gp->map_id == mover_map_id) { rc->mover_gobj = g; break; }
     }
     if (rc->mover_gobj) {
+        /* hsdtool ends map gobj 6/3 with [box slots][triangle slots][cursor][info]; the info joint's
+         * translation is (box slots, triangle slots, 1). */
         uint16_t nj = sb_count_joints(rc->mover_gobj);
-        if (nj >= (uint16_t)(1 + SB_LIVE_POOL_SLOTS + 1)) {
-            rc->live_pool_base = (uint16_t)(nj - (SB_LIVE_POOL_SLOTS + 1));
-            rc->cursor_jobj_idx = (uint16_t)(nj - 1);
+        HSD_JObj* info = nj >= 3u ? sb_get_joint(rc->mover_gobj, (uint16_t)(nj - 1u)) : NULL;
+        if (info) {
+            float bx = info->translate.x, ty = info->translate.y, tz = info->translate.z;
+            uint16_t nb = (uint16_t)(bx + 0.5f), nt = (uint16_t)(ty + 0.5f);
+            if (tz > 0.5f && tz < 1.5f && nb <= SB_POOL_MAX_SLOTS && nt <= SB_POOL_MAX_SLOTS &&
+                nj >= (uint16_t)(1u + nb + nt + 2u)) {
+                rc->box_slots = nb;
+                rc->tri_slots = nt;
+                rc->cursor_jobj_idx = (uint16_t)(nj - 2u);
+                rc->tri_pool_base = (uint16_t)(rc->cursor_jobj_idx - nt);
+                rc->live_pool_base = (uint16_t)(rc->tri_pool_base - nb);
+            }
         }
-        OSReport("sb_attach: mover_gobj=%p joints=%u pool=%u cursor=%u\n",
-                 (void*)rc->mover_gobj, (unsigned)nj,
-                 (unsigned)rc->live_pool_base, (unsigned)rc->cursor_jobj_idx);
+        OSReport("sb_attach: mover_gobj=%p joints=%u boxes=%u@%u tris=%u@%u cursor=%u\n",
+                 (void*)rc->mover_gobj, (unsigned)nj, (unsigned)rc->box_slots, (unsigned)rc->live_pool_base,
+                 (unsigned)rc->tri_slots, (unsigned)rc->tri_pool_base, (unsigned)rc->cursor_jobj_idx);
     } else {
         OSReport("sb_attach: mover_gobj NOT FOUND (map_id=%d)\n", mover_map_id);
     }

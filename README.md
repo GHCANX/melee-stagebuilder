@@ -50,8 +50,9 @@ Or run the local browser bridge for one-click **Bake Now** / **Bake & Launch** r
 `--launch` and **Bake & Launch** go straight into a 2-player VS match on the stage (two Foxes; your
 controllers take over half a second in), with no menus to click through. Pass `--menu` to start on the main
 menu instead. With a game library built with the native module (see below), add
-`--game-dll path/to/melee_game.so` and the in-game editor is attached when the match starts; toggle it with
-**L + R + D-Pad Up**. The library must be built from the same Melee Unlocked version as the install.
+`--game-dll path/to/melee_game.so`: the match then starts by itself with 99 stocks and no clock, and opens in
+the in-game editor (toggle it with **L + R + D-Pad Up**). The library must be built from the same Melee Unlocked
+version as the install.
 
 Both **Battlefield (`GrNBa.dat`)** and **Final Destination (`GrNLa.dat`)** are supported as host stages.
 

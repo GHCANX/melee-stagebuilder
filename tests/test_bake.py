@@ -74,7 +74,7 @@ class CollisionLayout(unittest.TestCase):
     def test_box_lines(self):
         plan, _ = bake.plan(doc(shapes=[dict(kind="box", x=0, y=-10, w=100, h=20, ledges=True)]))
         lines = plan["collision"]["lines"]
-        box = [ln for ln in lines if plan["collision"]["vertices"][ln["v1"]][1] > -1000]
+        box = [ln for ln in lines if plan["collision"]["vertices"][ln["v1"]][1] > -1000 and not ln["phys"] & bake.DYN]
         self.assertEqual(len(box), 4)
         self.assertEqual(sorted(ln["phys"] for ln in box), sorted([bake.TOP, bake.BOTTOM, bake.LEFT, bake.RIGHT]))
         top = next(ln for ln in box if ln["phys"] == bake.TOP)
@@ -194,7 +194,8 @@ class Format(unittest.TestCase):
         pts = [[-30, 0], [30, 0], [30, 20], [30, 20], [-30, 20]]
         plan, _ = bake.plan(doc(shapes=[dict(kind="polygon", x=0, y=0, points=pts)]))
         # 4 unique edges + 1 dummy floor
-        self.assertEqual(plan["stats"]["lines"], 5)
+        self.assertEqual(plan["stats"]["stage_lines"], 5)
+        self.assertEqual(plan["stats"]["pool_lines"], bake.LIVE_POOL_LINES)
 
     def test_mover_period_clamped_to_at_least_two(self):
         plan, _ = bake.plan(doc(shapes=[
@@ -258,21 +259,23 @@ class Format(unittest.TestCase):
         self.assertNotIn("--match", cmd)
         self.assertNotIn("--script", cmd)
         self.assertEqual(env, {"MELEE_GAME_DLL": os.path.abspath("/b/melee_game.so")})
-        cmd, _ = mu_export.launch_command("/mu/melee_source", "melee.iso", "out/files", game_dll="/b/g.so", env={})
+        cmd, env = mu_export.launch_command("/mu/melee_source", "melee.iso", "out/files", game_dll="/b/g.so", env={})
         self.assertEqual(cmd[cmd.index("--script") + 1], mu_export.BOOT_EDITOR_SCRIPT)
+        self.assertEqual(cmd[cmd.index("--match") + 1], "31:2:2")  # a stock match needs two entrants
+        self.assertEqual(env, {"MELEE_GAME_DLL": os.path.abspath("/b/g.so")})  # the library boots by itself
 
     def test_boot_script_syntax(self):
         import re
         import mu_export
         tok = r"(A|B|X|Y|Z|L|R|START|DU|DD|DL|DR|p=[1-6]|[sc][xy]=-?\d+|[lr]=\d+)"
-        for path, release in ((mu_export.BOOT_SCRIPT, "@release 30"), (mu_export.BOOT_EDITOR_SCRIPT, "@release 120")):
+        for path, release in ((mu_export.BOOT_SCRIPT, "@release 30"), (mu_export.BOOT_EDITOR_SCRIPT, "@release 60")):
             with open(path) as f:
                 lines = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
-            for ln in lines:
-                self.assertRegex(ln, rf"^(@(release|scene|match|matchrt|loop) [\d:]+|\d+([ +]{tok})*)$")
+            for ln in lines:  # tokens are space-separated: Melee Unlocked does not parse '+'
+                self.assertRegex(ln, rf"^(@(release|scene|loop) [\d:]+|@(match|matchrt)|\d+( {tok})*)$")
             self.assertIn(release, lines)
         with open(mu_export.BOOT_EDITOR_SCRIPT) as f:
-            self.assertIn("L+R+DU", f.read())
+            self.assertIn("L R DU", f.read())
 
     def test_mu_version(self):
         import tempfile
