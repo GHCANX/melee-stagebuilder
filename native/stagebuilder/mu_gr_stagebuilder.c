@@ -665,8 +665,8 @@ static void pool_set_outline(void* ctx, uint8_t idx, const float* xy, uint8_t m,
             x = cosf(a);
             y = -9500.0f + sinf(a);
         }
-        verts[mj->vtx_start + i].base_pos.x = x;
-        verts[mj->vtx_start + i].base_pos.y = y;
+        verts[mj->vtx_start + i].x0 = x; /* untransformed (file) position */
+        verts[mj->vtx_start + i].x4 = y;
         if (x < lo_x) lo_x = x;
         if (x > hi_x) hi_x = x;
         if (y < lo_y) lo_y = y;
