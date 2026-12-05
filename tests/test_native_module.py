@@ -138,11 +138,14 @@ class SbLivePoolOps(ctypes.Structure):
         ("set_slot_texture", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_uint8)),
         ("set_slot_owner", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16)),
         ("set_slot_depth", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_float, ctypes.c_float)),
+        ("set_outline", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint8, ctypes.POINTER(ctypes.c_float), ctypes.c_uint8,
+                                         ctypes.c_uint16, ctypes.c_bool)),
     ]
 
 
 class SbPoolLive(ctypes.Structure):
-    _fields_ = [("frame", ctypes.c_uint32), ("hidden", ctypes.c_uint64), ("offset", (ctypes.c_float * 2) * 64)]
+    _fields_ = [("frame", ctypes.c_uint32), ("hidden", ctypes.c_uint64), ("offset", (ctypes.c_float * 2) * 64),
+                ("outlines", ctypes.c_uint8), ("outline_verts", ctypes.c_uint8)]
 
 
 ED_BUF_SIZE = 1024 * 1024  # generously sized for SbEditor (includes 16-deep undo/redo stacks)
@@ -795,6 +798,56 @@ class NativeModuleTests(unittest.TestCase):
         self.assertAlmostEqual(x1[0] - x0[0], 3.0, places=4)
         self.assertAlmostEqual(x1[1] - x0[1], -7.0, places=4)
         self.assertGreater(nb_edit, 0)
+        _ = ops
+
+    def test_solid_outlines_use_linked_collision_loops(self):
+        """With outline loops from the baked file, a solid wedge's collision is one clockwise loop of the loop's
+        corner count (edges split to fit, none zero length) owned by the shape, instead of separate edge bars."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Loops")
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        loops, owners = {}, {}
+
+        def on_outline(c, idx, xy, m, shape, visible):
+            loops[idx] = ([(xy[2 * i], xy[2 * i + 1]) for i in range(m)] if visible else None, shape)
+
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda *a: None), SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None), SbLivePoolOps._fields_[3][1](lambda *a: None),
+            SbLivePoolOps._fields_[4][1](lambda *a: None),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+            SbLivePoolOps._fields_[6][1](lambda *a: None),
+            SbLivePoolOps._fields_[7][1](on_outline),
+        )
+        live = SbPoolLive()
+        live.outlines, live.outline_verts = 6, 16
+
+        def sync():
+            loops.clear(); owners.clear()
+            nt = ctypes.c_uint16(0)
+            return self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+
+        step = lambda **k: self.lib.sb_editor_step(ed, ctypes.byref(SbEditorInput(0.0, k.get("sy", 0.0), 0.0, 0.0, k.get("held", 0), k.get("pressed", 0))))
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        nb0 = sync()
+        k = max(owners[i] for i in range(nb0)) + 1
+        for _ in range(20):
+            step(sy=1.0)
+        step(pressed=SB_BTN_DRIGHT)  # wedge
+        step(pressed=SB_BTN_A)
+        nb = sync()
+        self.assertEqual(nb, nb0)  # no edge bars for the wedge
+        pts, shape = loops[0]
+        self.assertEqual(shape, k)
+        self.assertEqual(len(pts), 16)
+        area = sum(pts[i][0] * pts[(i + 1) % 16][1] - pts[(i + 1) % 16][0] * pts[i][1] for i in range(16)) / 2
+        self.assertAlmostEqual(area, -0.5 * 40 * 20, places=2)  # clockwise, the wedge's area
+        for i in range(16):
+            j = (i + 1) % 16
+            self.assertGreater(math.hypot(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1]), 0.1)
+        self.assertTrue(all(loops[i][0] is None for i in range(1, 6)))  # the rest parked
         _ = ops
 
     def test_live_pool_drops_doubled_back_polygon_corners(self):
