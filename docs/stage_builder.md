@@ -119,17 +119,33 @@ budget is the only limit: shapes, props and polygon points are no longer capped 
 
 ## Melee Unlocked features this uses
 
-Sources: the repository's `docs/cosmetic-imports.md`, `docs/native-mod-imports.md`,
+Sources: the repository's `docs/cosmetic-imports.md`, `port/runtime/host/stage_floor_fit.h`, `docs/native-mod-imports.md`,
 `port/runtime/host/cosmetic_mods.cpp`, `mod_scan.cpp`, `source_mod_overlay.cpp` and `port/app/source_host.cpp`.
+
+Checked against Melee Unlocked 1.0.57 (December 2026), on a Linux install loading an exported stage with
+`--mod-dir`.
 
 - **Stage imports.** *Mods > Import / Refresh* takes a zip with a stage DAT and maps it to a disc file by the
   token in its name. The import shows as the DAT's stem, so `Sky Gears (GrNBa).dat` shows as "Sky Gears
-  (GrNBa)". A PNG in the zip, preferably named `screenshot_0`, becomes the preview. Several imports per stage
-  can be installed and chosen in Mods, and *Random installed stage skin each match* rotates them. Imports
-  never touch the ISO, and *Restore Vanilla* undoes them. A replacement that changes gameplay stays offline,
-  and online matches read the clean file.
-- **Files packs.** `--mod-dir DIR` overlays the files under `DIR` at their disc paths. `Mods/Files` next to the
-  game is loaded the same way automatically. Each file can be up to 64 MiB, up to 512 MiB in all.
+  (GrNBa)". A PNG in the zip, preferably named `screenshot_0`, becomes the preview. `mod.json` is read for
+  `name` only; other keys are ignored. Several imports per stage can be installed and chosen in Mods, and
+  *Random installed stage skin each match* rotates them. Imports never touch the ISO, and *Restore Vanilla*
+  undoes them.
+- **Online forms (1.0.57).** Earlier versions kept a replacement that changes gameplay offline, and online
+  matches read the clean file. 1.0.57 instead builds an "online form" of every stage skin
+  (`cosmetic_mods.cpp` `stage_online_form`): the original stage's collision and gameplay, with the skin's
+  models grafted or drawn over it. It checks whether the skin draws its floors on the original's floor lines
+  (`stage_floor_fit.h`) and moves platforms onto real floors where it can. When it cannot, the form is still
+  used ("no skin is held back"), and the log says `the skin draws floor N away from its collision`. A built
+  stage almost always lands there, because its floors are not Battlefield's. So online, Unranked, Teams and
+  Party show the built stage over Battlefield's gameplay; Direct with *Mods in Direct* uses the whole stage.
+- **Files packs.** `--mod-dir DIR` overlays the files under `DIR` at their disc paths. `Mods/Files` beside the
+  game (relative to its working folder) is loaded the same way automatically, except in YouGame mode. Each
+  file can be up to 64 MiB, up to 512 MiB in all. 1.0.57 gives a files pack the same online form: the log
+  reads `every file these mods change is a look`, and opponents need no same files.
+- **Launcher and game binary.** Linux and Windows installs have a launcher (`MeleeUnlocked`) beside the game
+  binary (`melee_source`, `melee_source_compat` for processors without AVX2). The game binary takes `--iso`
+  and `--mod-dir`; `mu_export.py --launch` resolves a launcher path or folder to it.
 - **m-ex discs.** A disc with `MxDt.dat` is detected as m-ex and plays on both engines. The Source Port loads
   its files and builds a native row for each added stage (`sourceport/game/shim/mu_mex_stage.c`). It matches
   every callback and table word of the row against the retail rows. A row whose words all name retail code
