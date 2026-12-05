@@ -165,7 +165,38 @@ typedef struct SbPlayerState {
     float    cursor_x;
     float    cursor_y;
     float    poly_draft[SB_ED_MAX_POLY_PTS][2];
+    float    zoom;         /* editor camera framing scale: 1 = default, larger = further out (C-Stick) */
 } SbPlayerState;
+
+#define SB_ED_ZOOM_MIN 0.5f
+#define SB_ED_ZOOM_MAX 4.0f
+
+/* Structured HUD: a title line, then up to SB_HUD_ROWS rows of SB_HUD_COLS entries. Each entry is up to three
+ * button glyphs (drawn as the controller's own coloured shapes in-game) and a short label. An entry with no
+ * glyphs is plain text (menus use it for the list of settings). */
+typedef enum SbGlyph {
+    SB_GLYPH_NONE = 0,
+    SB_GLYPH_A, SB_GLYPH_B, SB_GLYPH_X, SB_GLYPH_Y, SB_GLYPH_Z, SB_GLYPH_L, SB_GLYPH_R, SB_GLYPH_START,
+    SB_GLYPH_STICK, SB_GLYPH_CSTICK,
+    SB_GLYPH_DUP, SB_GLYPH_DDOWN, SB_GLYPH_DLEFT, SB_GLYPH_DRIGHT, SB_GLYPH_DUPDOWN, SB_GLYPH_DLEFTRIGHT,
+    SB_GLYPH_COUNT
+} SbGlyph;
+
+#define SB_HUD_ROWS 5
+#define SB_HUD_COLS 2
+#define SB_HUD_COL_CHARS 26   /* each column is 26 characters wide, so a row fits the game's 52-character box */
+#define SB_HUD_LABEL_MAX 24
+
+typedef struct SbHudEntry {
+    uint8_t glyphs[3];   /* SbGlyph, SB_GLYPH_NONE terminated */
+    uint8_t combo;       /* 1 = hold the glyphs together, 0 = any one of them */
+    char    label[SB_HUD_LABEL_MAX];
+} SbHudEntry;
+
+typedef struct SbHud {
+    char       title[56];
+    SbHudEntry entries[SB_HUD_ROWS][SB_HUD_COLS];
+} SbHud;
 
 typedef struct SbEditor {
     bool          active;        /* true = in-game edit mode, false = live match/playtest */
@@ -199,6 +230,13 @@ SB_API int  sb_editor_load_slot(SbEditor* ed, const char* dir, uint32_t slot);
 
 /* Format private text menu/HUD strictly for `local_port` (invisible to all other players online). */
 SB_API int  sb_editor_hud_text_for_player(const SbEditor* ed, uint8_t local_port, char* buf, uint32_t cap);
+/* The same HUD as structured rows (returns false when the editor is closed). sb_editor_hud_text_for_player is
+ * this layout written out as text, with the glyphs spelled out. */
+SB_API bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* out);
+/* A glyph's spelled-out name ("A", "C-Stick", "D-Pad Up", ...) and the letter drawn inside its shape ("" for
+ * sticks and the D-Pad, which are drawn as shapes alone). */
+SB_API const char* sb_glyph_name(uint8_t glyph);
+SB_API const char* sb_glyph_letter(uint8_t glyph);
 /* Single-player convenience wrapper (formats port 0). */
 SB_API int  sb_editor_hud_text(const SbEditor* ed, char* buf, uint32_t cap);
 

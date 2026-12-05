@@ -118,6 +118,14 @@ static class Textures
 
     public static HSD_TOBJ Stars() => Make(Space);
 
+    // A TObj of its own with the same settings, sharing t's image data (written once in the file).
+    public static HSD_TOBJ Share(HSD_TOBJ t) => new HSD_TOBJ
+    {
+        TexMapID = t.TexMapID, GXTexGenSrc = t.GXTexGenSrc, Blending = t.Blending, Flags = t.Flags,
+        WrapS = t.WrapS, WrapT = t.WrapT, MagFilter = t.MagFilter, RepeatS = t.RepeatS, RepeatT = t.RepeatT,
+        SX = t.SX, SY = t.SY, SZ = t.SZ, ImageData = t.ImageData, TlutData = t.TlutData,
+    };
+
     static HSD_TOBJ Make(Func<int, int, (int r, int g, int b)> f)
     {
         var bgra = new byte[N * N * 4];

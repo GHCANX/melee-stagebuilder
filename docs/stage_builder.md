@@ -156,6 +156,14 @@ Checked against Melee Unlocked 1.0.57 (December 2026), on a Linux install loadin
 - **Native in-game editor.** `MELEE_GAME_DLL=<path>` makes the host load another `melee_game` library
   (`--game-dll` sets it). The library must use the same host API as the install (1.0.54 is 38, 1.0.57 is 39),
   or the game stops with `refused host API version`. On a matching build, `--match` attaches the editor.
+  Shapes placed in a match are drawn from a pool baked at the end of the mover map gobj (64 box slots, 112
+  triangle slots, cursor, texture palette, info joint; the editor keeps 256 collision lines for it, so the
+  browser editor's budget is 1,535 minus 256). Findings from the 1.0.57 decomp used by the editor:
+  SisLib texts have a render callback that runs before the glyphs with the HUD camera set
+  (`hsd_3A76.c`), so the HUD box and button shapes are drawn there; `HSD_SisLib_803A746C` moves a sub-text.
+  `itFlipper_Spawn` only reads its joint's world position, and a flipper with `isStageFixed` and no anchor stays
+  where it was spawned. The match camera is clamped to `stage_info.cam_info` bounds and depth, and frames every
+  active `CmSubject`, so the editor widens the bounds and turns the fighters' subjects off while editing.
 - **m-ex discs.** A disc with `MxDt.dat` is detected as m-ex and plays on both engines. The Source Port loads
   its files and builds a native row for each added stage (`sourceport/game/shim/mu_mex_stage.c`). It matches
   every callback and table word of the row against the retail rows. A row whose words all name retail code

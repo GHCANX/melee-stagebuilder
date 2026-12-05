@@ -2,6 +2,7 @@
 """Cross-platform (Linux & Windows) tests for native/stagebuilder/ (gr_stagebuilder.c + sb_editor.c)
 including true C# (Bake.cs) -> C (sb_load_table) SBB2 binary interop and in-game editor -> bake.py JSON round-trip."""
 import ctypes
+import math
 import json
 import os
 import platform
@@ -120,12 +121,21 @@ class SbEditorInput(ctypes.Structure):
     ]
 
 
+class SbHudEntry(ctypes.Structure):
+    _fields_ = [("glyphs", ctypes.c_uint8 * 3), ("combo", ctypes.c_uint8), ("label", ctypes.c_char * 24)]
+
+
+class SbHud(ctypes.Structure):
+    _fields_ = [("title", ctypes.c_char * 56), ("entries", (SbHudEntry * 2) * 5)]
+
+
 class SbLivePoolOps(ctypes.Structure):
     _fields_ = [
         ("set_slot_transform", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_bool)),
         ("set_slot_coll_enabled", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool)),
         ("set_cursor_pos", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_float, ctypes.c_float, ctypes.c_bool)),
         ("set_tri_transform", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_bool)),
+        ("set_slot_texture", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_uint8)),
     ]
 
 
@@ -170,6 +180,10 @@ class NativeModuleTests(unittest.TestCase):
         cls.lib.sb_editor_hud_text.restype = ctypes.c_int
         cls.lib.sb_editor_hud_text_for_player.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_char_p, ctypes.c_uint32]
         cls.lib.sb_editor_hud_text_for_player.restype = ctypes.c_int
+        cls.lib.sb_editor_hud_layout.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.POINTER(SbHud)]
+        cls.lib.sb_editor_hud_layout.restype = ctypes.c_bool
+        cls.lib.sb_glyph_name.argtypes = [ctypes.c_uint8]
+        cls.lib.sb_glyph_name.restype = ctypes.c_char_p
         cls.lib.sb_editor_build_sbb2.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
         cls.lib.sb_editor_build_sbb2.restype = ctypes.c_int
         cls.lib.sb_live_pool_sync.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p]
@@ -177,6 +191,9 @@ class NativeModuleTests(unittest.TestCase):
         cls.lib.sb_live_pool_sync2.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16, ctypes.POINTER(SbLivePoolOps),
                                                ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint16)]
         cls.lib.sb_live_pool_sync2.restype = ctypes.c_uint16
+        cls.lib.sb_live_pool_sync_frame.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16, ctypes.POINTER(SbLivePoolOps),
+                                                    ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint16), ctypes.c_uint32]
+        cls.lib.sb_live_pool_sync_frame.restype = ctypes.c_uint16
 
     def test_all_iso_features(self):
         state = ctypes.create_string_buffer(8192)
@@ -329,7 +346,7 @@ class NativeModuleTests(unittest.TestCase):
         # Verify HUD text renders active tool & counts while editing
         hud_buf = ctypes.create_string_buffer(512)
         self.assertGreater(self.lib.sb_editor_hud_text(ed, hud_buf, 512), 0)
-        self.assertIn(b"EDIT [FLIPPER]", hud_buf.value)
+        self.assertIn(b"P1  Flipper 1", hud_buf.value)
 
         # Save JSON to disk and verify bake.plan(..., native=True) succeeds with 0 warnings
         out_json = os.path.join(self.tmp, "ingame_stage.json")
@@ -380,10 +397,10 @@ class NativeModuleTests(unittest.TestCase):
         self.lib.sb_editor_hud_text_for_player(ed, 1, hud2, 512)
 
         # P1 sees ONLY P1's private menu; P2 sees ONLY P2's edit HUD (never P1's menu!)
-        self.assertIn(b"P1 MENU [STAGE]", hud1.value)
+        self.assertIn(b"P1  Stage Settings", hud1.value)
         self.assertNotIn(b"P2 ", hud1.value)
-        self.assertIn(b"P2 EDIT [BOX]", hud2.value)
-        self.assertNotIn(b"MENU [STAGE]", hud2.value)
+        self.assertIn(b"P2  Box", hud2.value)
+        self.assertNotIn(b"Stage Settings", hud2.value)
 
         # Verify P2's placed shape is in the shared document (starter floor + P2's box = 2 shapes)
         out_json = os.path.join(self.tmp, "coop_stage.json")
@@ -589,28 +606,183 @@ class NativeModuleTests(unittest.TestCase):
             self.assertFalse(tris[i][5])  # unused triangle slots hidden
         _ = keep
 
-    def test_hud_text_fits_the_in_game_text_box(self):
-        """The in-game HUD shows at most 6 lines, and SisLib eats '+', '[' and ']'."""
-        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
-        self.lib.sb_editor_init(ed, b"Hud")
-        buf = ctypes.create_string_buffer(512)
+    def _pool_recorder(self):
+        boxes, tris, tex = {}, {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, w, h, r, v))),
+            SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda c, i, x, y, sx, sy, r, v: tris.__setitem__(i, (x, y, sx, sy, r, v))),
+            SbLivePoolOps._fields_[4][1](lambda c, tri, i, t: tex.__setitem__((bool(tri), i), t)),
+        )
 
-        def step(pressed=0, held=0):
-            inp = SbEditorInput(0.0, 0.0, 0.0, 0.0, held, pressed)
+        def sync(ed, frame=0):
+            boxes.clear(); tris.clear(); tex.clear()
+            nt = ctypes.c_uint16(0)
+            nb = self.lib.sb_live_pool_sync_frame(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), frame)
+            return nb, nt.value
+        return ops, sync, boxes, tris, tex
+
+    def test_live_pool_circles_effects_textures_and_objects(self):
+        """Circles draw as the baker's 16-gon, move and spin effects play in playtest, every slot gets its shape's
+        texture, and flippers show a marker while editing."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Fx")
+        ops, sync, boxes, tris, tex = self._pool_recorder()
+
+        def step(sx=0.0, sy=0.0, cy=0.0, held=0, pressed=0):
+            inp = SbEditorInput(sx, sy, 0.0, cy, held, pressed)
             self.lib.sb_editor_step(ed, ctypes.byref(inp))
 
-        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
-        texts = []
-        for _ in range(6):  # every tool, with and without a selection
-            self.lib.sb_editor_hud_text_for_player(ed, 0, buf, 512)
-            texts.append(buf.value.decode())
+        def playtest():
+            step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+
+        playtest()  # open the editor
+        nb0, nt0 = sync(ed)
+        # a solid circle (tool 2), 40 x 20: a filled 16-gon (14 triangles, two slots each) and 16 edge bars
+        step(pressed=SB_BTN_DRIGHT)
+        step(pressed=SB_BTN_DRIGHT)
+        step(pressed=SB_BTN_A)
+        nb, nt = sync(ed)
+        self.assertEqual(nt - nt0, 28)
+        self.assertEqual(nb - nb0, 16)
+        area = sum(0.5 * tris[i][2] * tris[i][3] for i in range(nt0, nt))
+        self.assertAlmostEqual(area, 0.5 * 16 * math.sin(2 * math.pi / 16) * 20 * 10, places=1)
+        self.assertEqual({tex[(True, i)] for i in range(nt0, nt)}, {2})  # stone, the default
+        step(pressed=SB_BTN_DDOWN)  # next texture: brick
+        sync(ed)
+        self.assertEqual({tex[(True, i)] for i in range(nt0, nt)}, {3})
+        step(pressed=SB_BTN_B)  # delete it
+
+        # a box with Spin (Y twice) turns a quarter at frame 90 of 360 in playtest, and not while editing
+        for _ in range(7):
             step(pressed=SB_BTN_DRIGHT)
-        for t in texts:
-            self.assertLessEqual(len(t.split("\n")), 6, t)
-            body = t.split("\n", 1)[1]
-            self.assertNotIn("+", body, t)
-            for line in body.split("\n"):  # wider lines run off the right edge in-game
-                self.assertLessEqual(len(line), 52, line)
+        step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_Y)
+        step(pressed=SB_BTN_Y)
+        playtest()
+        nb, _ = sync(ed, frame=90)
+        spun = [boxes[i] for i in range(nb) if abs(boxes[i][2] - 40.0) < 0.01]
+        self.assertEqual(len(spun), 1)
+        self.assertAlmostEqual(abs(spun[0][4]), math.pi / 2, places=3)
+        playtest()  # back to editing: at rest
+        nb, _ = sync(ed, frame=90)
+        self.assertEqual([round(boxes[i][4], 3) for i in range(nb) if abs(boxes[i][2] - 40.0) < 0.01], [0.0])
+        # Move (Y cycles on to Crumble..., so delete and place a new box with one Y): +30 at half the period
+        step(pressed=SB_BTN_B)
+        step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_Y)
+        nb, _ = sync(ed)
+        x_rest = [boxes[i][0] for i in range(nb) if abs(boxes[i][2] - 40.0) < 0.01][0]
+        playtest()
+        nb, _ = sync(ed, frame=120)
+        x_half = [boxes[i][0] for i in range(nb) if abs(boxes[i][2] - 40.0) < 0.01][0]
+        self.assertAlmostEqual(x_half - x_rest, 30.0, places=3)
+        playtest()
+
+        # a flipper (tool 6) shows a metal diamond while editing, and nothing in playtest
+        step(pressed=SB_BTN_B)
+        for _ in range(6):
+            step(pressed=SB_BTN_DRIGHT)
+        _, nt_before = sync(ed)
+        step(pressed=SB_BTN_A)
+        _, nt_after = sync(ed)
+        self.assertEqual(nt_after - nt_before, 4)
+        self.assertEqual({tex[(True, i)] for i in range(nt_before, nt_after)}, {5})
+        playtest()
+        _, nt_play = sync(ed)
+        self.assertEqual(nt_play, nt_before)
+        _ = ops
+
+    def test_cstick_zooms_when_nothing_is_selected(self):
+        """The C-Stick resizes the shape under the cursor; moving off it lets it go, and then the C-Stick zooms."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Zoom")
+        zoom = lambda: struct.unpack_from("<f", ed.raw, 4 + 152)[0]  # players[0].zoom
+
+        def step(sx=0.0, sy=0.0, cy=0.0, held=0, pressed=0):
+            inp = SbEditorInput(sx, sy, 0.0, cy, held, pressed)
+            self.lib.sb_editor_step(ed, ctypes.byref(inp))
+
+        self.assertEqual(zoom(), 1.0)
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        for _ in range(20):
+            step(sy=1.0)  # into open air above the starter floor
+        step(pressed=SB_BTN_A)  # place a box: selected
+        for _ in range(5):
+            step(cy=1.0)
+        self.assertEqual(zoom(), 1.0)  # resized the box instead
+        hud = SbHud()
+        self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud))
+        self.assertTrue(hud.title.decode().startswith("P1  Box"))
+        for _ in range(15):
+            step(sy=1.0)  # off the box
+        self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud))
+        self.assertTrue(hud.title.decode().startswith("P1  Placing"))
+        for _ in range(10):
+            step(cy=-1.0)  # down zooms out
+        self.assertGreater(zoom(), 1.2)
+        for _ in range(200):
+            step(cy=1.0)
+        self.assertAlmostEqual(zoom(), 0.5, places=4)  # clamped
+
+    def test_hud_text_fits_the_in_game_text_box(self):
+        """Every HUD screen fits the game's text box: a title of at most 52 characters and 5 rows of two 26-character
+        columns, each entry's button shapes (about two characters each) plus its label. SisLib eats '+', '[', ']'."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Hud")
+        hud = SbHud()
+        buf = ctypes.create_string_buffer(1024)
+
+        def step(pressed=0, held=0, sx=0.0, sy=0.0):
+            inp = SbEditorInput(sx, sy, 0.0, 0.0, held, pressed)
+            self.lib.sb_editor_step(ed, ctypes.byref(inp))
+
+        screens = []
+
+        def grab(name):
+            self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+            entries = [hud.entries[r][c] for r in range(5) for c in range(2)]
+            screens.append((name, hud.title.decode(), [(list(e.glyphs), e.label.decode()) for e in entries]))
+            self.lib.sb_editor_hud_text_for_player(ed, 0, buf, 1024)
+            self.assertEqual(buf.value.decode().split("\n")[0], hud.title.decode())
+
+        self.assertFalse(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))  # editor closed: nothing shown
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        for t in range(9):  # every tool
+            grab(f"tool {t}")
+            step(pressed=SB_BTN_DRIGHT)
+        step(pressed=SB_BTN_A)  # tool 0 again: place a box, which selects it
+        grab("box selected")
+        for _ in range(4):  # polygon tool, two corners
+            step(pressed=SB_BTN_DRIGHT)
+        step(pressed=SB_BTN_A)
+        for _ in range(10):
+            step(sx=1.0)
+        step(pressed=SB_BTN_A)
+        grab("polygon draft")
+        step(pressed=SB_BTN_B)
+        step(pressed=SB_BTN_B)
+        step(held=SB_BTN_Z, pressed=SB_BTN_DUP)
+        for r in range(5):
+            grab(f"stage row {r}")
+            step(pressed=SB_BTN_DDOWN)
+        step(pressed=SB_BTN_DRIGHT)
+        for r in range(6):
+            grab(f"templates row {r}")
+            step(pressed=SB_BTN_DDOWN)
+        for name, title, entries in screens:
+            self.assertLessEqual(len(title), 52, (name, title))
+            for glyphs, label in entries:
+                n = sum(1 for g in glyphs if g)
+                self.assertLessEqual(len(label) + 2 * n + (1 if n else 0), 26, (name, label))
+                for ch in "+[]":
+                    self.assertNotIn(ch, label, (name, label))
+                    self.assertNotIn(ch, title, (name, title))
+        # the menus mark the chosen row and scroll the template list
+        self.assertTrue(any(lbl.startswith(">") for _, lbl in screens[-1][2]))
+        self.assertIn("Fountain", " ".join(lbl for _, lbl in screens[-1][2]))
+        self.assertEqual(self.lib.sb_glyph_name(10), b"C-Stick")
 
     def test_install_script_patches_are_idempotent(self):
         """install_native_module.py adds the editor hooks and the --match boot once, and skips them after."""

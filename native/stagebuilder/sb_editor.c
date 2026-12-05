@@ -1,10 +1,10 @@
 #include "sb_editor.h"
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #ifdef MU_NATIVE
-#include <stdarg.h>
 #include <printf.h>
 static int sb_native_snprintf(char* s, size_t n, const char* fmt, ...) {
     va_list ap;
@@ -133,9 +133,6 @@ static const char* const k_items[] = {
     "mine", "flipper", "super_scope", "star_rod", "lips_stick", "fan", "fire_flower", "mushroom",
     "poison_mushroom", "hammer", "warp_star", "screw_attack", "bunny_hood", "metal_box", "cloaking_device",
     "poke_ball"
-};
-static const char* const k_tools[] = {
-    "BOX", "WEDGE", "CIRCLE", "SLAB", "POLYGON", "PROP", "FLIPPER", "ITEM_SPWN", "ITEM_PT"
 };
 static const char* const k_presets[] = {
     "Starter", "Battlefield", "Final Dest", "Yoshi's", "Stadium", "Fountain"
@@ -267,6 +264,7 @@ void sb_editor_init(SbEditor* ed, const char* name) {
         ed->players[p].sel_pt = -1;
         ed->players[p].cursor_x = (p == 0) ? -30.0f : (p == 1 ? 30.0f : 0.0f);
         ed->players[p].cursor_y = 20.0f;
+        ed->players[p].zoom = 1.0f;
     }
 
     const char* nm = (name && name[0]) ? name : "InGame Stage";
@@ -418,6 +416,40 @@ static void hit_test_player(SbEditor* ed, uint8_t port, float x, float y) {
     pl->sel_pt = -1;
 }
 
+/* Whether the cursor still points at the player's selection (a little looser than hit testing). */
+static bool cursor_over_selection(const SbEditor* ed, const SbPlayerState* pl) {
+    float x = pl->cursor_x, y = pl->cursor_y;
+    int32_t i = pl->sel_index;
+    const float m = 6.0f;
+    switch (pl->sel_kind) {
+    case SB_SEL_SHAPE:
+    case SB_SEL_POLY_PT:
+        if (i < 0 || i >= (int32_t)ed->doc.shape_count) return false;
+        {
+            const SbEdShape* s = &ed->doc.shapes[i];
+            float hw = s->w * 0.5f, hh = s->h * 0.5f;
+            if (s->rot_deg != 0.0f) { float r = hw > hh ? hw : hh; hw = r; hh = r; }
+            return fabsf(s->x - x) <= hw + m && fabsf(s->y - y) <= hh + m;
+        }
+    case SB_SEL_PROP:
+        if (i < 0 || i >= (int32_t)ed->doc.prop_count) return false;
+        return fabsf(ed->doc.props[i].x - x) <= 14.0f + m && fabsf(ed->doc.props[i].y + 8.0f - y) <= 16.0f + m;
+    case SB_SEL_OBJECT:
+        if (i < 0 || i >= (int32_t)ed->doc.obj_count) return false;
+        return fabsf(ed->doc.objects[i].x - x) <= 10.0f + m && fabsf(ed->doc.objects[i].y - y) <= 10.0f + m;
+    case SB_SEL_ITEM_PT:
+        if (i < 0 || i >= (int32_t)ed->doc.item_pt_count) return false;
+        return fabsf(ed->doc.item_pts[i][0] - x) <= 8.0f + m && fabsf(ed->doc.item_pts[i][1] - y) <= 8.0f + m;
+    case SB_SEL_SPAWN:
+        if (i < 0 || i >= 4) return false;
+        return fabsf(ed->doc.spawns[i][0] - x) <= 8.0f + m && fabsf(ed->doc.spawns[i][1] - y) <= 8.0f + m;
+    case SB_SEL_RESPAWN:
+        return fabsf(ed->doc.respawn[0] - x) <= 8.0f + m && fabsf(ed->doc.respawn[1] - y) <= 8.0f + m;
+    default:
+        return false;
+    }
+}
+
 static bool commit_polygon_draft(SbEditor* ed, SbPlayerState* pl) {
     if (pl->poly_draft_n < 3u) {
         pl->poly_draft_n = 0;
@@ -525,20 +557,19 @@ static void place_active_tool_player(SbEditor* ed, SbPlayerState* pl) {
     }
 }
 
+#define SB_STAGE_ROWS 5u
+
 static void step_private_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInput* in) {
     if (in->pressed & SB_BTN_DUP) {
         if (pl->menu_row > 0) pl->menu_row--;
     }
+    uint8_t last_row = (pl->menu_page == SB_MENU_PRESET) ? (uint8_t)(SB_PRESET_COUNT - 1u) : (uint8_t)(SB_STAGE_ROWS - 1u);
     if (in->pressed & SB_BTN_DDOWN) {
-        if (pl->menu_row < 5) pl->menu_row++;
+        if (pl->menu_row < last_row) pl->menu_row++;
     }
-    if (in->pressed & SB_BTN_DRIGHT) {
-        pl->menu_page = (uint8_t)((pl->menu_page + 1u) % SB_MENU_COUNT);
-        if (pl->menu_page == SB_MENU_NONE) pl->menu_page = SB_MENU_SHAPE;
-        pl->menu_row = 0;
-    }
-    if (in->pressed & SB_BTN_DLEFT) {
-        pl->menu_page = (pl->menu_page <= 1u) ? (uint8_t)(SB_MENU_COUNT - 1u) : (uint8_t)(pl->menu_page - 1u);
+    /* D-Pad Left / Right flips between the two pages: stage settings and templates. */
+    if (in->pressed & (SB_BTN_DRIGHT | SB_BTN_DLEFT)) {
+        pl->menu_page = (pl->menu_page == SB_MENU_PRESET) ? SB_MENU_STAGE : SB_MENU_PRESET;
         pl->menu_row = 0;
     }
     if (in->pressed & SB_BTN_B) {
@@ -634,6 +665,20 @@ static void step_one_player(SbEditor* ed, uint8_t port, const SbEditorInput* in)
     /* Move this player's independent cursor with Left Stick. */
     if (fabsf(in->stick_x) > 0.18f) pl->cursor_x += in->stick_x * 3.0f;
     if (fabsf(in->stick_y) > 0.18f) pl->cursor_y += in->stick_y * 3.0f;
+
+    /* What you point at is what you edit: moving the cursor off the selection lets it go, so the C-Stick
+     * zooms the camera again. */
+    if (!pl->grabbing && pl->sel_kind != SB_SEL_NONE && !cursor_over_selection(ed, pl)) {
+        pl->sel_kind = SB_SEL_NONE;
+        pl->sel_index = -1;
+        pl->sel_pt = -1;
+    }
+    if (pl->sel_kind == SB_SEL_NONE && fabsf(in->cstick_y) > 0.2f) {
+        /* C-Stick up zooms in, down zooms out. */
+        pl->zoom *= 1.0f - in->cstick_y * 0.03f;
+        if (pl->zoom < SB_ED_ZOOM_MIN) pl->zoom = SB_ED_ZOOM_MIN;
+        if (pl->zoom > SB_ED_ZOOM_MAX) pl->zoom = SB_ED_ZOOM_MAX;
+    }
 
     /* Drag grabbed selection. */
     if (pl->grabbing && pl->sel_index >= 0) {
@@ -1118,72 +1163,200 @@ int sb_editor_load_slot(SbEditor* ed, const char* dir, uint32_t slot) {
     return sb_editor_load_json(ed, path);
 }
 
-int sb_editor_hud_text_for_player(const SbEditor* ed, uint8_t local_port, char* buf, uint32_t cap) {
-    if (!ed || !buf || cap == 0 || local_port >= SB_ED_MAX_PLAYERS) return -1;
-    if (!ed->active) {
-        buf[0] = '\0';
-        return 0;
-    }
+/* Display names for the HUD (the k_* tables above are the JSON names). */
+static const char* const k_tool_names[] = {
+    "Box", "Wedge", "Circle", "Slab", "Polygon", "Prop", "Flipper", "Item Spawner", "Item Point"
+};
+static const char* const k_kind_names[] = { "Box", "Wedge", "Circle", "Slab", "Polygon" };
+static const char* const k_solidity_names[] = { "Decoration", "Solid", "Platform" };
+static const char* const k_texture_names[] = {
+    "Grass", "Dirt", "Stone", "Brick", "Wood", "Metal", "Ice", "Lava",
+    "Sand", "Checker", "White", "Water", "Tile", "Grate", "Cloud", "Space"
+};
+static const char* const k_effect_names[] = { "None", "Move", "Spin", "Crumble", "Bounce", "Conveyor", "Breakable" };
+static const char* const k_host_names[] = { "Battlefield", "Final Dest" };
+static const char* const k_music_names[] = {
+    "Mute City", "Battlefield", "Final Dest", "Fountain", "Yoshi's Story", "Corneria",
+    "Big Blue", "Brinstar", "Peach's Castle", "Great Bay", "Temple", "Rainbow Cruise"
+};
+static const char* const k_light_names[] = { "Day", "Morning", "Dusk", "Night", "Cave", "Ice", "Toxic", "Inferno" };
+static const char* const k_bg_names[] = { "Sky", "Space", "Sunset", "Night", "Host Stage" };
+
+static const char* const k_glyph_names[SB_GLYPH_COUNT] = {
+    "", "A", "B", "X", "Y", "Z", "L", "R", "Start", "Stick", "C-Stick",
+    "D-Pad Up", "D-Pad Down", "D-Pad Left", "D-Pad Right", "D-Pad Up or Down", "D-Pad Left or Right"
+};
+static const char* const k_glyph_letters[SB_GLYPH_COUNT] = {
+    "", "A", "B", "X", "Y", "Z", "L", "R", "S", "", "C", "", "", "", "", "", ""
+};
+
+const char* sb_glyph_name(uint8_t glyph) { return glyph < SB_GLYPH_COUNT ? k_glyph_names[glyph] : ""; }
+const char* sb_glyph_letter(uint8_t glyph) { return glyph < SB_GLYPH_COUNT ? k_glyph_letters[glyph] : ""; }
+
+static void hud_put(SbHud* h, int row, int col, uint8_t g0, uint8_t g1, uint8_t g2, uint8_t combo, const char* fmt, ...) {
+    if (row < 0 || row >= SB_HUD_ROWS || col < 0 || col >= SB_HUD_COLS) return;
+    SbHudEntry* e = &h->entries[row][col];
+    e->glyphs[0] = g0; e->glyphs[1] = g1; e->glyphs[2] = g2;
+    e->combo = combo;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(e->label, sizeof(e->label), fmt, ap);
+    va_end(ap);
+}
+
+#define G(x) SB_GLYPH_##x
+#define HOLD 1u
+#define ANY 0u
+
+bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
+    if (!h) return false;
+    memset(h, 0, sizeof(*h));
+    if (!ed || local_port >= SB_ED_MAX_PLAYERS || !ed->active) return false;
     const SbPlayerState* pl = &ed->players[local_port];
-    const char* tool_name = k_tools[pl->tool % SB_TOOL_COUNT];
+    unsigned P = (unsigned)(local_port + 1u);
+    const char* tool = k_tool_names[pl->tool % SB_TOOL_COUNT];
+
     if (pl->menu_page == SB_MENU_STAGE) {
-        static const char* const k_stage_rows[5] = { "Host", "Music", "Light", "Background", "Title Card" };
-        uint8_t row = pl->menu_row % 5u;
-        return snprintf(buf, cap,
-            "P%u MENU [STAGE]   Editing: %s\n"
-            "Host: %s   Music: %s\n"
-            "Light: %s   BG: %s   Title: %s\n"
-            "D-Pad Up or Down: Pick Setting\n"
-            "A or D-Pad Left or Right: Change Value\n"
-            "Hold Z and D-Pad Up: Presets   B: Close Menu",
-            (unsigned)(local_port + 1u), k_stage_rows[row],
-            k_hosts[ed->doc.host % 2u], k_music[ed->doc.music % 12u],
-            k_lights[ed->doc.light % 8u], k_bgs[ed->doc.backgrounds[0] % 5u],
-            ed->doc.title_card ? "ON" : "OFF");
+        snprintf(h->title, sizeof(h->title), "P%u  Stage Settings", P);
+        const char* vals[SB_STAGE_ROWS] = {
+            k_host_names[ed->doc.host % 2u], k_music_names[ed->doc.music % 12u],
+            k_light_names[ed->doc.light % 8u], k_bg_names[ed->doc.backgrounds[0] % 5u],
+            ed->doc.title_card ? "On" : "Off"
+        };
+        static const char* const rows[SB_STAGE_ROWS] = { "Host", "Music", "Light", "Sky", "Title" };
+        for (unsigned r = 0; r < SB_STAGE_ROWS; r++) {
+            hud_put(h, (int)r, 0, 0, 0, 0, ANY, "%s %s: %s", (pl->menu_row == r) ? ">" : " ", rows[r], vals[r]);
+        }
+        hud_put(h, 0, 1, G(DUPDOWN), 0, 0, ANY, "Pick setting");
+        hud_put(h, 1, 1, G(A), 0, 0, ANY, "Change it");
+        hud_put(h, 2, 1, G(DLEFTRIGHT), 0, 0, ANY, "Templates page");
+        hud_put(h, 3, 1, G(B), 0, 0, ANY, "Close menu");
+        return true;
     }
     if (pl->menu_page == SB_MENU_PRESET) {
-        return snprintf(buf, cap,
-            "P%u MENU [PRESET]\n"
-            "Template: %s\n"
-            "D-Pad Up or Down: Choose Template\n"
-            "A: Load Template\n"
-            "Hold Z and D-Pad Up: Back to Editor\n"
-            "B: Close Menu",
-            (unsigned)(local_port + 1u), k_presets[pl->menu_row % SB_PRESET_COUNT]);
+        snprintf(h->title, sizeof(h->title), "P%u  Templates (replace your stage)", P);
+        unsigned first = (pl->menu_row >= SB_HUD_ROWS) ? (unsigned)(pl->menu_row - SB_HUD_ROWS + 1u) : 0u;
+        for (unsigned r = 0; r < SB_HUD_ROWS && first + r < SB_PRESET_COUNT; r++) {
+            hud_put(h, (int)r, 0, 0, 0, 0, ANY, "%s %s", (pl->menu_row == first + r) ? ">" : " ", k_presets[first + r]);
+        }
+        hud_put(h, 0, 1, G(DUPDOWN), 0, 0, ANY, "Pick template");
+        hud_put(h, 1, 1, G(A), 0, 0, ANY, "Load it");
+        hud_put(h, 2, 1, G(DLEFTRIGHT), 0, 0, ANY, "Settings page");
+        hud_put(h, 3, 1, G(B), 0, 0, ANY, "Close menu");
+        return true;
     }
     if (pl->tool == SB_TOOL_POLYGON && pl->poly_draft_n > 0u) {
-        return snprintf(buf, cap,
-            "P%u EDIT [POLYGON]   Corners: %u   Cursor: %.0f, %.0f\n"
-            "Left Stick: Move Crosshair\n"
-            "A: Add Corner   B: Remove Last Corner\n"
-            "X: Finish Polygon Shape\n"
-            "Z: Grid Snap %s   D-Pad Left or Right: Tool",
-            (unsigned)(local_port + 1u), (unsigned)pl->poly_draft_n, pl->cursor_x, pl->cursor_y,
-            pl->snap ? "ON" : "OFF");
+        snprintf(h->title, sizeof(h->title), "P%u  Drawing a polygon: %u corners", P, (unsigned)pl->poly_draft_n);
+        hud_put(h, 0, 0, G(STICK), 0, 0, ANY, "Move cursor");
+        hud_put(h, 0, 1, G(A), 0, 0, ANY, "Add corner");
+        hud_put(h, 1, 0, G(B), 0, 0, ANY, "Remove last corner");
+        if (pl->poly_draft_n >= 3u) hud_put(h, 1, 1, G(X), 0, 0, ANY, "Finish shape");
+        else hud_put(h, 1, 1, 0, 0, 0, ANY, "  Add 3 corners to finish");
+        hud_put(h, 2, 0, G(Z), 0, 0, ANY, "Grid snap: %s", pl->snap ? "On" : "Off");
+        hud_put(h, 2, 1, G(DLEFTRIGHT), 0, 0, ANY, "Other tool (cancel)");
+        return true;
     }
     if ((pl->sel_kind == SB_SEL_SHAPE || pl->sel_kind == SB_SEL_POLY_PT) &&
         pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.shape_count) {
         const SbEdShape* s = &ed->doc.shapes[pl->sel_index];
-        return snprintf(buf, cap,
-            "P%u EDIT [%s]   Shape %d: %s %s %s\n"
-            "Size: %.0fx%.0f   Rot: %.0f deg   Effect: %s\n"
-            "Left Stick: Move   C-Stick: Resize   L or R: Rotate\n"
-            "X: Solidity   Y: Effect   D-Pad Down: Texture\n"
-            "Hold L and X: Mirror   B: Delete Shape\n"
-            "A: Drop or Grab   Hold L and R, D-Pad Up: Playtest",
-            (unsigned)(local_port + 1u), tool_name,
-            pl->sel_index + 1, k_kinds[s->kind % 5u], k_solidity[s->solidity % 3u],
-            k_textures[s->texture % 16u], s->w, s->h, s->rot_deg, k_behaviours[s->behav_kind % 7u]);
+        snprintf(h->title, sizeof(h->title), "P%u  %s %d: %.0f x %.0f, turned %.0f", P,
+                 k_kind_names[s->kind % 5u], pl->sel_index + 1, s->w, s->h, s->rot_deg);
+        hud_put(h, 0, 0, G(A), 0, 0, ANY, pl->grabbing ? "Drop it here" : "Pick up and move");
+        hud_put(h, 0, 1, G(B), 0, 0, ANY, "Delete shape");
+        if (s->kind == 4) hud_put(h, 1, 0, G(A), 0, 0, ANY, "Corner: drag it");
+        else hud_put(h, 1, 0, G(CSTICK), 0, 0, ANY, "Resize");
+        hud_put(h, 1, 1, G(L), G(R), 0, ANY, "Turn");
+        hud_put(h, 2, 0, G(X), 0, 0, ANY, "Type: %s", k_solidity_names[s->solidity % 3u]);
+        hud_put(h, 2, 1, G(DDOWN), 0, 0, ANY, "Texture: %s", k_texture_names[s->texture % 16u]);
+        hud_put(h, 3, 0, G(Y), 0, 0, ANY, "Effect: %s", k_effect_names[s->behav_kind % 7u]);
+        hud_put(h, 3, 1, G(L), G(X), 0, HOLD, "Mirror");
+        hud_put(h, 4, 0, G(STICK), 0, 0, ANY, "Move off to deselect");
+        hud_put(h, 4, 1, G(L), G(R), G(DUP), HOLD, "Playtest");
+        return true;
     }
-    return snprintf(buf, cap,
-        "P%u EDIT [%s]   Cursor: %.0f, %.0f   Snap: %s\n"
-        "Stage: %u Shapes   %u Props   %u Objects\n"
-        "Left Stick: Move Crosshair   A: Place or Grab\n"
-        "D-Pad Left or Right: Change Tool   Z: Grid Snap\n"
-        "Z and D-Pad Up: Menus   Z and L or R: Undo or Redo\n"
-        "Hold L and R, D-Pad Up: Playtest",
-        (unsigned)(local_port + 1u), tool_name, pl->cursor_x, pl->cursor_y, pl->snap ? "ON" : "OFF",
-        ed->doc.shape_count, ed->doc.prop_count, ed->doc.obj_count);
+    if (pl->sel_kind == SB_SEL_OBJECT && pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.obj_count) {
+        const SbEdObject* ob = &ed->doc.objects[pl->sel_index];
+        bool item = ob->kind == SB_OBJ_ITEM;
+        snprintf(h->title, sizeof(h->title), "P%u  %s %d", P, item ? "Item Spawner" : "Flipper", pl->sel_index + 1);
+        hud_put(h, 0, 0, G(A), 0, 0, ANY, pl->grabbing ? "Drop it here" : "Pick up and move");
+        hud_put(h, 0, 1, G(B), 0, 0, ANY, item ? "Delete spawner" : "Delete flipper");
+        if (item) hud_put(h, 1, 0, G(X), 0, 0, ANY, "Item: %s", k_items[ob->item_kind % SB_ED_MAX_ITEMS]);
+        else hud_put(h, 1, 0, 0, 0, 0, ANY, "  Bumps fighters away");
+        hud_put(h, 4, 0, G(STICK), 0, 0, ANY, "Move off to deselect");
+        hud_put(h, 4, 1, G(L), G(R), G(DUP), HOLD, "Playtest");
+        return true;
+    }
+    if (pl->sel_kind != SB_SEL_NONE) {
+        static const char* const k_sel_names[] = { "", "Shape", "Prop", "Object", "Spawn Point", "Respawn Point",
+                                                   "Item Point", "Corner" };
+        snprintf(h->title, sizeof(h->title), "P%u  %s", P, k_sel_names[pl->sel_kind % 8u]);
+        hud_put(h, 0, 0, G(A), 0, 0, ANY, pl->grabbing ? "Drop it here" : "Pick up and move");
+        if (pl->sel_kind == SB_SEL_PROP || pl->sel_kind == SB_SEL_ITEM_PT) hud_put(h, 0, 1, G(B), 0, 0, ANY, "Delete");
+        hud_put(h, 4, 0, G(STICK), 0, 0, ANY, "Move off to deselect");
+        hud_put(h, 4, 1, G(L), G(R), G(DUP), HOLD, "Playtest");
+        return true;
+    }
+    snprintf(h->title, sizeof(h->title), "P%u  Placing: %s     %u shapes, %u objects", P, tool,
+             (unsigned)ed->doc.shape_count, (unsigned)ed->doc.obj_count);
+    hud_put(h, 0, 0, G(STICK), 0, 0, ANY, "Move cursor");
+    hud_put(h, 0, 1, G(A), 0, 0, ANY, pl->tool == SB_TOOL_POLYGON ? "First corner" : "Place %s", tool);
+    hud_put(h, 1, 0, G(DLEFTRIGHT), 0, 0, ANY, "Change tool");
+    hud_put(h, 1, 1, G(CSTICK), 0, 0, ANY, "Zoom camera");
+    hud_put(h, 2, 0, G(Z), 0, 0, ANY, "Grid snap: %s", pl->snap ? "On" : "Off");
+    hud_put(h, 2, 1, G(A), 0, 0, ANY, "On a shape: edit it");
+    hud_put(h, 3, 0, G(Z), G(L), 0, HOLD, "Undo");
+    hud_put(h, 3, 1, G(Z), G(R), 0, HOLD, "Redo");
+    hud_put(h, 4, 0, G(Z), G(DUP), 0, HOLD, "Stage menu");
+    hud_put(h, 4, 1, G(L), G(R), G(DUP), HOLD, "Playtest");
+    return true;
+}
+
+#undef G
+#undef HOLD
+#undef ANY
+
+/* Text form of an entry: "A: Place Box", "L or R: Turn", "Hold Z and L: Undo". */
+static int hud_entry_text(const SbHudEntry* e, char* out, size_t cap) {
+    if (e->glyphs[0] == SB_GLYPH_NONE) return snprintf(out, cap, "%s", e->label);
+    char keys[48] = "";
+    size_t n = 0;
+    for (int g = 0; g < 3 && e->glyphs[g] != SB_GLYPH_NONE; g++) {
+        int w = snprintf(keys + n, sizeof(keys) - n, "%s%s", g ? (e->combo ? " and " : " or ") : "",
+                         sb_glyph_name(e->glyphs[g]));
+        if (w < 0 || (size_t)w >= sizeof(keys) - n) break;
+        n += (size_t)w;
+    }
+    return snprintf(out, cap, "%s%s: %s", e->combo ? "Hold " : "", keys, e->label);
+}
+
+int sb_editor_hud_text_for_player(const SbEditor* ed, uint8_t local_port, char* buf, uint32_t cap) {
+    if (!ed || !buf || cap == 0 || local_port >= SB_ED_MAX_PLAYERS) return -1;
+    SbHud h;
+    if (!sb_editor_hud_layout(ed, local_port, &h)) {
+        buf[0] = '\0';
+        return 0;
+    }
+    int len = snprintf(buf, cap, "%s", h.title);
+    for (int r = 0; r < SB_HUD_ROWS; r++) {
+        char row[160] = "";
+        size_t rn = 0;
+        for (int c = 0; c < SB_HUD_COLS; c++) {
+            const SbHudEntry* e = &h.entries[r][c];
+            if (e->glyphs[0] == SB_GLYPH_NONE && e->label[0] == '\0') continue;
+            char t[96];
+            hud_entry_text(e, t, sizeof(t));
+            if (rn) {
+                int w = snprintf(row + rn, sizeof(row) - rn, "   ");
+                if (w > 0) rn += (size_t)w;
+            }
+            int w = snprintf(row + rn, sizeof(row) - rn, "%s", t);
+            if (w > 0) rn += (size_t)w;
+            if (rn >= sizeof(row)) rn = sizeof(row) - 1;
+        }
+        if (rn == 0) continue;
+        if (len >= 0 && (uint32_t)len < cap) len += snprintf(buf + len, cap - (uint32_t)len, "\n%s", row);
+    }
+    return len;
 }
 
 int sb_editor_hud_text(const SbEditor* ed, char* buf, uint32_t cap) {

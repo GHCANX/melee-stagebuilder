@@ -50,8 +50,8 @@ HOSTS = {
 MAX_LINES = 1535
 # The in-game editor's live pool (hsdtool/Bake.cs, native/stagebuilder/mu_gr_stagebuilder.c): box slots (unit cubes,
 # each with a 4-line dynamic collision square) and triangle slots (unit right-triangle prisms, drawn only).
-LIVE_POOL_BOX_SLOTS = 48
-LIVE_POOL_TRI_SLOTS = 48
+LIVE_POOL_BOX_SLOTS = 64
+LIVE_POOL_TRI_SLOTS = 112
 LIVE_POOL_LINES = 4 * LIVE_POOL_BOX_SLOTS
 MAX_ITEM_SPAWNS = 20
 
