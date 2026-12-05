@@ -42,9 +42,26 @@
 #include <sysdolphin/baselib/jobj.h>
 #include <sysdolphin/baselib/memory.h>
 #include <sysdolphin/baselib/sislib.h>
+#include <sysdolphin/baselib/dobj.h>
+#include <sysdolphin/baselib/mobj.h>
+#include <sysdolphin/baselib/tobj.h>
+#include <dolphin/gx.h>
 
 #define SB_HUD_MAX_LINES 6
 #define SB_POOL_MAX_SLOTS 128 /* sanity bound for the slot counts read from the info joint */
+#define SB_TEXTURES 16
+#define SB_TEX_REPEAT 32.0f   /* world units per texture repeat, as the baker's default uvscale */
+
+/* HUD layout in SisLib text units (scaled by font_size): ASCII glyphs advance 32 units with kerning off. */
+#define SB_HUD_CHAR_W 32.0f
+#define SB_HUD_LINE_H 42.0f
+#define SB_HUD_FONT 0.024f
+#define SB_HUD_TEXTS (2 + 2 * SB_HUD_ROWS * SB_HUD_COLS + 3 * SB_HUD_ROWS * SB_HUD_COLS)
+
+/* Editor camera: framing half-size around the cursor at zoom 1 (C-Stick scales it). */
+#define SB_CAM_EXT_H 130.0f
+#define SB_CAM_EXT_UP 90.0f
+#define SB_CAM_EXT_DOWN 75.0f
 
 typedef struct SbRuntimeCtx {
     HSD_GObj*    mover_gobj;   /* map gobj 6 (BF) / 3 (FD): movers, crumble/breakable joints, object anchors, live pool */
@@ -54,7 +71,17 @@ typedef struct SbRuntimeCtx {
     uint16_t     tri_slots;
     uint16_t     cursor_jobj_idx;
     bool         pool_synced;
+    bool         pool_animated;    /* a placed shape has a move or spin effect: sync every playtest frame */
+    uint32_t     play_frame;       /* playtest frames since leaving edit mode, for move/spin */
+    HSD_JObj*    box_j[SB_POOL_MAX_SLOTS];
+    HSD_JObj*    tri_j[SB_POOL_MAX_SLOTS];
+    HSD_ImageDesc* palette[SB_TEXTURES]; /* the bank textures, from the palette joint (NULL: older bake) */
     CmSubject*   cam_subject;
+    bool         cam_saved;
+    StageCameraInfo saved_cam;
+    uint8_t      saved_subject_state[SB_MAX_FIGHTERS];
+    SbHud        hud;              /* what the text box shows: the editor HUD, or the stage name alone */
+    bool         hud_box;          /* draw the dark box and button shapes (editor HUD only) */
     HSD_Text*    title_text;
     int          text_canvas;
     char         last_text[512];
@@ -133,11 +160,43 @@ static void host_apply_conveyor(void* ctx, void* fighter_gobj, float dx, float d
 }
 
 static void* host_spawn_flipper(void* ctx, uint16_t jobj_idx, float x, float y) {
-    (void)x; (void)y;
     SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
     HSD_JObj* j = sb_get_joint(rc->mover_gobj, jobj_idx);
-    if (!j) return NULL;
-    return itFlipper_Spawn(j); /* stage-fixed flipper */
+    if (j) return itFlipper_Spawn(j); /* baked flipper: follows its anchor joint */
+    /* Placed in the in-game editor (no anchor joint): a stage-fixed flipper at (x, y), as itFlipper_Spawn
+     * does without the anchor (the anchor is only read when it is set). */
+    SpawnItem sp;
+    memset(&sp, 0, sizeof(sp));
+    sp.kind = It_Kind_Flipper;
+    sp.pos.x = x;
+    sp.pos.y = y;
+    sp.prev_pos = sp.pos;
+    sp.facing_dir = 1.0f;
+    sp.x48_ground_or_air = GA_Air;
+    HSD_GObj* g = Item_80268B18(&sp);
+    if (g) {
+        Item* ip = GET_ITEM(g);
+        ip->xDD4_itemVar.flipper.xDE8_isStageFixed = 1;
+        ip->xDD4_itemVar.flipper.xDEC_stageAnchor = NULL;
+        itFlipper_Settle(g);
+    }
+    return g;
+}
+
+/* Removes the flippers and items the stage spawned, before the editor's rebuilt table replaces them (otherwise
+ * every playtest would add another copy). Items a fighter holds are left alone. */
+static void sb_remove_live_objects(SbRuntimeCtx* rc) {
+    for (uint16_t j = 0; j < rc->state.obj_count; j++) {
+        SbObjectState* os = &rc->state.objects[j];
+        if (!os->live_gobj) continue;
+        for (HSD_GObj* g = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_ITEM]; g != NULL; g = g->next) {
+            if (g == (HSD_GObj*)os->live_gobj) {
+                if (GET_ITEM(g)->owner == NULL) Item_8026A8EC(g);
+                break;
+            }
+        }
+        os->live_gobj = NULL;
+    }
 }
 
 static void* host_spawn_item(void* ctx, uint8_t item_kind, float x, float y) {
@@ -173,60 +232,274 @@ static void host_query_item(void* ctx, void* item_gobj, SbItemStatus* out) {
     }
 }
 
+/* ---- Text box: the stage name card, and the editor HUD with a dark box and the controller's button shapes ----
+ * One SisLib text holds every line as sub-texts: [title shadow][title], then per entry [label shadow][label],
+ * then three glyph letters per entry. Sub-text positions are text units from the box's corner (y down); on
+ * screen a unit is SB_HUD_FONT, and the text's render callback draws the box and shapes before the glyphs. */
+
+static SbRuntimeCtx* s_hud_rc = NULL;
+
+typedef struct SbGlyphStyle {
+    uint8_t r, g, b;        /* shape colour */
+    uint8_t lr, lg, lb;     /* letter colour */
+    float   w, h;           /* shape size in text units */
+    uint8_t shape;          /* 0 circle/oval, 1 oval turned 45 deg, 2 D-Pad, 3 stick */
+    float   tilt;           /* radians for shape 1 */
+} SbGlyphStyle;
+
+static const SbGlyphStyle k_glyph_styles[SB_GLYPH_COUNT] = {
+    [SB_GLYPH_A]          = { 30, 185, 120, 255, 255, 255, 34, 34, 0, 0.0f },
+    [SB_GLYPH_B]          = { 215, 45, 45, 255, 255, 255, 30, 30, 0, 0.0f },
+    [SB_GLYPH_X]          = { 190, 190, 196, 30, 30, 30, 22, 38, 1, -0.785f },
+    [SB_GLYPH_Y]          = { 190, 190, 196, 30, 30, 30, 22, 38, 1, 0.785f },
+    [SB_GLYPH_Z]          = { 120, 70, 205, 255, 255, 255, 52, 26, 0, 0.0f },
+    [SB_GLYPH_L]          = { 150, 150, 158, 255, 255, 255, 48, 26, 0, 0.0f },
+    [SB_GLYPH_R]          = { 150, 150, 158, 255, 255, 255, 48, 26, 0, 0.0f },
+    [SB_GLYPH_START]      = { 170, 170, 176, 30, 30, 30, 28, 24, 0, 0.0f },
+    [SB_GLYPH_STICK]      = { 170, 170, 176, 0, 0, 0, 34, 34, 3, 0.0f },
+    [SB_GLYPH_CSTICK]     = { 240, 200, 30, 40, 30, 0, 30, 30, 0, 0.0f },
+    [SB_GLYPH_DUP]        = { 150, 150, 158, 0, 0, 0, 34, 34, 2, 0.0f },
+    [SB_GLYPH_DDOWN]      = { 150, 150, 158, 0, 0, 0, 34, 34, 2, 0.0f },
+    [SB_GLYPH_DLEFT]      = { 150, 150, 158, 0, 0, 0, 34, 34, 2, 0.0f },
+    [SB_GLYPH_DRIGHT]     = { 150, 150, 158, 0, 0, 0, 34, 34, 2, 0.0f },
+    [SB_GLYPH_DUPDOWN]    = { 150, 150, 158, 0, 0, 0, 34, 34, 2, 0.0f },
+    [SB_GLYPH_DLEFTRIGHT] = { 150, 150, 158, 0, 0, 0, 34, 34, 2, 0.0f },
+};
+
+#define SB_GLYPH_GAP 8.0f    /* between a glyph and the next one */
+#define SB_LABEL_GAP 10.0f   /* between the last glyph and the label */
+
+/* Lays out an entry: glyph centres (text units) and where the label starts. Returns the glyph count. */
+static int sb_hud_entry_layout(const SbHudEntry* e, float x0, float y0, float cx[3], float* label_x) {
+    float x = x0;
+    int n = 0;
+    for (; n < 3 && e->glyphs[n] != SB_GLYPH_NONE && e->glyphs[n] < SB_GLYPH_COUNT; n++) {
+        float w = k_glyph_styles[e->glyphs[n]].w;
+        if (n) x += SB_GLYPH_GAP + (e->combo ? 0.0f : 10.0f); /* room for the "or" slash */
+        cx[n] = x + w * 0.5f;
+        x += w;
+    }
+    (void)y0;
+    *label_x = n ? x + SB_LABEL_GAP : x0;
+    return n;
+}
+
+static void gx_color(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    GXColor c = { r, g, b, a };
+    GXSetTevColor(GX_TEVREG0, c);
+}
+
+static void gx_vert(const HSD_Text* t, float ux, float uy) {
+    GXPosition3f32(t->pos_x + ux * t->font_size.x, -(t->pos_y + uy * t->font_size.y), t->pos_z);
+    GXTexCoord2f32(0.0f, 0.0f);
+}
+
+static void gx_rect(const HSD_Text* t, float x0, float y0, float x1, float y1) {
+    GXBegin(GX_QUADS, GX_VTXFMT0, 4);
+    gx_vert(t, x0, y0);
+    gx_vert(t, x1, y0);
+    gx_vert(t, x1, y1);
+    gx_vert(t, x0, y1);
+    GXEnd();
+}
+
+/* An ellipse (rx, ry) turned by tilt radians, as a triangle fan. */
+static void gx_oval(const HSD_Text* t, float cx, float cy, float rx, float ry, float tilt) {
+    enum { SEG = 20 };
+    float ct = cosf(tilt), st = sinf(tilt);
+    GXBegin(GX_TRIANGLEFAN, GX_VTXFMT0, SEG + 2);
+    gx_vert(t, cx, cy);
+    for (int i = 0; i <= SEG; i++) {
+        float a = (float)i * 6.2831853f / (float)SEG;
+        float ex = rx * cosf(a), ey = ry * sinf(a);
+        gx_vert(t, cx + ex * ct - ey * st, cy + ex * st + ey * ct);
+    }
+    GXEnd();
+}
+
+static void gx_glyph(const HSD_Text* t, uint8_t glyph, float cx, float cy) {
+    const SbGlyphStyle* gs = &k_glyph_styles[glyph];
+    float rx = gs->w * 0.5f, ry = gs->h * 0.5f;
+    if (gs->shape == 2) { /* D-Pad: a grey cross, the pressed arm(s) white */
+        float a = rx, k = rx * 0.34f;
+        gx_color(40, 40, 44, 255);
+        gx_rect(t, cx - a - 2, cy - k - 2, cx + a + 2, cy + k + 2);
+        gx_rect(t, cx - k - 2, cy - a - 2, cx + k + 2, cy + a + 2);
+        gx_color(gs->r, gs->g, gs->b, 255);
+        gx_rect(t, cx - a, cy - k, cx + a, cy + k);
+        gx_rect(t, cx - k, cy - a, cx + k, cy + a);
+        gx_color(255, 255, 255, 255);
+        bool up = glyph == SB_GLYPH_DUP || glyph == SB_GLYPH_DUPDOWN;
+        bool down = glyph == SB_GLYPH_DDOWN || glyph == SB_GLYPH_DUPDOWN;
+        bool left = glyph == SB_GLYPH_DLEFT || glyph == SB_GLYPH_DLEFTRIGHT;
+        bool right = glyph == SB_GLYPH_DRIGHT || glyph == SB_GLYPH_DLEFTRIGHT;
+        if (up) gx_rect(t, cx - k, cy - a, cx + k, cy - k);
+        if (down) gx_rect(t, cx - k, cy + k, cx + k, cy + a);
+        if (left) gx_rect(t, cx - a, cy - k, cx - k, cy + k);
+        if (right) gx_rect(t, cx + k, cy - k, cx + a, cy + k);
+        return;
+    }
+    float tilt = gs->shape == 1 ? gs->tilt : 0.0f;
+    gx_color(20, 20, 24, 255); /* outline */
+    gx_oval(t, cx, cy, rx + 2.0f, ry + 2.0f, tilt);
+    gx_color(gs->r, gs->g, gs->b, 255);
+    gx_oval(t, cx, cy, rx, ry, tilt);
+    if (gs->shape == 3) { /* control stick: the cap inside the gate */
+        gx_color(110, 110, 116, 255);
+        gx_oval(t, cx, cy, rx * 0.55f, ry * 0.55f, 0.0f);
+    }
+}
+
+static void sb_hud_render(void* gobj) {
+    (void)gobj;
+    SbRuntimeCtx* rc = s_hud_rc;
+    if (!rc || !rc->title_text || !rc->hud_box || rc->title_text->hidden) return;
+    const HSD_Text* t = rc->title_text;
+    GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_ZERO, GX_CC_ZERO, GX_CC_C0);
+    GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A0);
+    GXSetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+    GXSetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
+    int rows = 0;
+    for (int r = 0; r < SB_HUD_ROWS; r++) {
+        for (int c = 0; c < SB_HUD_COLS; c++) {
+            if (rc->hud.entries[r][c].label[0] || rc->hud.entries[r][c].glyphs[0]) rows = r + 1;
+        }
+    }
+    float box_w = (float)(SB_HUD_COLS * SB_HUD_COL_CHARS) * SB_HUD_CHAR_W;
+    gx_color(8, 10, 18, 190);
+    gx_rect(t, -14.0f, -10.0f, box_w + 14.0f, (float)(rows + 1) * SB_HUD_LINE_H + 4.0f);
+    gx_color(255, 210, 60, 255); /* a thin accent line under the title */
+    gx_rect(t, -14.0f, SB_HUD_LINE_H - 7.0f, box_w + 14.0f, SB_HUD_LINE_H - 5.0f);
+    for (int r = 0; r < SB_HUD_ROWS; r++) {
+        for (int c = 0; c < SB_HUD_COLS; c++) {
+            const SbHudEntry* e = &rc->hud.entries[r][c];
+            float cx[3], lx;
+            float x0 = (float)(c * SB_HUD_COL_CHARS) * SB_HUD_CHAR_W, y0 = (float)(r + 1) * SB_HUD_LINE_H;
+            int n = sb_hud_entry_layout(e, x0, y0, cx, &lx);
+            float cy = y0 + 16.0f;
+            for (int g = 0; g < n; g++) {
+                if (g) { /* between glyphs: a small plus for "hold together", a slash for "either" */
+                    float mx = (cx[g - 1] + k_glyph_styles[e->glyphs[g - 1]].w * 0.5f +
+                                cx[g] - k_glyph_styles[e->glyphs[g]].w * 0.5f) * 0.5f;
+                    gx_color(235, 235, 235, 255);
+                    if (e->combo) {
+                        gx_rect(t, mx - 4.0f, cy - 1.0f, mx + 4.0f, cy + 1.0f);
+                        gx_rect(t, mx - 1.0f, cy - 4.0f, mx + 1.0f, cy + 4.0f);
+                    } else {
+                        GXBegin(GX_QUADS, GX_VTXFMT0, 4);
+                        gx_vert(t, mx + 2.0f, cy - 8.0f);
+                        gx_vert(t, mx + 4.0f, cy - 8.0f);
+                        gx_vert(t, mx - 2.0f, cy + 8.0f);
+                        gx_vert(t, mx - 4.0f, cy + 8.0f);
+                        GXEnd();
+                    }
+                }
+                gx_glyph(t, e->glyphs[g], cx[g], cy);
+            }
+        }
+    }
+}
+
+static void sb_text_clean(char* out, size_t cap, const char* in) {
+    size_t n = 0;
+    for (; in && *in && n + 1 < cap; in++) {
+        char c = *in;
+        if (c == '[' || c == ']' || c == '+') c = ' '; /* SisLib control characters */
+        out[n++] = c;
+    }
+    out[n] = '\0';
+}
+
+static bool sb_text_ensure(SbRuntimeCtx* rc) {
+    if (rc->title_text) return true;
+    HSD_GObj* hud_cam = ifAll_GetHUDGObj();
+    if (!hud_cam) return false;
+    if (rc->text_canvas < 0) rc->text_canvas = HSD_SisLib_803A611C(0, hud_cam, 14, 15, 0, 11, 0, 19);
+    if (rc->text_canvas < 0) return false;
+    rc->title_text = HSD_SisLib_803A6754(0, rc->text_canvas);
+    if (!rc->title_text) return false;
+    HSD_Text* t = rc->title_text;
+    t->default_alignment = 0;
+    t->default_kerning = 0; /* fixed 32-unit advance, so the button shapes line up with the labels */
+    t->font_size.x = SB_HUD_FONT;
+    t->font_size.y = SB_HUD_FONT;
+    t->pos_x = -26.5f;
+    t->pos_y = -21.0f;
+    t->pos_z = 0.0f;
+    t->bg_color.a = 0; /* the render callback draws the box, under the button shapes */
+    s_hud_rc = rc;
+    t->render_callback = sb_hud_render;
+    for (int i = 0; i < SB_HUD_TEXTS; i++) HSD_SisLib_803A6B98(t, 0.0f, 0.0f, "%s", "");
+    rc->last_text[0] = '\0';
+    return true;
+}
+
+static void sb_text_set(SbRuntimeCtx* rc, int idx, float x, float y, const char* str, GXColor* col) {
+    char clean[64];
+    sb_text_clean(clean, sizeof(clean), str);
+    HSD_SisLib_803A746C(rc->title_text, idx, x, y);
+    HSD_SisLib_803A70A0(rc->title_text, idx, "%s", clean);
+    HSD_SisLib_803A74F0(rc->title_text, idx, col);
+}
+
+/* Shows rc->hud. Only rewrites the sub-texts when the content changes. */
+static void sb_text_show(SbRuntimeCtx* rc, uint8_t alpha) {
+    if (!sb_text_ensure(rc)) return;
+    char key[512];
+    int kn = snprintf(key, sizeof(key), "%d|%s", rc->hud_box ? 1 : 0, rc->hud.title);
+    for (int r = 0; r < SB_HUD_ROWS && kn > 0 && kn < (int)sizeof(key); r++) {
+        for (int c = 0; c < SB_HUD_COLS && kn > 0 && kn < (int)sizeof(key); c++) {
+            const SbHudEntry* e = &rc->hud.entries[r][c];
+            kn += snprintf(key + kn, sizeof(key) - (size_t)kn, "|%u%u%u%u%s", e->glyphs[0], e->glyphs[1],
+                           e->glyphs[2], e->combo, e->label);
+        }
+    }
+    if (strcmp(rc->last_text, key) != 0) {
+        GXColor shadow = { 0, 0, 0, 255 }, white = { 255, 255, 255, 255 }, gold = { 255, 220, 90, 255 };
+        sb_text_set(rc, 0, 2.0f, 2.0f, rc->hud.title, &shadow);
+        sb_text_set(rc, 1, 0.0f, 0.0f, rc->hud.title, rc->hud_box ? &gold : &white);
+        for (int r = 0; r < SB_HUD_ROWS; r++) {
+            for (int c = 0; c < SB_HUD_COLS; c++) {
+                int e_i = r * SB_HUD_COLS + c;
+                const SbHudEntry* e = &rc->hud.entries[r][c];
+                float cx[3], lx;
+                float x0 = (float)(c * SB_HUD_COL_CHARS) * SB_HUD_CHAR_W, y0 = (float)(r + 1) * SB_HUD_LINE_H;
+                int n = sb_hud_entry_layout(e, x0, y0, cx, &lx);
+                sb_text_set(rc, 2 + 2 * e_i, lx + 2.0f, y0 + 2.0f, e->label, &shadow);
+                sb_text_set(rc, 3 + 2 * e_i, lx, y0, e->label, &white);
+                for (int g = 0; g < 3; g++) {
+                    int idx = 2 + 2 * SB_HUD_ROWS * SB_HUD_COLS + 3 * e_i + g;
+                    if (g < n) {
+                        const SbGlyphStyle* gs = &k_glyph_styles[e->glyphs[g]];
+                        GXColor lc = { gs->lr, gs->lg, gs->lb, 255 };
+                        sb_text_set(rc, idx, cx[g] - SB_HUD_CHAR_W * 0.5f, y0, sb_glyph_letter(e->glyphs[g]), &lc);
+                    } else {
+                        sb_text_set(rc, idx, 0.0f, 0.0f, "", &white);
+                    }
+                }
+            }
+        }
+        strncpy(rc->last_text, key, sizeof(rc->last_text) - 1);
+        rc->last_text[sizeof(rc->last_text) - 1] = '\0';
+    }
+    (void)alpha; /* SisLib sub-text colours carry no alpha: the name card shows, then hides */
+    rc->title_text->hidden = false;
+}
+
+static void sb_text_hide(SbRuntimeCtx* rc) {
+    if (rc->title_text) rc->title_text->hidden = true;
+}
+
 static void host_update_title_card(void* ctx, const char* name, uint8_t alpha, bool visible) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
     if (!visible) {
-        if (rc->title_text) rc->title_text->hidden = true;
+        sb_text_hide(rc);
         return;
     }
-    if (!rc->title_text) {
-        HSD_GObj* hud_cam = ifAll_GetHUDGObj();
-        if (!hud_cam) return;
-        if (rc->text_canvas < 0) {
-            rc->text_canvas = HSD_SisLib_803A611C(0, hud_cam, 14, 15, 0, 11, 0, 19);
-        }
-        if (rc->text_canvas < 0) return;
-        rc->title_text = HSD_SisLib_803A6754(0, rc->text_canvas);
-        if (!rc->title_text) return;
-        rc->title_text->default_alignment = 0;
-        rc->title_text->font_size.x = 0.024f;
-        rc->title_text->font_size.y = 0.024f;
-        rc->title_text->pos_x = -26.5f;
-        rc->title_text->pos_y = -21.0f;
-        rc->title_text->pos_z = 0.0f;
-        for (int li = 0; li < SB_HUD_MAX_LINES; li++) {
-            float y = li * 42.0f;
-            HSD_SisLib_803A6B98(rc->title_text, 2.0f, y + 2.0f, "%s", "");
-            HSD_SisLib_803A6B98(rc->title_text, 0.0f, y, "%s", "");
-        }
-        rc->last_text[0] = '\0';
-    }
-    if (strcmp(rc->last_text, name) != 0) {
-        const char* p = name;
-        for (int li = 0; li < SB_HUD_MAX_LINES; li++) {
-            char line[128];
-            int n = 0;
-            while (*p && *p != '\n' && n < (int)sizeof(line) - 1) {
-                char c = *p++;
-                /* SisLib treats '[' / ']' as control sequences and eats the following char. */
-                if (c == '[' || c == ']') c = ' ';
-                line[n++] = c;
-            }
-            line[n] = '\0';
-            if (*p == '\n') p++;
-            HSD_SisLib_803A70A0(rc->title_text, li * 2 + 0, "%s", line);
-            HSD_SisLib_803A70A0(rc->title_text, li * 2 + 1, "%s", line);
-        }
-        strncpy(rc->last_text, name, sizeof(rc->last_text) - 1);
-        rc->last_text[sizeof(rc->last_text) - 1] = '\0';
-    }
-    GXColor shadow = { 0, 0, 0, alpha };
-    GXColor fg = { 255, 255, 255, alpha };
-    for (int li = 0; li < SB_HUD_MAX_LINES; li++) {
-        HSD_SisLib_803A74F0(rc->title_text, li * 2 + 0, &shadow);
-        HSD_SisLib_803A74F0(rc->title_text, li * 2 + 1, &fg);
-    }
-    rc->title_text->hidden = false;
+    memset(&rc->hud, 0, sizeof(rc->hud));
+    strncpy(rc->hud.title, name, sizeof(rc->hud.title) - 1);
+    rc->hud_box = false;
+    sb_text_show(rc, alpha);
 }
 
 static const SbHostOps k_host_ops = {
@@ -266,25 +539,26 @@ static uint16_t sb_count_joints(HSD_GObj* gobj) {
     return n;
 }
 
-static void pool_set_slot_transform(void* ctx, uint16_t slot, float x, float y, float w, float h, float rot_rad, bool visible) {
-    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
-    if (rc->live_pool_base == SB_NO_INDEX || slot >= rc->box_slots) return;
-    HSD_JObj* j = sb_get_joint(rc->mover_gobj, (uint16_t)(rc->live_pool_base + slot));
-    if (!j) return;
-    HSD_JObjSetTranslateX(j, x);
-    HSD_JObjSetTranslateY(j, y);
-    HSD_JObjSetScaleX(j, w > 0.05f ? w : 0.05f);
-    HSD_JObjSetScaleY(j, h > 0.05f ? h : 0.05f);
-    HSD_JObjSetRotationZ(j, rot_rad);
-    if (visible) HSD_JObjClearFlags(j, JOBJ_HIDDEN);
-    else HSD_JObjSetFlags(j, JOBJ_HIDDEN);
+/* The slot's own TObj (the baker gives every slot one, sharing the bank images). */
+static HSD_TObj* sb_slot_tobj(HSD_JObj* j) {
+    if (!j || (j->flags & (JOBJ_PTCL | JOBJ_SPLINE))) return NULL;
+    HSD_DObj* d = j->u.dobj;
+    return (d && d->mobj) ? d->mobj->tobj : NULL;
 }
 
-static void pool_set_tri_transform(void* ctx, uint16_t slot, float x, float y, float sx, float sy, float rot_rad, bool visible) {
-    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
-    if (rc->tri_pool_base == SB_NO_INDEX || slot >= rc->tri_slots) return;
-    HSD_JObj* j = sb_get_joint(rc->mover_gobj, (uint16_t)(rc->tri_pool_base + slot));
-    if (!j) return;
+/* Tiles the slot's texture once per SB_TEX_REPEAT world units, like the baked shapes (unit UVs times size). */
+static void sb_slot_tile(HSD_JObj* j, float w, float h) {
+    HSD_TObj* t = sb_slot_tobj(j);
+    if (!t) return;
+    float sx = SB_TEX_REPEAT / (w > 1.0f ? w : 1.0f), sy = SB_TEX_REPEAT / (h > 1.0f ? h : 1.0f);
+    if (t->scale.x != sx || t->scale.y != sy) {
+        t->scale.x = sx;
+        t->scale.y = sy;
+        t->flags |= TEX_MTX_DIRTY;
+    }
+}
+
+static void sb_place_joint(HSD_JObj* j, float x, float y, float sx, float sy, float rot_rad, bool visible) {
     HSD_JObjSetTranslateX(j, x);
     HSD_JObjSetTranslateY(j, y);
     HSD_JObjSetScaleX(j, sx > 0.05f ? sx : 0.05f);
@@ -292,6 +566,28 @@ static void pool_set_tri_transform(void* ctx, uint16_t slot, float x, float y, f
     HSD_JObjSetRotationZ(j, rot_rad);
     if (visible) HSD_JObjClearFlags(j, JOBJ_HIDDEN);
     else HSD_JObjSetFlags(j, JOBJ_HIDDEN);
+}
+
+static void pool_set_slot_transform(void* ctx, uint16_t slot, float x, float y, float w, float h, float rot_rad, bool visible) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (slot >= rc->box_slots || !rc->box_j[slot]) return;
+    sb_place_joint(rc->box_j[slot], x, y, w, h, rot_rad, visible);
+    if (visible) sb_slot_tile(rc->box_j[slot], w, h);
+}
+
+static void pool_set_tri_transform(void* ctx, uint16_t slot, float x, float y, float sx, float sy, float rot_rad, bool visible) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (slot >= rc->tri_slots || !rc->tri_j[slot]) return;
+    sb_place_joint(rc->tri_j[slot], x, y, sx, sy, rot_rad, visible);
+    if (visible) sb_slot_tile(rc->tri_j[slot], sx, sy);
+}
+
+static void pool_set_slot_texture(void* ctx, bool tri, uint16_t slot, uint8_t texture) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    HSD_JObj* j = tri ? (slot < rc->tri_slots ? rc->tri_j[slot] : NULL) : (slot < rc->box_slots ? rc->box_j[slot] : NULL);
+    HSD_TObj* t = sb_slot_tobj(j);
+    if (!t || texture >= SB_TEXTURES || !rc->palette[texture]) return;
+    t->imagedesc = rc->palette[texture]; /* what texture animation does; the image is shared, nothing to free */
 }
 
 static void host_update_cursor_3d(SbRuntimeCtx* rc, float cx, float cy, bool visible) {
@@ -305,27 +601,61 @@ static void host_update_cursor_3d(SbRuntimeCtx* rc, float cx, float cy, bool vis
     else HSD_JObjSetFlags(j, JOBJ_HIDDEN);
 }
 
-static void host_update_editor_camera(SbRuntimeCtx* rc, float cx, float cy, bool active) {
+/* While editing, the camera frames the cursor alone (fighters stop being camera subjects), the stage's camera
+ * limits are widened to the blast zones and its zoom range opened up, and the C-Stick zoom scales the framing.
+ * Everything is restored on leaving edit mode. */
+static void host_update_editor_camera(SbRuntimeCtx* rc, float cx, float cy, float zoom, bool active) {
+    uint32_t fi = 0;
     if (!active) {
         if (rc->cam_subject) {
             Camera_800290D4(rc->cam_subject);
             rc->cam_subject = NULL;
         }
+        if (rc->cam_saved) {
+            stage_info.cam_info = rc->saved_cam;
+            for (HSD_GObj* fg = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER]; fg != NULL && fi < SB_MAX_FIGHTERS; fg = fg->next, fi++) {
+                Fighter* fp = GET_FIGHTER(fg);
+                if (fp && fp->x890_cameraBox) fp->x890_cameraBox->state = (CmSubjectState)rc->saved_subject_state[fi];
+            }
+            rc->cam_saved = false;
+        }
         return;
+    }
+    if (!rc->cam_saved) {
+        rc->saved_cam = stage_info.cam_info;
+        for (HSD_GObj* fg = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER]; fg != NULL && fi < SB_MAX_FIGHTERS; fg = fg->next, fi++) {
+            Fighter* fp = GET_FIGHTER(fg);
+            rc->saved_subject_state[fi] = (fp && fp->x890_cameraBox) ? (uint8_t)fp->x890_cameraBox->state : 0u;
+        }
+        StageCameraInfo* ci = &stage_info.cam_info;
+        float ox = ci->cam_x_offset, oy = ci->cam_y_offset;
+        ci->cam_bounds.left = stage_info.blast_zone.left - ox;
+        ci->cam_bounds.right = stage_info.blast_zone.right - ox;
+        ci->cam_bounds.top = stage_info.blast_zone.top - oy;
+        ci->cam_bounds.bottom = stage_info.blast_zone.bottom - oy;
+        ci->cam_max_depth = rc->saved_cam.cam_max_depth * 3.0f;
+        ci->cam_zoom_rate = rc->saved_cam.cam_zoom_rate * 0.4f;
+        rc->cam_saved = true;
+    }
+    fi = 0;
+    for (HSD_GObj* fg = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER]; fg != NULL && fi < SB_MAX_FIGHTERS; fg = fg->next, fi++) {
+        Fighter* fp = GET_FIGHTER(fg);
+        if (fp && fp->x890_cameraBox) fp->x890_cameraBox->state = CmSubjectState_Inactive;
     }
     if (!rc->cam_subject) {
         rc->cam_subject = Camera_80029020();
     }
     if (!rc->cam_subject) return;
+    rc->cam_subject->state = CmSubjectState_Active;
     rc->cam_subject->pos.x = cx;
     rc->cam_subject->pos.y = cy;
     rc->cam_subject->pos.z = 0.0f;
     rc->cam_subject->bone_pos = rc->cam_subject->pos;
     rc->cam_subject->facing_dir = 1.0f;
-    rc->cam_subject->target_ext.h.x = -95.0f;
-    rc->cam_subject->target_ext.h.y = 95.0f;
-    rc->cam_subject->target_ext.v.x = 65.0f;
-    rc->cam_subject->target_ext.v.y = -55.0f;
+    rc->cam_subject->target_ext.h.x = -SB_CAM_EXT_H * zoom;
+    rc->cam_subject->target_ext.h.y = SB_CAM_EXT_H * zoom;
+    rc->cam_subject->target_ext.v.x = SB_CAM_EXT_UP * zoom;
+    rc->cam_subject->target_ext.v.y = -SB_CAM_EXT_DOWN * zoom;
     rc->cam_subject->target_ext.v.z = 0.0f;
     rc->cam_subject->ext = rc->cam_subject->target_ext;
 }
@@ -342,11 +672,17 @@ static const SbLivePoolOps k_pool_ops = {
     .set_slot_coll_enabled = pool_set_slot_coll_enabled,
     .set_cursor_pos        = NULL,
     .set_tri_transform     = pool_set_tri_transform,
+    .set_slot_texture      = pool_set_slot_texture,
 };
 
 static void sb_pool_sync(SbRuntimeCtx* rc) {
-    sb_live_pool_sync2(&rc->editor, rc->box_slots, rc->tri_slots, &k_pool_ops, rc, NULL);
+    sb_live_pool_sync_frame(&rc->editor, rc->box_slots, rc->tri_slots, &k_pool_ops, rc, NULL, rc->play_frame);
     rc->pool_synced = true;
+    rc->pool_animated = false;
+    for (uint16_t i = 0; i < rc->editor.doc.shape_count; i++) {
+        uint8_t k = rc->editor.doc.shapes[i].behav_kind;
+        if (k == SB_BH_MOVE || k == SB_BH_SPIN) rc->pool_animated = true;
+    }
 }
 
 static void sb_proc(HSD_GObj* gobj) {
@@ -391,13 +727,14 @@ static void sb_proc(HSD_GObj* gobj) {
             fp->self_vel.y = 0.0f;
         }
         /* Render ONLY this client's private text menu; the yellow 3D cursor joint marks the crosshair. */
-        char hud[512];
-        if (sb_editor_hud_text_for_player(&rc->editor, s_local_port, hud, sizeof(hud)) > 0) {
-            host_update_title_card(rc, hud, 255, true);
+        if (sb_editor_hud_layout(&rc->editor, s_local_port, &rc->hud)) {
+            rc->hud_box = true;
+            sb_text_show(rc, 255);
         }
-        float cx = rc->editor.players[s_local_port].cursor_x;
-        float cy = rc->editor.players[s_local_port].cursor_y;
-        host_update_editor_camera(rc, cx, cy, true);
+        const SbPlayerState* me = &rc->editor.players[s_local_port];
+        float cx = me->cursor_x, cy = me->cursor_y;
+        host_update_editor_camera(rc, cx, cy, me->zoom > 0.0f ? me->zoom : 1.0f, true);
+        rc->play_frame = 0;
         sb_pool_sync(rc);
         host_update_cursor_3d(rc, cx, cy, true);
         return;
@@ -405,7 +742,7 @@ static void sb_proc(HSD_GObj* gobj) {
     if (was_active && !rc->editor.active) {
         /* Leaving edit mode: hide private HUD & cursor, restore camera, unfreeze fighters, and rebuild SBB2. */
         for (uint32_t fi = 0; fi < SB_MAX_FIGHTERS; fi++) rc->has_saved_pos[fi] = false;
-        host_update_editor_camera(rc, 0.0f, 0.0f, false);
+        host_update_editor_camera(rc, 0.0f, 0.0f, 1.0f, false);
         host_update_cursor_3d(rc, 0.0f, 0.0f, false);
         host_update_title_card(rc, "", 0, false);
         sb_pool_sync(rc);
@@ -413,9 +750,16 @@ static void sb_proc(HSD_GObj* gobj) {
         uint8_t sbb_buf[4096];
         int n = sb_editor_build_sbb2(&rc->editor, sbb_buf, sizeof(sbb_buf));
         if (n > 0) {
+            sb_remove_live_objects(rc);
             sb_load_table(&rc->state, sbb_buf, (uint32_t)n);
             rc->state.title_age = SB_TITLE_DURATION; /* the title card plays at match start, not after each edit */
         }
+    }
+
+    if (rc->pool_animated) {
+        /* Shapes with a move or spin effect: their slots (and collision) follow the effect every frame. */
+        rc->play_frame++;
+        sb_pool_sync(rc);
     }
 
     SbFighterSnapshot snaps[SB_MAX_FIGHTERS];
@@ -459,6 +803,7 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
     if (!rc) return;
     memset(rc, 0, sizeof(*rc));
     rc->text_canvas = -1;
+    s_hud_rc = NULL; /* the previous match's text box went with its scene */
     rc->live_pool_base = SB_NO_INDEX;
     rc->tri_pool_base = SB_NO_INDEX;
     rc->cursor_jobj_idx = SB_NO_INDEX;
@@ -474,25 +819,37 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
         if (gp && gp->map_id == mover_map_id) { rc->mover_gobj = g; break; }
     }
     if (rc->mover_gobj) {
-        /* hsdtool ends map gobj 6/3 with [box slots][triangle slots][cursor][info]; the info joint's
-         * translation is (box slots, triangle slots, 1). */
+        /* hsdtool ends map gobj 6/3 with [box slots][triangle slots][cursor][palette][info]; the info joint's
+         * translation is (box slots, triangle slots, 2). Bakes from before the palette end with
+         * [box][tri][cursor][info] and z = 1: those still work, with checker textures. */
         uint16_t nj = sb_count_joints(rc->mover_gobj);
         HSD_JObj* info = nj >= 3u ? sb_get_joint(rc->mover_gobj, (uint16_t)(nj - 1u)) : NULL;
         if (info) {
             float bx = info->translate.x, ty = info->translate.y, tz = info->translate.z;
             uint16_t nb = (uint16_t)(bx + 0.5f), nt = (uint16_t)(ty + 0.5f);
-            if (tz > 0.5f && tz < 1.5f && nb <= SB_POOL_MAX_SLOTS && nt <= SB_POOL_MAX_SLOTS &&
-                nj >= (uint16_t)(1u + nb + nt + 2u)) {
+            uint16_t extra = (tz > 1.5f && tz < 2.5f) ? 1u : 0u; /* the palette joint */
+            if (tz > 0.5f && tz < 2.5f && nb <= SB_POOL_MAX_SLOTS && nt <= SB_POOL_MAX_SLOTS &&
+                nj >= (uint16_t)(1u + nb + nt + 2u + extra)) {
                 rc->box_slots = nb;
                 rc->tri_slots = nt;
-                rc->cursor_jobj_idx = (uint16_t)(nj - 2u);
+                rc->cursor_jobj_idx = (uint16_t)(nj - 2u - extra);
                 rc->tri_pool_base = (uint16_t)(rc->cursor_jobj_idx - nt);
                 rc->live_pool_base = (uint16_t)(rc->tri_pool_base - nb);
+                for (uint16_t i = 0; i < nb; i++) rc->box_j[i] = sb_get_joint(rc->mover_gobj, (uint16_t)(rc->live_pool_base + i));
+                for (uint16_t i = 0; i < nt; i++) rc->tri_j[i] = sb_get_joint(rc->mover_gobj, (uint16_t)(rc->tri_pool_base + i));
+                HSD_JObj* pal = extra ? sb_get_joint(rc->mover_gobj, (uint16_t)(nj - 2u)) : NULL;
+                if (pal && !(pal->flags & (JOBJ_PTCL | JOBJ_SPLINE))) {
+                    int t = 0;
+                    for (HSD_DObj* d = pal->u.dobj; d != NULL && t < SB_TEXTURES; d = d->next, t++) {
+                        rc->palette[t] = (d->mobj && d->mobj->tobj) ? d->mobj->tobj->imagedesc : NULL;
+                    }
+                }
             }
         }
-        OSReport("sb_attach: mover_gobj=%p joints=%u boxes=%u@%u tris=%u@%u cursor=%u\n",
+        OSReport("sb_attach: mover_gobj=%p joints=%u boxes=%u@%u tris=%u@%u cursor=%u palette=%s\n",
                  (void*)rc->mover_gobj, (unsigned)nj, (unsigned)rc->box_slots, (unsigned)rc->live_pool_base,
-                 (unsigned)rc->tri_slots, (unsigned)rc->tri_pool_base, (unsigned)rc->cursor_jobj_idx);
+                 (unsigned)rc->tri_slots, (unsigned)rc->tri_pool_base, (unsigned)rc->cursor_jobj_idx,
+                 rc->palette[0] ? "yes" : "no");
     } else {
         OSReport("sb_attach: mover_gobj NOT FOUND (map_id=%d)\n", mover_map_id);
     }
