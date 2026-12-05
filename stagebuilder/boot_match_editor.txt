@@ -1,0 +1,13 @@
+# Like boot_match.txt, then opens the native in-game Stage Builder editor (L + R + D-Pad Up on port 1)
+# just after the match starts, and hands the pads back. Used when a --game-dll is given.
+@release 120
+@scene 2
+60 A
+61
+62 A p=2
+63 p=2
+120 START
+121
+200 L+R
+203 L+R+DU
+206

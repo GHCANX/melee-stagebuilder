@@ -258,16 +258,21 @@ class Format(unittest.TestCase):
         self.assertNotIn("--match", cmd)
         self.assertNotIn("--script", cmd)
         self.assertEqual(env, {"MELEE_GAME_DLL": os.path.abspath("/b/melee_game.so")})
+        cmd, _ = mu_export.launch_command("/mu/melee_source", "melee.iso", "out/files", game_dll="/b/g.so", env={})
+        self.assertEqual(cmd[cmd.index("--script") + 1], mu_export.BOOT_EDITOR_SCRIPT)
 
     def test_boot_script_syntax(self):
         import re
         import mu_export
-        with open(mu_export.BOOT_SCRIPT) as f:
-            lines = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
         tok = r"(A|B|X|Y|Z|L|R|START|DU|DD|DL|DR|p=[1-6]|[sc][xy]=-?\d+|[lr]=\d+)"
-        for ln in lines:
-            self.assertRegex(ln, rf"^(@(release|scene|match|matchrt|loop) [\d:]+|\d+( {tok})*)$")
-        self.assertIn("@release 30", lines)
+        for path, release in ((mu_export.BOOT_SCRIPT, "@release 30"), (mu_export.BOOT_EDITOR_SCRIPT, "@release 120")):
+            with open(path) as f:
+                lines = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
+            for ln in lines:
+                self.assertRegex(ln, rf"^(@(release|scene|match|matchrt|loop) [\d:]+|\d+([ +]{tok})*)$")
+            self.assertIn(release, lines)
+        with open(mu_export.BOOT_EDITOR_SCRIPT) as f:
+            self.assertIn("L+R+DU", f.read())
 
     def test_mu_version(self):
         import tempfile
