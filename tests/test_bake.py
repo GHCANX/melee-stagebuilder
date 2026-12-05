@@ -257,7 +257,7 @@ class Format(unittest.TestCase):
                                             game_dll="/b/melee_game.so", env={})
         self.assertNotIn("--match", cmd)
         self.assertNotIn("--script", cmd)
-        self.assertEqual(env, {"MELEE_GAME_DLL": "/b/melee_game.so"})
+        self.assertEqual(env, {"MELEE_GAME_DLL": os.path.abspath("/b/melee_game.so")})
 
     def test_boot_script_syntax(self):
         import re
