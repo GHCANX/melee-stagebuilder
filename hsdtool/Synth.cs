@@ -100,20 +100,30 @@ static class Synth
         var pool = plan.GetProperty("live_pool");
         var poolGroups = pool.GetProperty("groups").EnumerateArray().Select(g => g.GetInt32()).ToArray();
         int boxSlots = pool.GetProperty("box_slots").GetInt32(), triSlots = pool.GetProperty("tri_slots").GetInt32();
-        int expectLinks = moverLinks + poolGroups.Length;
+        var outlineGroups = pool.GetProperty("outline_groups").EnumerateArray().Select(g => g.GetInt32()).ToArray();
+        int expectLinks = moverLinks + poolGroups.Length + outlineGroups.Length;
         // HSDRaw sizes the array from the gap to the next struct, so it can read back longer: trust the count
         Check(mg6.CollisionLinkCount == expectLinks && links.Length >= expectLinks,
               $"mover links {mg6.CollisionLinkCount}/{links.Length} (want {expectLinks})");
         var tl = mg6.RootNode.TreeList;
         for (int k = 0; k < moverLinks && k < links.Length; k++)
             Check(links[k].JOBJIndex < tl.Count && (links[k].JOBJIndex % 2) == 0, $"link joint {links[k].JOBJIndex}");
-        // live pool: [box slots][tri slots][cursor][palette][info]; info's translation names the slot counts
+        // live pool: [box slots][tri slots][cursor][palette][outlines][info]; info's translation names the slot counts
         var infoJ = tl[tl.Count - 1];
-        Check((int)infoJ.TX == boxSlots && (int)infoJ.TY == triSlots && (int)infoJ.TZ == 2, "live pool info joint");
+        Check((int)infoJ.TX == boxSlots && (int)infoJ.TY == triSlots && (int)infoJ.TZ == 4 &&
+              (poolGroups.Length == 0 || (int)infoJ.SX == poolGroups[0]) && (int)infoJ.SY == outlineGroups.Length,
+              "live pool info joint");
         int palDobjs = 0;
-        for (var d = tl[tl.Count - 2].Dobj; d != null; d = d.Next) palDobjs++;
+        for (var d = tl[tl.Count - 3].Dobj; d != null; d = d.Next) palDobjs++;
         Check(palDobjs == 16, "live pool texture palette");
-        int poolBase = tl.Count - 3 - triSlots - boxSlots;
+        Check(tl[tl.Count - 2].Dobj == null && (tl[tl.Count - 2].Flags & JOBJ_FLAG.HIDDEN) == 0, "live pool outlines joint");
+        for (int o = 0; o < outlineGroups.Length; o++)
+        {
+            int li = moverLinks + poolGroups.Length + o;
+            if (li >= links.Length) break;
+            Check(links[li].CollisionIndex == outlineGroups[o] && links[li].JOBJIndex == tl.Count - 2, $"live pool outline link {o}");
+        }
+        int poolBase = tl.Count - 4 - triSlots - boxSlots;
         for (int s2 = 0; s2 < poolGroups.Length && moverLinks + s2 < links.Length; s2++)
         {
             var l = links[moverLinks + s2];

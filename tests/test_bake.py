@@ -83,6 +83,18 @@ class CollisionLayout(unittest.TestCase):
         self.assertEqual((a, b), ([-50.0, 0.0], [50.0, 0.0]), "the top runs left to right")
         self.check_layout(plan)
 
+    def test_polygon_spike_is_pruned(self):
+        """A polygon outline that doubles back over its own first edge (as the browser editor can save) bakes with
+        no overlapping wall lines at the joining corner."""
+        sq = [[-50, 0], [50, 0], [50, -40], [-50, -40]]
+        spiked = sq + [[-50, 0.0006], [-50, 5.0055]]  # back up past the start, then the closing edge comes down
+        self.assertEqual(bake.prune_spikes([tuple(p) for p in spiked]), [tuple(p) for p in sq])
+        clean, _ = bake.plan(doc(shapes=[dict(kind="polygon", x=0, y=0, points=sq)]))
+        plan, _ = bake.plan(doc(shapes=[dict(kind="polygon", x=0, y=0, points=spiked)]))
+        static = lambda pl: [ln for ln in pl["collision"]["lines"] if not ln["phys"] & bake.DYN]
+        self.assertLessEqual(len(static(plan)), len(static(clean)) + 1)
+        self.check_layout(plan)
+
     def test_static_platform_is_floor_only(self):
         plan, _ = bake.plan(doc(shapes=[dict(kind="box", solidity="platform", x=0, y=20, w=60, h=10),
                                         dict(kind="box", x=0, y=-10, w=100, h=20)]))

@@ -277,9 +277,13 @@ static class Bake
         //   cursor      a bright unlit yellow marker
         //   palette     a hidden joint holding one DObj per bank texture (stagedoc TEXTURES order): the native
         //               module copies a texture's image into a slot's own TObj when a shape's texture changes
-        //   info        an empty hidden joint whose translation is (box slots, tri slots, 2): the native module
-        //               finds the pool by counting back from it (native/stagebuilder/mu_gr_stagebuilder.c);
-        //               z = 2 marks this layout (z = 1 was the layout without the palette)
+        //   outlines    an empty, visible joint at the origin that the outline collision groups are linked to
+        //               (each a closed loop of dynamic lines; the native module writes their corners)
+        //   info        an empty hidden joint whose translation is (box slots, tri slots, 4) and scale (box slot
+        //               0's collision group, outline count, corners per outline); the box and outline groups are
+        //               consecutive: the native module finds the pool by counting back from it and maps a
+        //               fighter's floor to a placed shape for its effect (native/stagebuilder/mu_gr_stagebuilder.c).
+        //               Older layouts: z = 3 without the outlines joint, 2 without the group, 1 without the palette.
         // Every slot has its own MObj and TObj (sharing the bank image data), so the native module can give each
         // slot its own texture and tile it by the slot's size.
         // Pool joints start 9500 units below the stage, so their collision is out of play until the editor moves
@@ -288,6 +292,8 @@ static class Bake
         int boxSlots = pool.GetProperty("box_slots").GetInt32(), triSlots = pool.GetProperty("tri_slots").GetInt32();
         var poolGroups = pool.GetProperty("groups").EnumerateArray().Select(g => g.GetInt32()).ToArray();
         if (poolGroups.Length != boxSlots) throw new Exception("live pool groups");
+        for (int g = 1; g < poolGroups.Length; g++)
+            if (poolGroups[g] != poolGroups[0] + g) throw new Exception("live pool groups must be consecutive");
         int poolBase = 1 + 2 * count + objJoints.Length;
         var unitTris = new List<GX_Vertex>();
         Kit.AddBox(unitTris, -0.5f, 0.5f, -0.5f, 0.5f, -6f, 6f);
@@ -327,7 +333,19 @@ static class Bake
         ChainDobjs(palette, bank.Select(t => new HSD_DOBJ { Mobj = Parts.Mobj(t), Pobj = triPobj }));
         parents.Add(palette);
         parentAnims.Add(new HSD_AnimJoint());
-        var info = Joint(boxSlots, triSlots, 2f);
+        var outlineGroups = pool.GetProperty("outline_groups").EnumerateArray().Select(g => g.GetInt32()).ToArray();
+        int outlineVerts = pool.GetProperty("outline_verts").GetInt32();
+        for (int g = 0; g < outlineGroups.Length; g++)
+            if (outlineGroups[g] != poolGroups[0] + boxSlots + g) throw new Exception("live pool outline groups must follow the box groups");
+        var outlineJ = Joint(0, 0, 0);
+        parents.Add(outlineJ);
+        parentAnims.Add(new HSD_AnimJoint());
+        int outlineJoint = poolBase + boxSlots + triSlots + 2; // after the cursor and the palette
+        foreach (var g in outlineGroups) links.Add((g, outlineJoint));
+        var info = Joint(boxSlots, triSlots, 4f);
+        info.SX = poolGroups.Length > 0 ? poolGroups[0] : 0;
+        info.SY = outlineGroups.Length;
+        info.SZ = outlineVerts;
         info.Flags |= JOBJ_FLAG.HIDDEN;
         parents.Add(info);
         parentAnims.Add(new HSD_AnimJoint());
@@ -336,7 +354,7 @@ static class Bake
         for (int k = 0; k < parentAnims.Count - 1; k++) parentAnims[k].Next = parentAnims[k + 1];
         rootAnim.Child = parentAnims[0];
         var group = Group(root, rootAnim, links);
-        int expected = poolBase + boxSlots + triSlots + 3;
+        int expected = poolBase + boxSlots + triSlots + 4;
         if (root.TreeList.Count != expected) throw new Exception("mover joint layout");
         return group;
     }

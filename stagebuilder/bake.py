@@ -52,7 +52,9 @@ MAX_LINES = 1535
 # each with a 4-line dynamic collision square) and triangle slots (unit right-triangle prisms, drawn only).
 LIVE_POOL_BOX_SLOTS = 64
 LIVE_POOL_TRI_SLOTS = 112
-LIVE_POOL_LINES = 4 * LIVE_POOL_BOX_SLOTS
+LIVE_POOL_OUTLINES = 6        # collision outlines for solid circles, wedges and polygons placed in a match
+LIVE_POOL_OUTLINE_VERTS = 16   # corners per outline (a polygon has at most 16; fewer are filled by splitting edges)
+LIVE_POOL_LINES = 4 * LIVE_POOL_BOX_SLOTS + LIVE_POOL_OUTLINES * LIVE_POOL_OUTLINE_VERTS
 MAX_ITEM_SPAWNS = 20
 
 # CollPhysics bits (HSDRaw): Top 1, Bottom 2, Right 4, Left 8; 0x10 = dynamic (re-sorted every frame from the
@@ -151,6 +153,25 @@ def line_kind(dx, dy):
     return LEFT if dy > 0 else RIGHT
 
 
+def prune_spikes(pts):
+    """Drops corners where the outline doubles back on itself (a zero-area spike, as a polygon closed by walking
+    back over its first edge). A spike leaves two lines on top of each other, which catch fighters walking over
+    the corner. Repeats until none is left, so a spike several corners long goes too."""
+    pts = list(pts)
+    changed = True
+    while changed and len(pts) >= 3:
+        changed = False
+        for i in range(len(pts)):
+            a, b, c = pts[i - 1], pts[i], pts[(i + 1) % len(pts)]
+            ux, uy, vx, vy = b[0] - a[0], b[1] - a[1], c[0] - b[0], c[1] - b[1]
+            lu, lv = math.hypot(ux, uy), math.hypot(vx, vy)
+            if lu < 1e-4 or lv < 1e-4 or (abs(ux * vy - uy * vx) <= 1e-3 * lu * lv and ux * vx + uy * vy < 0):
+                del pts[i]
+                changed = True
+                break
+    return pts
+
+
 class Collision:
     """Collects per-group closed loops / chains, then lays the lines out the way coll_data wants them:
     sections by type (top, bottom, right, left, dynamic), each group's lines contiguous in each section."""
@@ -166,6 +187,7 @@ class Collision:
                 clean.append(pt)
         if len(clean) >= 2 and math.hypot(clean[0][0] - clean[-1][0], clean[0][1] - clean[-1][1]) < 1e-4:
             clean.pop()
+        clean = prune_spikes(clean)
         if len(clean) < 3:
             return None
         pts = clean
@@ -421,6 +443,13 @@ def plan(doc, native=False):
     pool_groups = []
     for _ in range(LIVE_POOL_BOX_SLOTS):
         pool_groups.append(coll.add_loop([(-0.5, 0.5), (0.5, 0.5), (0.5, -0.5), (-0.5, -0.5)], 0, 1, True))
+    # Outlines: a closed, linked loop of 16 dynamic lines each, linked to one fixed joint; the native module writes
+    # their corners, so a shape's edges join like a baked shape's (no seams between separate collision boxes).
+    outline_groups = []
+    for _ in range(LIVE_POOL_OUTLINES):
+        ring = [(math.cos(-2 * math.pi * k / LIVE_POOL_OUTLINE_VERTS), -9500.0 + math.sin(-2 * math.pi * k / LIVE_POOL_OUTLINE_VERTS))
+                for k in range(LIVE_POOL_OUTLINE_VERTS)]  # clockwise
+        outline_groups.append(coll.add_loop(ring, 0, 1, True))
     n = coll.line_count()
     bgm = BGM[d["music"]]
     items = [list(p) for p in d["items"]]
@@ -435,7 +464,8 @@ def plan(doc, native=False):
         camera_distance=d["camera_distance"],
         item_rates=[[stagedoc.ITEMS.index(k), v] for k, v in sorted(d["item_rates"].items())],
         static=static_meshes, movers=movers, props=props, collision=coll.build(),
-        live_pool=dict(box_slots=LIVE_POOL_BOX_SLOTS, tri_slots=LIVE_POOL_TRI_SLOTS, groups=pool_groups),
+        live_pool=dict(box_slots=LIVE_POOL_BOX_SLOTS, tri_slots=LIVE_POOL_TRI_SLOTS, groups=pool_groups,
+                       outline_groups=outline_groups, outline_verts=LIVE_POOL_OUTLINE_VERTS),
         stats=dict(lines=n, stage_lines=stage_lines, pool_lines=n - stage_lines, shapes=len(d["shapes"]), movers=len(movers), props=len(props),
                    native_behaviours=len(native_behaviours), native_objects=len(native_objects)))
     if native:

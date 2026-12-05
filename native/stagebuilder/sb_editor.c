@@ -767,7 +767,15 @@ static void step_one_player(SbEditor* ed, uint8_t port, const SbEditorInput* in)
     if ((pl->sel_kind == SB_SEL_SHAPE || pl->sel_kind == SB_SEL_POLY_PT) &&
         pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.shape_count) {
         SbEdShape* s = &ed->doc.shapes[pl->sel_index];
-        if (s->kind != 4) {
+        if (in->held & SB_BTN_DUP) {
+            /* Hold D-Pad Up: the C-Stick sets the depth (towards / away from the camera) instead of the size. */
+            if (fabsf(in->cstick_y) > 0.2f) {
+                float d = (s->depth > 0.0f ? s->depth : SB_ED_DEFAULT_DEPTH) + in->cstick_y * 2.0f;
+                if (d < SB_ED_DEPTH_MIN) d = SB_ED_DEPTH_MIN;
+                if (d > SB_ED_DEPTH_MAX) d = SB_ED_DEPTH_MAX;
+                s->depth = d;
+            }
+        } else if (s->kind != 4) {
             if (fabsf(in->cstick_x) > 0.2f) { s->w += in->cstick_x * 2.0f; if (s->w < 4.0f) s->w = 4.0f; }
             if (fabsf(in->cstick_y) > 0.2f) { s->h += in->cstick_y * 2.0f; if (s->h < 2.0f) s->h = 2.0f; }
         }
@@ -832,8 +840,8 @@ int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
         if (s->behav_kind < SB_BH_CRUMBLE || s->behav_kind > SB_BH_BREAKABLE) continue;
         out[off + 0] = s->behav_kind;
         out[off + 1] = s->behav_cw ? 1u : 0u;
-        put_be16(out + off + 2, i);
-        put_be16(out + off + 4, (uint16_t)(1u + 2u * i));
+        put_be16(out + off + 2, SB_ED_SHAPE_KEY(i)); /* group: the host maps pool slots to shapes */
+        put_be16(out + off + 4, SB_ED_SHAPE_KEY(i)); /* joint: the host hides or moves the shape's slots */
         put_be16(out + off + 6, s->behav_period);
         put_bef32(out + off + 8, s->x);
         put_bef32(out + off + 12, s->y);
@@ -905,6 +913,11 @@ int sb_editor_save_json(const SbEditor* ed, const char* path) {
             fprintf(f, ", \"w\": %.2f, \"h\": %.2f", s->w, s->h);
         }
         fprintf(f, ", \"rot\": %.2f", s->rot_deg);
+        if (s->depth > 0.0f) {
+            int steps = (int)(s->depth / 5.0f + 0.5f); /* stagedoc keeps depth in 5-unit steps */
+            if (steps < 1) steps = 1;
+            if (steps * 5 != (int)SB_ED_DEFAULT_DEPTH) fprintf(f, ", \"depth\": %d", steps * 5);
+        }
         if (s->flags & 1u) fprintf(f, ", \"ledges\": true");
         if (s->flags & 2u) fprintf(f, ", \"mirror\": true");
         if (s->behav_kind > 0 && s->behav_kind < 7u) {
@@ -1053,6 +1066,9 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
             json_extract_num(item, "w", &s->w);
             json_extract_num(item, "h", &s->h);
             json_extract_num(item, "rot", &s->rot_deg);
+            json_extract_num(item, "depth", &s->depth);
+            if (s->depth != 0.0f && s->depth < SB_ED_DEPTH_MIN) s->depth = SB_ED_DEPTH_MIN;
+            if (s->depth > SB_ED_DEPTH_MAX) s->depth = SB_ED_DEPTH_MAX;
             bool bval = false;
             if (json_extract_bool(item, "ledges", &bval) && bval) s->flags |= 1u;
             if (json_extract_bool(item, "mirror", &bval) && bval) s->flags |= 2u;
@@ -1259,8 +1275,9 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
     if ((pl->sel_kind == SB_SEL_SHAPE || pl->sel_kind == SB_SEL_POLY_PT) &&
         pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.shape_count) {
         const SbEdShape* s = &ed->doc.shapes[pl->sel_index];
-        snprintf(h->title, sizeof(h->title), "P%u  %s %d: %.0f x %.0f, turned %.0f", P,
-                 k_kind_names[s->kind % 5u], pl->sel_index + 1, s->w, s->h, s->rot_deg);
+        snprintf(h->title, sizeof(h->title), "P%u  %s %d: %.0f x %.0f, %.0f deep, turned %.0f", P,
+                 k_kind_names[s->kind % 5u], pl->sel_index + 1, s->w, s->h,
+                 s->depth > 0.0f ? s->depth : SB_ED_DEFAULT_DEPTH, s->rot_deg);
         hud_put(h, 0, 0, G(A), 0, 0, ANY, pl->grabbing ? "Drop it here" : "Pick up and move");
         hud_put(h, 0, 1, G(B), 0, 0, ANY, "Delete shape");
         if (s->kind == 4) hud_put(h, 1, 0, G(A), 0, 0, ANY, "Corner: drag it");
@@ -1270,7 +1287,7 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
         hud_put(h, 2, 1, G(DDOWN), 0, 0, ANY, "Texture: %s", k_texture_names[s->texture % 16u]);
         hud_put(h, 3, 0, G(Y), 0, 0, ANY, "Effect: %s", k_effect_names[s->behav_kind % 7u]);
         hud_put(h, 3, 1, G(L), G(X), 0, HOLD, "Mirror");
-        hud_put(h, 4, 0, G(STICK), 0, 0, ANY, "Move off to deselect");
+        hud_put(h, 4, 0, G(DUP), G(CSTICK), 0, HOLD, "Depth");
         hud_put(h, 4, 1, G(L), G(R), G(DUP), HOLD, "Playtest");
         return true;
     }

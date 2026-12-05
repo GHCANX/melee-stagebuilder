@@ -168,6 +168,15 @@ typedef struct SbPlayerState {
     float    zoom;         /* editor camera framing scale: 1 = default, larger = further out (C-Stick) */
 } SbPlayerState;
 
+#define SB_ED_DEFAULT_DEPTH 20.0f  /* SbEdShape.depth 0 means this, as stagedoc */
+#define SB_ED_DEPTH_MIN 5.0f
+#define SB_ED_DEPTH_MAX 500.0f
+/* In the SBB2 table the editor builds for a match, a behaviour's group and joint fields carry this key for its
+ * shape: the host maps a fighter's floor in the live pool back to the shape, and hides or moves the shape's
+ * pool slots when it crumbles or breaks (baked stages use real group and joint indices, all below 0x8000). */
+#define SB_ED_SHAPE_KEY(i) ((uint16_t)(0x8000u | (uint16_t)(i)))
+#define SB_ED_IS_SHAPE_KEY(k) (((k) & 0x8000u) != 0u && ((k) & 0x7FFFu) < SB_ED_MAX_SHAPES)
+
 #define SB_ED_ZOOM_MIN 0.5f
 #define SB_ED_ZOOM_MAX 4.0f
 

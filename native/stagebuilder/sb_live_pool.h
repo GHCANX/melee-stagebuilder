@@ -21,7 +21,31 @@ typedef struct SbLivePoolOps {
     void (*set_tri_transform)(void* ctx, uint16_t slot, float x, float y, float sx, float sy, float rot_rad, bool visible);
     /* The texture (0..15, stagedoc TEXTURES order) a visible slot shows; tri = false for box slots. */
     void (*set_slot_texture)(void* ctx, bool tri, uint16_t slot, uint8_t texture);
+    /* Which shape (index in ed->doc.shapes) a box slot belongs to, SB_POOL_NO_OWNER for drafts, markers and
+     * unused slots: the host maps a fighter's floor back to the shape for its effect (bounce, conveyor...). */
+    void (*set_slot_owner)(void* ctx, uint16_t slot, uint16_t shape);
+    /* A visible slot's depth offset and depth (world units towards / away from the camera; the pool's unit
+     * cube and prisms are 12 deep). */
+    void (*set_slot_depth)(void* ctx, bool tri, uint16_t slot, float z, float depth);
+    /* Outline collision: outline idx gets m corners (xy[2 * i], xy[2 * i + 1]), clockwise, every edge longer than
+     * zero, for shape `shape`; visible = false parks it (shape SB_POOL_NO_OWNER). Solid circles, wedges and
+     * polygons use one while any is free, so their edges join as one linked loop; otherwise edge bars. */
+    void (*set_outline)(void* ctx, uint8_t idx, const float* xy, uint8_t m, uint16_t shape, bool visible);
 } SbLivePoolOps;
+
+#define SB_POOL_NO_OWNER 0xFFFFu
+
+/* Playtest state of the shapes' effects, from the host: a hidden shape (crumbled or broken) takes no slots,
+ * and an offset moves a shape (a crumbling shape shakes, then falls). */
+typedef struct SbPoolLive {
+    uint32_t frame;                        /* playtest frame, for move and spin */
+    uint64_t hidden;                       /* bit i: shape i is gone */
+    float    offset[SB_ED_MAX_SHAPES][2];  /* per-shape x, y offset */
+    uint8_t  outlines;                     /* outline collision loops the host has (0: edge bars only) */
+    uint8_t  outline_verts;                /* corners per outline loop (at most SB_POOL_MAX_OUTLINE_VERTS) */
+} SbPoolLive;
+
+#define SB_POOL_MAX_OUTLINE_VERTS 32u
 
 #define SB_POOL_EDIT_TEXTURE 9u     /* checker: polygon drafts and corner markers */
 #define SB_POOL_FLIPPER_TEXTURE 5u  /* metal: flipper markers while editing */
@@ -44,5 +68,9 @@ SB_API uint16_t sb_live_pool_sync2(const SbEditor* ed, uint16_t box_capacity, ui
  * baker's 16-gon. */
 SB_API uint16_t sb_live_pool_sync_frame(const SbEditor* ed, uint16_t box_capacity, uint16_t tri_capacity,
                                         const SbLivePoolOps* ops, void* ctx, uint16_t* tris_used, uint32_t frame);
+
+/* Like sb_live_pool_sync_frame, with the effects' playtest state (NULL: none). */
+SB_API uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint16_t tri_capacity,
+                                       const SbLivePoolOps* ops, void* ctx, uint16_t* tris_used, const SbPoolLive* live);
 
 #endif /* SB_LIVE_POOL_H */
