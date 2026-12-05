@@ -547,6 +547,8 @@ class NativeModuleTests(unittest.TestCase):
             self.assertLessEqual(len(t.split("\n")), 6, t)
             body = t.split("\n", 1)[1]
             self.assertNotIn("+", body, t)
+            for line in body.split("\n"):  # wider lines run off the right edge in-game
+                self.assertLessEqual(len(line), 52, line)
 
     def test_presets_mirror_undo_redo(self):
         """Test stage presets, Mirror X, and Undo/Redo stack."""
