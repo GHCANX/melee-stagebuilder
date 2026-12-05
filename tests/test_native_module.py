@@ -641,7 +641,13 @@ class NativeModuleTests(unittest.TestCase):
                 os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
                 with open(os.path.join(d, rel), "w") as f:
                     f.write(text)
+            # one file with Windows line ends, as a core.autocrlf checkout has them
+            crlf = os.path.join(d, "sourceport/game/shim/mu_vi.c")
+            with open(crlf, "w", newline="") as f:
+                f.write(files["sourceport/game/shim/mu_vi.c"].replace("\n", "\r\n"))
             inm.patch_checkout(d)
+            with open(crlf, newline="") as f:
+                self.assertNotIn("\n", f.read().replace("\r\n", ""))  # line ends kept
             snap = {rel: open(os.path.join(d, rel)).read() for rel in files}
             inm.patch_checkout(d)  # second run changes nothing
             for rel in files:
