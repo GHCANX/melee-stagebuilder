@@ -333,8 +333,8 @@ static bool commit_polygon_draft(SbEditor* ed, SbPlayerState* pl) {
         pl->poly_draft_n = 0;
         return false;
     }
+    /* A crossing outline keeps the draft so the player can take corners back with B. */
     if (sb_poly_crosses(pl->poly_draft, pl->poly_draft_n) || ed->doc.shape_count >= SB_ED_MAX_SHAPES) {
-        pl->poly_draft_n = 0;
         return false;
     }
     push_undo(ed);

@@ -44,7 +44,7 @@
 #include <sysdolphin/baselib/sislib.h>
 
 #define SB_HUD_MAX_LINES 6
-#define SB_LIVE_POOL_SLOTS 16
+#define SB_LIVE_POOL_SLOTS 48 /* must match LivePoolSlots in hsdtool/Bake.cs */
 
 typedef struct SbRuntimeCtx {
     HSD_GObj*    mover_gobj;   /* map gobj 6 (BF) / 3 (FD): movers, crumble/breakable joints, object anchors, live pool */
@@ -52,7 +52,6 @@ typedef struct SbRuntimeCtx {
     uint16_t     cursor_jobj_idx;
     CmSubject*   cam_subject;
     HSD_Text*    title_text;
-    HSD_Text*    cursor_text;
     int          text_canvas;
     char         last_text[512];
     bool         has_saved_pos[SB_MAX_FIGHTERS];
@@ -313,43 +312,6 @@ static void host_update_editor_camera(SbRuntimeCtx* rc, float cx, float cy, bool
     rc->cam_subject->ext = rc->cam_subject->target_ext;
 }
 
-static void host_update_cursor_hud(SbRuntimeCtx* rc, float cx, float cy, bool visible) {
-    if (!visible) {
-        if (rc->cursor_text) rc->cursor_text->hidden = true;
-        return;
-    }
-    if (!rc->cursor_text) {
-        HSD_GObj* hud_cam = ifAll_GetHUDGObj();
-        if (!hud_cam) return;
-        if (rc->text_canvas < 0) {
-            rc->text_canvas = HSD_SisLib_803A611C(0, hud_cam, 14, 15, 0, 11, 0, 19);
-        }
-        if (rc->text_canvas < 0) return;
-        rc->cursor_text = HSD_SisLib_803A6754(0, rc->text_canvas);
-        if (!rc->cursor_text) return;
-        rc->cursor_text->default_alignment = 0;
-        rc->cursor_text->font_size.x = 0.080f;
-        rc->cursor_text->font_size.y = 0.080f;
-        HSD_SisLib_803A6B98(rc->cursor_text, 3.0f, 3.0f, "%s", "X");
-        HSD_SisLib_803A6B98(rc->cursor_text, 0.0f, 0.0f, "%s", "X");
-        GXColor shadow = { 0, 0, 0, 255 };
-        GXColor fg = { 255, 235, 40, 255 };
-        HSD_SisLib_803A74F0(rc->cursor_text, 0, &shadow);
-        HSD_SisLib_803A74F0(rc->cursor_text, 1, &fg);
-    }
-    /* Map stage world coordinates onto HUD space, clamped inside the viewport. */
-    float hx = cx * 0.18f - 0.6f;
-    float hy = -cy * 0.18f - 0.6f;
-    if (hx < -25.0f) hx = -25.0f;
-    if (hx > 25.0f) hx = 25.0f;
-    if (hy < -18.0f) hy = -18.0f;
-    if (hy > 18.0f) hy = 18.0f;
-    rc->cursor_text->pos_x = hx;
-    rc->cursor_text->pos_y = hy;
-    rc->cursor_text->pos_z = 0.0f;
-    rc->cursor_text->hidden = false;
-}
-
 static void pool_set_slot_coll_enabled(void* ctx, uint16_t slot, bool enabled) {
     /* Do not hide baked stage collision groups while editing; crumble/breakable behaviours
      * manage their own collision groups through host_set_group_enabled directly. */
@@ -396,7 +358,7 @@ static void sb_proc(HSD_GObj* gobj) {
             fp->self_vel.x = 0.0f;
             fp->self_vel.y = 0.0f;
         }
-        /* Render ONLY this client's private text menu + live crosshair. */
+        /* Render ONLY this client's private text menu; the yellow 3D cursor joint marks the crosshair. */
         char hud[512];
         if (sb_editor_hud_text_for_player(&rc->editor, s_local_port, hud, sizeof(hud)) > 0) {
             host_update_title_card(rc, hud, 255, true);
@@ -406,7 +368,6 @@ static void sb_proc(HSD_GObj* gobj) {
         host_update_editor_camera(rc, cx, cy, true);
         sb_live_pool_sync(&rc->editor, SB_LIVE_POOL_SLOTS, &k_pool_ops, rc);
         host_update_cursor_3d(rc, cx, cy, true);
-        host_update_cursor_hud(rc, cx, cy, true);
         return;
     }
     if (was_active && !rc->editor.active) {
@@ -415,7 +376,6 @@ static void sb_proc(HSD_GObj* gobj) {
         host_update_editor_camera(rc, 0.0f, 0.0f, false);
         host_update_cursor_3d(rc, 0.0f, 0.0f, false);
         host_update_title_card(rc, "", 0, false);
-        host_update_cursor_hud(rc, 0.0f, 0.0f, false);
         sb_live_pool_sync(&rc->editor, SB_LIVE_POOL_SLOTS, &k_pool_ops, rc);
         sb_editor_save_json(&rc->editor, "Mods/StageBuilder/ingame_stage.json");
         uint8_t sbb_buf[4096];
