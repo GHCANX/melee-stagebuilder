@@ -628,9 +628,25 @@ static void pool_set_slot_texture(void* ctx, bool tri, uint16_t slot, uint8_t te
     t->imagedesc = rc->palette[texture]; /* what texture animation does; the image is shared, nothing to free */
 }
 
+/* Outline loops share one always-visible joint, so the game never hides their lines: parking a loop moves
+ * it, and fighters standing on it would ride it 9500 units down (a crumbled wedge KO'd them). Slots are
+ * handed out in shape order, so when a shape goes the next one takes over its slots and would carry its
+ * fighters along. Whenever a slot or loop changes owner, fighters standing on it are dropped into a fall. */
+static void sb_drop_fighters_from_group(uint16_t g) {
+    for (HSD_GObj* fg = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER]; fg != NULL; fg = fg->next) {
+        Fighter* fp = GET_FIGHTER(fg);
+        if (!fp || fp->ground_or_air != GA_Ground || fp->coll_data.floor.index < 0) continue;
+        if (mpJointFromLine(fp->coll_data.floor.index) != (int)g) continue;
+        ftCo_Fall_Enter(fg);
+    }
+}
+
 static void pool_set_slot_owner(void* ctx, uint16_t slot, uint16_t shape) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
-    if (slot < rc->box_slots) rc->slot_owner[slot] = shape;
+    if (slot >= rc->box_slots) return;
+    if (rc->slot_owner[slot] != SB_POOL_NO_OWNER && rc->slot_owner[slot] != shape && rc->pool_group_base != SB_NO_INDEX)
+        sb_drop_fighters_from_group((uint16_t)(rc->pool_group_base + slot));
+    rc->slot_owner[slot] = shape;
 }
 
 static void pool_set_slot_depth(void* ctx, bool tri, uint16_t slot, float z, float depth) {
@@ -653,7 +669,9 @@ static void pool_set_outline(void* ctx, uint8_t idx, const float* xy, uint8_t m,
     MapJoint* mj = joints[g].inner;
     int n = mj->vtx_count;
     if (n < 3 || n != (int)rc->live.outline_verts) return;
-    rc->outline_owner[idx] = visible ? shape : SB_POOL_NO_OWNER;
+    uint16_t owner = visible ? shape : SB_POOL_NO_OWNER;
+    if (rc->outline_owner[idx] != SB_POOL_NO_OWNER && rc->outline_owner[idx] != owner) sb_drop_fighters_from_group(g);
+    rc->outline_owner[idx] = owner;
     float lo_x = 1e9f, lo_y = 1e9f, hi_x = -1e9f, hi_y = -1e9f;
     for (int i = 0; i < n; i++) {
         float x, y;
