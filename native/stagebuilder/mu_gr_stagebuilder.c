@@ -35,6 +35,7 @@
 #include <melee/it/kinds/itflipper.h>
 #include <melee/it/types.h>
 #include <melee/mp/mplib.h>
+#include <melee/mp/types.h>
 #include <sysdolphin/baselib/controller.h>
 #include <sysdolphin/baselib/gobj.h>
 #include <sysdolphin/baselib/gobjproc.h>
@@ -62,6 +63,7 @@ static int sb_gr_snprintf(char* s, size_t n, const char* fmt, ...) {
 #define SB_HUD_MAX_LINES 6
 #define SB_POOL_MAX_SLOTS 128 /* sanity bound for the slot counts read from the info joint */
 #define SB_TEXTURES 16
+#define SB_POOL_MAX_OUTLINES 16
 #define SB_TEX_REPEAT 32.0f   /* world units per texture repeat, as the baker's default uvscale */
 
 /* HUD layout in SisLib text units (scaled by font_size): ASCII glyphs advance 32 units with kerning off. */
@@ -71,9 +73,9 @@ static int sb_gr_snprintf(char* s, size_t n, const char* fmt, ...) {
 #define SB_HUD_TEXTS (2 + 2 * SB_HUD_ROWS * SB_HUD_COLS + 3 * SB_HUD_ROWS * SB_HUD_COLS)
 
 /* Editor camera: framing half-size around the cursor at zoom 1 (C-Stick scales it). */
-#define SB_CAM_EXT_H 130.0f
-#define SB_CAM_EXT_UP 90.0f
-#define SB_CAM_EXT_DOWN 75.0f
+#define SB_CAM_EXT_H 45.0f
+#define SB_CAM_EXT_UP 30.0f
+#define SB_CAM_EXT_DOWN 25.0f
 
 typedef struct SbRuntimeCtx {
     HSD_GObj*    mover_gobj;   /* map gobj 6 (BF) / 3 (FD): movers, crumble/breakable joints, object anchors, live pool */
@@ -83,10 +85,13 @@ typedef struct SbRuntimeCtx {
     uint16_t     tri_slots;
     uint16_t     cursor_jobj_idx;
     bool         pool_synced;
-    bool         pool_animated;    /* a placed shape has a move or spin effect: sync every playtest frame */
     uint32_t     play_frame;       /* playtest frames since leaving edit mode, for move/spin */
     HSD_JObj*    box_j[SB_POOL_MAX_SLOTS];
     HSD_JObj*    tri_j[SB_POOL_MAX_SLOTS];
+    uint16_t     pool_group_base;  /* collision group of box slot 0 (SB_NO_INDEX: older bake, no effects) */
+    uint16_t     slot_owner[SB_POOL_MAX_SLOTS]; /* shape index of each box slot (SB_POOL_NO_OWNER: none) */
+    uint16_t     outline_owner[SB_POOL_MAX_OUTLINES]; /* shape index of each outline loop */
+    SbPoolLive   live;             /* crumbled / broken shapes and crumble offsets in playtest */
     HSD_ImageDesc* palette[SB_TEXTURES]; /* the bank textures, from the palette joint (NULL: older bake) */
     CmSubject*   cam_subject;
     bool         cam_saved;
@@ -122,8 +127,19 @@ static HSD_JObj* sb_get_joint(HSD_GObj* gobj, uint16_t idx) {
     return NULL;
 }
 
+/* Shapes placed in the editor have no joint or collision group of their own: their behaviours carry
+ * SB_ED_SHAPE_KEY(shape) instead, and hiding or moving one hides or moves the shape's pool slots. */
+static void live_shape_hidden(SbRuntimeCtx* rc, uint16_t key, bool hidden) {
+    uint16_t i = (uint16_t)(key & 0x7FFFu);
+    if (hidden) rc->live.hidden |= (uint64_t)1u << i;
+    else rc->live.hidden &= ~((uint64_t)1u << i);
+}
+
 static void host_set_group_enabled(void* ctx, uint16_t group_idx, bool enabled) {
-    (void)ctx;
+    if (SB_ED_IS_SHAPE_KEY(group_idx)) {
+        live_shape_hidden((SbRuntimeCtx*)ctx, group_idx, !enabled);
+        return;
+    }
     if (group_idx == SB_NO_INDEX || group_idx >= 256) return;
     CollJoint* joints = mpGetGroundCollJoint();
     if (!joints || !joints[group_idx].inner) return;
@@ -133,6 +149,10 @@ static void host_set_group_enabled(void* ctx, uint16_t group_idx, bool enabled) 
 
 static void host_set_joint_hidden(void* ctx, uint16_t jobj_idx, bool hidden) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (SB_ED_IS_SHAPE_KEY(jobj_idx)) {
+        live_shape_hidden(rc, jobj_idx, hidden);
+        return;
+    }
     HSD_JObj* j = sb_get_joint(rc->mover_gobj, jobj_idx);
     if (!j) return;
     if (hidden) HSD_JObjSetFlagsAll(j, JOBJ_HIDDEN);
@@ -141,6 +161,12 @@ static void host_set_joint_hidden(void* ctx, uint16_t jobj_idx, bool hidden) {
 
 static void host_set_joint_offset(void* ctx, uint16_t jobj_idx, float dx, float dy) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (SB_ED_IS_SHAPE_KEY(jobj_idx)) {
+        uint16_t i = (uint16_t)(jobj_idx & 0x7FFFu);
+        rc->live.offset[i][0] = dx;
+        rc->live.offset[i][1] = dy;
+        return;
+    }
     HSD_JObj* j = sb_get_joint(rc->mover_gobj, jobj_idx);
     if (!j) return;
     /* Base pivot is stored in the corresponding behaviour entry. */
@@ -602,6 +628,90 @@ static void pool_set_slot_texture(void* ctx, bool tri, uint16_t slot, uint8_t te
     t->imagedesc = rc->palette[texture]; /* what texture animation does; the image is shared, nothing to free */
 }
 
+/* Outline loops share one always-visible joint, so the game never hides their lines: parking a loop moves
+ * it, and fighters standing on it would ride it 9500 units down (a crumbled wedge KO'd them). Slots are
+ * handed out in shape order, so when a shape goes the next one takes over its slots and would carry its
+ * fighters along. Whenever a slot or loop changes owner, fighters standing on it are dropped into a fall. */
+static void sb_drop_fighters_from_group(uint16_t g) {
+    for (HSD_GObj* fg = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER]; fg != NULL; fg = fg->next) {
+        Fighter* fp = GET_FIGHTER(fg);
+        if (!fp || fp->ground_or_air != GA_Ground || fp->coll_data.floor.index < 0) continue;
+        if (mpJointFromLine(fp->coll_data.floor.index) != (int)g) continue;
+        ftCo_Fall_Enter(fg);
+    }
+    /* Fall alone is not enough: the lines have not moved yet this frame, so the fighter would land straight
+     * back on them and then ride them down. Hidden lines are skipped by the landing check; the group's next
+     * mpJoint update moves them and unhides them, since its joint stays visible. */
+    CollJoint* joints = mpGetGroundCollJoint();
+    if (joints && joints[g].inner) mpJointHide(g);
+}
+
+static void pool_set_slot_owner(void* ctx, uint16_t slot, uint16_t shape) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (slot >= rc->box_slots) return;
+    if (rc->slot_owner[slot] != SB_POOL_NO_OWNER && rc->slot_owner[slot] != shape && rc->pool_group_base != SB_NO_INDEX)
+        sb_drop_fighters_from_group((uint16_t)(rc->pool_group_base + slot));
+    rc->slot_owner[slot] = shape;
+}
+
+static void pool_set_slot_depth(void* ctx, bool tri, uint16_t slot, float z, float depth) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    HSD_JObj* j = tri ? (slot < rc->tri_slots ? rc->tri_j[slot] : NULL) : (slot < rc->box_slots ? rc->box_j[slot] : NULL);
+    if (!j) return;
+    HSD_JObjSetTranslateZ(j, z);
+    HSD_JObjSetScaleZ(j, depth / 12.0f); /* the baked unit cube and prisms are 12 deep */
+}
+
+/* Writes an outline loop's corners: its group is linked to a fixed joint at the origin, so the game's
+ * per-frame joint update copies them to the live positions (and re-sorts floor / wall / ceiling by slope). */
+static void pool_set_outline(void* ctx, uint8_t idx, const float* xy, uint8_t m, uint16_t shape, bool visible) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (idx >= rc->live.outlines || rc->pool_group_base == SB_NO_INDEX) return;
+    CollJoint* joints = mpGetGroundCollJoint();
+    CollVtx* verts = mpGetGroundCollVtx();
+    uint16_t g = (uint16_t)(rc->pool_group_base + rc->box_slots + idx);
+    if (!joints || !verts || !joints[g].inner) return;
+    MapJoint* mj = joints[g].inner;
+    int n = mj->vtx_count;
+    if (n < 3 || n != (int)rc->live.outline_verts) return;
+    uint16_t owner = visible ? shape : SB_POOL_NO_OWNER;
+    if (rc->outline_owner[idx] != SB_POOL_NO_OWNER && rc->outline_owner[idx] != owner) sb_drop_fighters_from_group(g);
+    rc->outline_owner[idx] = owner;
+    float lo_x = 1e9f, lo_y = 1e9f, hi_x = -1e9f, hi_y = -1e9f;
+    for (int i = 0; i < n; i++) {
+        float x, y;
+        if (visible && xy && m == n) {
+            x = xy[2 * i];
+            y = xy[2 * i + 1];
+        } else { /* parked: the baked ring far below the blast zone */
+            float a = -6.2831853f * (float)i / (float)n;
+            x = cosf(a);
+            y = -9500.0f + sinf(a);
+        }
+        verts[mj->vtx_start + i].x0 = x; /* untransformed (file) position */
+        verts[mj->vtx_start + i].x4 = y;
+        if (x < lo_x) lo_x = x;
+        if (x > hi_x) hi_x = x;
+        if (y < lo_y) lo_y = y;
+        if (y > hi_y) hi_y = y;
+    }
+    mj->left_bound = lo_x;
+    mj->right_bound = hi_x;
+    mj->bottom_bound = lo_y;
+    mj->top_bound = hi_y;
+}
+
+/* The shape a fighter stands on, as the key its behaviour carries, when that floor is a live pool slot. */
+static int32_t sb_floor_key(const SbRuntimeCtx* rc, int32_t group) {
+    if (rc->pool_group_base == SB_NO_INDEX || group < (int32_t)rc->pool_group_base) return group;
+    int32_t slot = group - (int32_t)rc->pool_group_base;
+    uint16_t owner = SB_POOL_NO_OWNER;
+    if (slot < (int32_t)rc->box_slots) owner = rc->slot_owner[slot];
+    else if (slot - (int32_t)rc->box_slots < (int32_t)rc->live.outlines) owner = rc->outline_owner[slot - rc->box_slots];
+    if (owner == SB_POOL_NO_OWNER) return group;
+    return (int32_t)SB_ED_SHAPE_KEY(owner);
+}
+
 static void host_update_cursor_3d(SbRuntimeCtx* rc, float cx, float cy, bool visible) {
     if (rc->cursor_jobj_idx == SB_NO_INDEX) return;
     HSD_JObj* j = sb_get_joint(rc->mover_gobj, rc->cursor_jobj_idx);
@@ -629,6 +739,8 @@ static void host_update_editor_camera(SbRuntimeCtx* rc, float cx, float cy, floa
                 Fighter* fp = GET_FIGHTER(fg);
                 if (fp && fp->x890_cameraBox) fp->x890_cameraBox->state = (CmSubjectState)rc->saved_subject_state[fi];
             }
+            /* Only Home-Run Contest uses force_inactive, so clearing it on every subject restores the match. */
+            for (CmSubject* cs = cm_804D6468; cs != NULL; cs = cs->prev) cs->force_inactive = 0;
             rc->cam_saved = false;
         }
         return;
@@ -645,20 +757,22 @@ static void host_update_editor_camera(SbRuntimeCtx* rc, float cx, float cy, floa
         ci->cam_bounds.right = stage_info.blast_zone.right - ox;
         ci->cam_bounds.top = stage_info.blast_zone.top - oy;
         ci->cam_bounds.bottom = stage_info.blast_zone.bottom - oy;
-        ci->cam_max_depth = rc->saved_cam.cam_max_depth * 3.0f;
+        ci->cam_max_depth = rc->saved_cam.cam_max_depth * 8.0f;
         ci->cam_zoom_rate = rc->saved_cam.cam_zoom_rate * 0.4f;
         rc->cam_saved = true;
-    }
-    fi = 0;
-    for (HSD_GObj* fg = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER]; fg != NULL && fi < SB_MAX_FIGHTERS; fg = fg->next, fi++) {
-        Fighter* fp = GET_FIGHTER(fg);
-        if (fp && fp->x890_cameraBox) fp->x890_cameraBox->state = CmSubjectState_Inactive;
     }
     if (!rc->cam_subject) {
         rc->cam_subject = Camera_80029020();
     }
     if (!rc->cam_subject) return;
+    /* Every other camera subject (fighters, items such as the stage's flippers) is left out of framing, so the
+     * view centres on the cursor. force_inactive, not state: a fighter's camera-box update sets state back to
+     * Active every frame, while force_inactive is only cleared when a subject is created (cm/camera.c). */
+    for (CmSubject* cs = cm_804D6468; cs != NULL; cs = cs->prev) {
+        if (cs != rc->cam_subject) cs->force_inactive = 1;
+    }
     rc->cam_subject->state = CmSubjectState_Active;
+    rc->cam_subject->force_inactive = 0;
     rc->cam_subject->pos.x = cx;
     rc->cam_subject->pos.y = cy;
     rc->cam_subject->pos.z = 0.0f;
@@ -685,16 +799,23 @@ static const SbLivePoolOps k_pool_ops = {
     .set_cursor_pos        = NULL,
     .set_tri_transform     = pool_set_tri_transform,
     .set_slot_texture      = pool_set_slot_texture,
+    .set_slot_owner        = pool_set_slot_owner,
+    .set_slot_depth        = pool_set_slot_depth,
+    .set_outline           = pool_set_outline,
 };
 
+/* Clears the effects' playtest state, keeping the outline capacity read from the baked file. */
+static void sb_live_reset(SbRuntimeCtx* rc) {
+    uint8_t n = rc->live.outlines, v = rc->live.outline_verts;
+    memset(&rc->live, 0, sizeof(rc->live));
+    rc->live.outlines = n;
+    rc->live.outline_verts = v;
+}
+
 static void sb_pool_sync(SbRuntimeCtx* rc) {
-    sb_live_pool_sync_frame(&rc->editor, rc->box_slots, rc->tri_slots, &k_pool_ops, rc, NULL, rc->play_frame);
+    rc->live.frame = rc->play_frame;
+    sb_live_pool_sync_live(&rc->editor, rc->box_slots, rc->tri_slots, &k_pool_ops, rc, NULL, &rc->live);
     rc->pool_synced = true;
-    rc->pool_animated = false;
-    for (uint16_t i = 0; i < rc->editor.doc.shape_count; i++) {
-        uint8_t k = rc->editor.doc.shapes[i].behav_kind;
-        if (k == SB_BH_MOVE || k == SB_BH_SPIN) rc->pool_animated = true;
-    }
 }
 
 static void sb_proc(HSD_GObj* gobj) {
@@ -747,6 +868,7 @@ static void sb_proc(HSD_GObj* gobj) {
         float cx = me->cursor_x, cy = me->cursor_y;
         host_update_editor_camera(rc, cx, cy, me->zoom > 0.0f ? me->zoom : 1.0f, true);
         rc->play_frame = 0;
+        sb_live_reset(rc); /* every shape back in place while editing */
         sb_pool_sync(rc);
         host_update_cursor_3d(rc, cx, cy, true);
         return;
@@ -764,15 +886,14 @@ static void sb_proc(HSD_GObj* gobj) {
         if (n > 0) {
             sb_remove_live_objects(rc);
             sb_load_table(&rc->state, sbb_buf, (uint32_t)n);
+            sb_live_reset(rc);
             rc->state.title_age = SB_TITLE_DURATION; /* the title card plays at match start, not after each edit */
         }
     }
 
-    if (rc->pool_animated) {
-        /* Shapes with a move or spin effect: their slots (and collision) follow the effect every frame. */
-        rc->play_frame++;
-        sb_pool_sync(rc);
-    }
+    /* Playtest: the pool follows move and spin, and crumbled or broken shapes, every frame. */
+    rc->play_frame++;
+    sb_pool_sync(rc);
 
     SbFighterSnapshot snaps[SB_MAX_FIGHTERS];
     uint32_t nf = 0;
@@ -786,13 +907,13 @@ static void sb_proc(HSD_GObj* gobj) {
         sn->grounded = (fp->ground_or_air == GA_Ground);
         sn->state_owns_pos = (fp->motion_id == ftCo_MS_Rebirth || fp->motion_id == ftCo_MS_RebirthWait);
         sn->floor_group = (sn->grounded && fp->coll_data.floor.index >= 0)
-            ? mpJointFromLine(fp->coll_data.floor.index) : -1;
+            ? sb_floor_key(rc, mpJointFromLine(fp->coll_data.floor.index)) : -1;
         sn->hitbox_count = 0;
         for (int h = 0; h < SB_MAX_HITBOXES; h++) {
             if (fp->x914[h].state != HitCapsule_Disabled) {
                 SbHitboxSnapshot* hb = &sn->hitboxes[sn->hitbox_count++];
-                hb->x = fp->x914[h].b_offset.x;
-                hb->y = fp->x914[h].b_offset.y;
+                hb->x = fp->x914[h].x4C.x; /* the hitbox's world position (b_offset is relative to its bone) */
+                hb->y = fp->x914[h].x4C.y;
                 hb->radius = fp->x914[h].scale;
             }
         }
@@ -819,6 +940,9 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
     rc->live_pool_base = SB_NO_INDEX;
     rc->tri_pool_base = SB_NO_INDEX;
     rc->cursor_jobj_idx = SB_NO_INDEX;
+    rc->pool_group_base = SB_NO_INDEX;
+    for (uint16_t i = 0; i < SB_POOL_MAX_SLOTS; i++) rc->slot_owner[i] = SB_POOL_NO_OWNER;
+    for (uint16_t i = 0; i < SB_POOL_MAX_OUTLINES; i++) rc->outline_owner[i] = SB_POOL_NO_OWNER;
     if (sb_editor_load_json(&rc->editor, "Mods/StageBuilder/ingame_stage.json") < 0) {
         sb_editor_init(&rc->editor, "Stage Builder");
     }
@@ -839,8 +963,19 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
         if (info) {
             float bx = info->translate.x, ty = info->translate.y, tz = info->translate.z;
             uint16_t nb = (uint16_t)(bx + 0.5f), nt = (uint16_t)(ty + 0.5f);
-            uint16_t extra = (tz > 1.5f && tz < 2.5f) ? 1u : 0u; /* the palette joint */
-            if (tz > 0.5f && tz < 2.5f && nb <= SB_POOL_MAX_SLOTS && nt <= SB_POOL_MAX_SLOTS &&
+            /* joints after the cursor: z = 2, 3 the palette; z = 4 the palette and the outlines joint */
+            uint16_t extra = (tz > 3.5f && tz < 4.5f) ? 2u : (tz > 1.5f && tz < 3.5f) ? 1u : 0u;
+            if (tz > 2.5f && tz < 4.5f && info->scale.x >= 0.5f) {
+                rc->pool_group_base = (uint16_t)(info->scale.x + 0.5f); /* scale x = box slot 0's group */
+            }
+            if (tz > 3.5f && tz < 4.5f) {
+                uint16_t no = (uint16_t)(info->scale.y + 0.5f), nv = (uint16_t)(info->scale.z + 0.5f);
+                if (no <= SB_POOL_MAX_OUTLINES && nv >= 3u && nv <= SB_POOL_MAX_OUTLINE_VERTS) {
+                    rc->live.outlines = (uint8_t)no;
+                    rc->live.outline_verts = (uint8_t)nv;
+                }
+            }
+            if (tz > 0.5f && tz < 4.5f && nb <= SB_POOL_MAX_SLOTS && nt <= SB_POOL_MAX_SLOTS &&
                 nj >= (uint16_t)(1u + nb + nt + 2u + extra)) {
                 rc->box_slots = nb;
                 rc->tri_slots = nt;
@@ -849,7 +984,7 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
                 rc->live_pool_base = (uint16_t)(rc->tri_pool_base - nb);
                 for (uint16_t i = 0; i < nb; i++) rc->box_j[i] = sb_get_joint(rc->mover_gobj, (uint16_t)(rc->live_pool_base + i));
                 for (uint16_t i = 0; i < nt; i++) rc->tri_j[i] = sb_get_joint(rc->mover_gobj, (uint16_t)(rc->tri_pool_base + i));
-                HSD_JObj* pal = extra ? sb_get_joint(rc->mover_gobj, (uint16_t)(nj - 2u)) : NULL;
+                HSD_JObj* pal = extra ? sb_get_joint(rc->mover_gobj, (uint16_t)(nj - 1u - extra)) : NULL;
                 if (pal && !(pal->flags & (JOBJ_PTCL | JOBJ_SPLINE))) {
                     int t = 0;
                     for (HSD_DObj* d = pal->u.dobj; d != NULL && t < SB_TEXTURES; d = d->next, t++) {
@@ -862,6 +997,8 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
                  (void*)rc->mover_gobj, (unsigned)nj, (unsigned)rc->box_slots, (unsigned)rc->live_pool_base,
                  (unsigned)rc->tri_slots, (unsigned)rc->tri_pool_base, (unsigned)rc->cursor_jobj_idx,
                  rc->palette[0] ? "yes" : "no");
+        OSReport("sb_attach: pool groups from %u, outlines %u x %u\n", (unsigned)rc->pool_group_base,
+                 (unsigned)rc->live.outlines, (unsigned)rc->live.outline_verts);
     } else {
         OSReport("sb_attach: mover_gobj NOT FOUND (map_id=%d)\n", mover_map_id);
     }
