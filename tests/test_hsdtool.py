@@ -8,6 +8,7 @@ plan (hsdtool verify), and run the whole export (zip, files pack, preview) once.
 This proves the files are well formed and hold what the plan says. It does not prove the stage plays: that needs
 Melee Unlocked and your own ISO (docs/stage_builder.md, "Testing in Melee Unlocked")."""
 import glob
+import json
 import os
 import subprocess
 import sys
@@ -144,6 +145,21 @@ class HsdtoolRoundTrip(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_old_plan_format_is_a_clear_error(self):
+        """A plan from an older bake.py (a stale editor server) must fail with a message, not an unhandled
+        exception (SIGABRT on Linux)."""
+        import bake
+        self.assertIn(bake.PLAN_FORMAT, open(os.path.join(mu_export.HSDTOOL_DIR, "Bake.cs")).read())
+        plan_path = os.path.join(self.tmp, "old.plan.json")
+        with open(plan_path, "w") as f:
+            json.dump({"format": "mu-stage-plan/1", "name": "Old"}, f)
+        res = subprocess.run([self.dotnet, mu_export.HSDTOOL_DLL, "bake", self.base, plan_path,
+                              os.path.join(self.tmp, "old.dat")], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 1, res.stderr)
+        self.assertIn("hsdtool: the plan is mu-stage-plan/1", res.stderr)
+        with self.assertRaisesRegex(RuntimeError, "restart it and bake again"):
+            mu_export.hsdtool("bake", self.base, plan_path, os.path.join(self.tmp, "old.dat"))
 
 
 if __name__ == "__main__":

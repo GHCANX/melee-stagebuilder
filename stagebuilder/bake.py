@@ -36,7 +36,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import stagedoc  # noqa: E402
 
-PLAN_FORMAT = "mu-stage-plan/1"
+PLAN_FORMAT = "mu-stage-plan/2"  # bump with every plan layout change hsdtool depends on (/2: live_pool outlines)
 
 # Hosts the baker can write into.
 HOSTS = {
