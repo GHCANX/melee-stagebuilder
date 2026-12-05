@@ -627,7 +627,10 @@ static void host_update_editor_camera(SbRuntimeCtx* rc, float cx, float cy, floa
             stage_info.cam_info = rc->saved_cam;
             for (HSD_GObj* fg = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER]; fg != NULL && fi < SB_MAX_FIGHTERS; fg = fg->next, fi++) {
                 Fighter* fp = GET_FIGHTER(fg);
-                if (fp && fp->x890_cameraBox) fp->x890_cameraBox->state = (CmSubjectState)rc->saved_subject_state[fi];
+                if (fp && fp->x890_cameraBox) {
+                    fp->x890_cameraBox->state = (CmSubjectState)rc->saved_subject_state[fi];
+                    fp->x890_cameraBox->force_inactive = 0;
+                }
             }
             rc->cam_saved = false;
         }
@@ -645,20 +648,26 @@ static void host_update_editor_camera(SbRuntimeCtx* rc, float cx, float cy, floa
         ci->cam_bounds.right = stage_info.blast_zone.right - ox;
         ci->cam_bounds.top = stage_info.blast_zone.top - oy;
         ci->cam_bounds.bottom = stage_info.blast_zone.bottom - oy;
-        ci->cam_max_depth = rc->saved_cam.cam_max_depth * 3.0f;
+        ci->cam_max_depth = rc->saved_cam.cam_max_depth * 5.0f;
         ci->cam_zoom_rate = rc->saved_cam.cam_zoom_rate * 0.4f;
         rc->cam_saved = true;
     }
     fi = 0;
     for (HSD_GObj* fg = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER]; fg != NULL && fi < SB_MAX_FIGHTERS; fg = fg->next, fi++) {
         Fighter* fp = GET_FIGHTER(fg);
-        if (fp && fp->x890_cameraBox) fp->x890_cameraBox->state = CmSubjectState_Inactive;
+        /* force_inactive as well: the fighter's own camera-box update sets state back to Active every frame,
+         * while force_inactive is only cleared when a subject is created (cm/camera.c). */
+        if (fp && fp->x890_cameraBox) {
+            fp->x890_cameraBox->state = CmSubjectState_Inactive;
+            fp->x890_cameraBox->force_inactive = 1;
+        }
     }
     if (!rc->cam_subject) {
         rc->cam_subject = Camera_80029020();
     }
     if (!rc->cam_subject) return;
     rc->cam_subject->state = CmSubjectState_Active;
+    rc->cam_subject->force_inactive = 0;
     rc->cam_subject->pos.x = cx;
     rc->cam_subject->pos.y = cy;
     rc->cam_subject->pos.z = 0.0f;
