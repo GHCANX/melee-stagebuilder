@@ -505,11 +505,11 @@ class NativeModuleTests(unittest.TestCase):
         for _ in range(5):
             step(sy=-1.0)
         step(pressed=SB_BTN_A)
-        step(pressed=SB_BTN_START)
+        step(pressed=SB_BTN_X)
         used, _ = sync()
         self.assertEqual(used, used0 + 4 + 3)  # still a draft: 4 corners, 3 edges (cursor on the last corner)
         step(pressed=SB_BTN_B)  # take the crossing corner back
-        step(pressed=SB_BTN_START)  # commits the triangle
+        step(pressed=SB_BTN_X)  # X commits the triangle (Start pauses the match in-game)
         used, got = sync()
         self.assertEqual(used, used0 + 3)  # three edge bars, no draft
         edges = got[used0:]
