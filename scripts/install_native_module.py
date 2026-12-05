@@ -124,7 +124,9 @@ def apply_patches(root, patches):
         if not os.path.isfile(path):
             raise SystemExit(f"error: {path} not found")
         with open(path, encoding="utf-8", newline="") as f:
-            text = f.read()
+            raw = f.read()
+        crlf = "\r\n" in raw  # Windows checkouts (core.autocrlf): match on \n, write the file's own line ends
+        text = raw.replace("\r\n", "\n")
         if marker in text:
             continue
         if anchor is None:
@@ -135,7 +137,7 @@ def apply_patches(root, patches):
             raise SystemExit(f"error: {path}: the code this patch expects is not there (or not once); "
                              f"is this a different Melee Unlocked version than the script was checked against?")
         with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
+            f.write(text.replace("\n", "\r\n") if crlf else text)
         print(f"patched {path}")
 
 
