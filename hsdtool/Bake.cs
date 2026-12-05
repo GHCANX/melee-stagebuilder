@@ -249,9 +249,9 @@ static class Bake
             }
         }
         objJoints = objJointList.ToArray();
-        // Append 16 hidden live-editor shape pool joints (1x1x12 unit cubes scaled in-game)
+        // Append 48 hidden live-editor shape pool joints (1x1x12 unit cubes scaled in-game)
         // followed by 1 bright unlit yellow 3D cursor marker joint at the end of mover_gobj.
-        const int LivePoolSlots = 16;
+        const int LivePoolSlots = 48; // must match SB_LIVE_POOL_SLOTS in native/stagebuilder/mu_gr_stagebuilder.c
         var unitTris = new List<GX_Vertex>();
         Kit.AddBox(unitTris, -0.5f, 0.5f, -0.5f, 0.5f, -6f, 6f);
         var unitPobj = Parts.Mesh(gen, unitTris);
