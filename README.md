@@ -10,19 +10,44 @@ at unlocked frame rates.
 
 Checked against **Melee Unlocked 1.0.62** (host API 41).
 
-## What you need
+## Install
 
-- Python 3.10+ with Pillow (`pip install -r requirements.txt`).
-- The .NET 8 SDK. `hsdtool` (C#) is built on first use. `HSDRaw.dll` from
-  [HSDLib](https://github.com/Ploaj/HSDLib) (MIT) is vendored in `hsdtool/lib/`.
+### From a release (recommended)
+
+Download the latest [release](https://github.com/GHCANX/melee-stagebuilder/releases/latest) and unpack it
+anywhere:
+
+| Asset | What it is |
+|---|---|
+| `melee-stagebuilder-vX.Y.Z-any-os.zip` (or `.tar.gz`) | The editor, the exporter and a prebuilt `hsdtool`. Linux, macOS and Windows. |
+| `melee_game-muA.B.C-linux-x86_64.so` | Optional: the game library with the in-game editor, built for Melee Unlocked **A.B.C** only. |
+
+You also need:
+
+- Python 3.10+ with Pillow: `pip install -r requirements.txt` in the unpacked folder.
+- The [.NET 8 runtime](https://dotnet.microsoft.com/download/dotnet/8.0) (the SDK works too) to run `hsdtool`.
 - Your own vanilla **Melee NTSC 1.02 ISO**. It is only read; nothing from it leaves your machine.
-- A Melee Unlocked install.
-- Optional, for the in-game editor: a `melee_game` library built with the native module from the **same**
-  Melee Unlocked version as your install (see [The editors](#the-editors)).
+- A Melee Unlocked install. For the in-game editor it must be the version in the `.so` file's name.
+
+The tool is not on PyPI: it runs from its folder, because the editor page and `hsdtool` live beside the
+Python code.
+
+### From source
+
+```bash
+git clone https://github.com/GHCANX/melee-stagebuilder
+cd melee-stagebuilder
+pip install -r requirements.txt
+```
+
+This needs the **.NET 8 SDK** instead of the runtime: `hsdtool` (C#) is built on first use, and rebuilt when its
+sources change. `HSDRaw.dll` from [HSDLib](https://github.com/Ploaj/HSDLib) (MIT) is vendored in
+`hsdtool/lib/`. For the in-game editor on Windows, on another Melee Unlocked version, or on a commit newer than
+the release, build the game library yourself (see [The editors](#the-editors)).
 
 ## Quick start
 
-From the repository root:
+From the unpacked release or the repository root:
 
 ```bash
 ./stagebuilder.sh --iso path/to/melee.iso \
@@ -73,8 +98,10 @@ python3 scripts/install_native_module.py path/to/melee-unlocked --build
 ```
 
 The library is written to `path/to/melee-unlocked/build-stagebuilder/`. A library from another version stops
-the game with `refused host API version`, so rebuild after every Melee Unlocked update. The manual
-**Build Custom Melee Unlocked** GitHub Actions workflow builds Linux and Windows binaries too.
+the game with `refused host API version`, so rebuild (or download the matching release asset) after every
+Melee Unlocked update. Each release ships a Linux library for the Melee Unlocked version it was checked
+against; the manual **Build Custom Melee Unlocked** GitHub Actions workflow builds Linux and Windows binaries
+for other versions.
 
 ## Command-line export
 
@@ -109,6 +136,10 @@ Run the tests (unittest; no game data needed, but they use .NET 8, Node and gcc)
 python3 -m unittest discover -s tests -v
 ```
 
+**Releases.** Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`: it runs the tests, builds the
+any-OS bundle and the game library for `TESTED_MU_VERSION` (`stagebuilder/mu_export.py`), and publishes them
+as a GitHub release. Run it by hand to get the same files as workflow artifacts without a release.
+
 | Path | What |
 |---|---|
 | `editor/index.html` | The browser editor: one file, no build step. |
@@ -125,7 +156,8 @@ python3 -m unittest discover -s tests -v
 Free for noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): download it, change
 it, share it and build stages with it. Commercial use, including selling modified versions, needs a separate
 license; contact admin@ssbm.win. The native module in `native/stagebuilder/` is GPL-3.0-or-later, like Melee
-Unlocked, which it is built into. `HSDRaw.dll` is MIT. Contributions are welcome; see
+Unlocked, which it is built into; the `melee_game` library on the releases page is Melee Unlocked's own GPL code
+at the tag in its name plus that module. `HSDRaw.dll` is MIT. Contributions are welcome; see
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 This project is not affiliated with Nintendo or HAL Laboratory. The repository holds no Nintendo game data:
