@@ -3,6 +3,18 @@ static class Program
 {
     static int Main(string[] args)
     {
+        try { return Run(args); }
+        catch (Exception e)
+        {
+            // An unhandled exception aborts the process (SIGABRT on Linux) and buries the message in a stack trace.
+            Console.Error.WriteLine($"hsdtool: {e.Message}");
+            Console.Error.WriteLine(e.StackTrace);
+            return 1;
+        }
+    }
+
+    static int Run(string[] args)
+    {
         switch (args.Length > 0 ? args[0] : "")
         {
             // bake <host .dat from your ISO> <plan.json from stagebuilder/bake.py> <out .dat>
