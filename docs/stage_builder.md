@@ -122,7 +122,7 @@ budget is the only limit: shapes, props and polygon points are no longer capped 
 Sources: the repository's `docs/cosmetic-imports.md`, `port/runtime/host/stage_floor_fit.h`, `docs/native-mod-imports.md`,
 `port/runtime/host/cosmetic_mods.cpp`, `mod_scan.cpp`, `source_mod_overlay.cpp` and `port/app/source_host.cpp`.
 
-Checked against Melee Unlocked 1.0.57 (December 2026), on a Linux install loading an exported stage with
+Checked against Melee Unlocked 1.0.62 (December 2026; first written against 1.0.57), on a Linux install loading an exported stage with
 `--mod-dir`.
 
 - **Stage imports.** *Mods > Import / Refresh* takes a zip with a stage DAT and maps it to a disc file by the
@@ -152,10 +152,16 @@ Checked against Melee Unlocked 1.0.57 (December 2026), on a Linux install loadin
   `MELEE_TEST_VS_STAGE=31` or `32` (skip stage select), and pass `--script stagebuilder/boot_match.txt`, which
   presses A for both ports and START, then hands the pads back 30 frames into the match (`@release 30`). The
   `MELEE_TEST_*` settings are read only when the game binary is started directly, not by the launcher.
-  Checked on 1.0.57: character select at frame 120, the match on Battlefield at frame 244.
+  Checked on 1.0.57: character select at frame 120, the match on Battlefield at frame 244. 1.0.62 reads the same
+  `MELEE_TEST_*` settings, `--match`, `--script` and `--mod-dir`.
 - **Native in-game editor.** `MELEE_GAME_DLL=<path>` makes the host load another `melee_game` library
-  (`--game-dll` sets it). The library must use the same host API as the install (1.0.54 is 38, 1.0.57 is 39),
-  or the game stops with `refused host API version`. On a matching build, `--match` attaches the editor.
+  (`--game-dll` sets it). The library must use the same host API as the install (1.0.54 is 38, 1.0.57 is 39, 1.0.62 is 41),
+  or the game stops with `refused host API version`, so every Melee Unlocked update needs a rebuild:
+  `scripts/install_native_module.py <checkout at the same vX.Y.Z tag> --build`. From 1.0.58 the game also
+  applies `sourceport/patches/meleevs-native.patch` to the decomp, and `prepare_native_sources.py` refuses decomp
+  sources with local changes, so the script takes its Battlefield and Final Destination hooks out before it runs
+  that and puts them back after. The decomp itself (doldecomp/melee 039c4bf4) is the same from 1.0.57 to 1.0.62.
+  On a matching build, `--match` attaches the editor.
   Shapes placed in a match are drawn from a pool baked at the end of the mover map gobj (64 box slots, 112
   triangle slots, cursor, texture palette, info joint; the editor keeps 256 collision lines for it, so the
   browser editor's budget is 1,535 minus 256). Findings from the 1.0.57 decomp used by the editor:
