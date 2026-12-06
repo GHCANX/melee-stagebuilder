@@ -35,10 +35,10 @@ echo error: Stage Builder needs Python 3.10 or newer: https://www.python.org/dow
 exit /b 1
 
 REM Sets PY to a Python 3.10+ command, or leaves it undefined. "python" alone can be the Microsoft Store
-REM stub, which fails the version check below.
+REM stub, which fails the version check below. "python" goes first: it is the one "pip install" on PATH uses.
 :find_python
 set "PY="
-for %%C in ("py -3" "python" "python3") do (
+for %%C in ("python" "py -3" "python3") do (
   if not defined PY (
     %%~C -c "import sys; sys.exit(sys.version_info < (3, 10))" >nul 2>&1 && set "PY=%%~C"
   )
