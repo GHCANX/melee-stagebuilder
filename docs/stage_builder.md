@@ -162,6 +162,19 @@ Checked against Melee Unlocked 1.0.62 (December 2026; first written against 1.0.
   sources with local changes, so the script takes its Battlefield and Final Destination hooks out before it runs
   that and puts them back after. The decomp itself (doldecomp/melee 039c4bf4) is the same from 1.0.57 to 1.0.62.
   On a matching build, `--match` attaches the editor.
+  New releases are checked by `.github/workflows/watch-melee-unlocked.yml`. GitHub sends release events only
+  to the repository that made the release, so it polls: every hour it compares Melee Unlocked's newest
+  `vX.Y.Z` tag with `TESTED_MU_VERSION`. For a newer release, on branch `mu-compat/vX.Y.Z`, it reads
+  `MU_HOST_API_VERSION` from `port/runtime/abi/mu_host.h`, runs `scripts/mu_compat.py bump` (TESTED_MU_VERSION,
+  the "checked against" lines and the host API list above) and `scripts/mu_check.sh` (install this module and
+  build `melee_game.so` at the tag with GCC 14, check `sb_attach_runtime` and `mu_gr_stagebuilder` are in it,
+  build hsdtool, run the unit tests), then the full CI (`ci.yml`: Ubuntu, Windows, Debian) on the branch. If
+  any of that fails and the repository has an `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` secret, Claude
+  Code (`anthropics/claude-code-action`) edits the branch, the workflow runs `mu_check.sh` and the full CI again,
+  and commits the fix. Green opens a pull request with the built library as a run artifact; red opens an issue
+  saying what failed. Each release gets one pull request or issue; run the workflow by hand (version, force) to
+  retry one. `scripts/mu_check.sh <melee-unlocked checkout>` also works by hand. None of this replaces the
+  in-game check.
   Shapes placed in a match are drawn from a pool baked at the end of the mover map gobj (64 box slots, 112
   triangle slots, cursor, texture palette, info joint; the editor keeps 256 collision lines for it, so the
   browser editor's budget is 1,535 minus 256). Findings from the 1.0.57 decomp used by the editor:
