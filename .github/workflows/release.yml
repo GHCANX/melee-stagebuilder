@@ -42,6 +42,7 @@ jobs:
       - name: Assemble OS-agnostic release bundle (Linux / macOS / Windows)
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
+          TAG="${TAG//\//-}"  # a branch name in a manual run can hold slashes
           PKG="melee-stagebuilder-${TAG}-any-os"
           mkdir -p "dist/${PKG}/hsdtool/bin/Release/net8.0" "dist/${PKG}/hsdtool/lib"
           cp -r editor stagebuilder examples docs native scripts README.md LICENSE.md CONTRIBUTING.md requirements.txt stagebuilder.sh stagebuilder.bat "dist/${PKG}/"
