@@ -11,9 +11,17 @@ permissions:
 
 jobs:
   package:
+    # Waits for the game library: the bundle carries it in game-library/ with its GPL license and source notice.
+    needs: game-library
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      - name: Download the game library
+        uses: actions/download-artifact@v8
+        with:
+          name: melee-game-library
+          path: _game-library
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -53,6 +61,12 @@ jobs:
           # runs it as is and only needs the .NET 8 runtime, not the SDK.
           cp -r hsdtool/bin/Release/net8.0/* "dist/${PKG}/hsdtool/bin/Release/net8.0/"
           find "dist/${PKG}/hsdtool/bin" -type f -exec touch {} +
+          # The in-game editor library (Linux x86-64, one Melee Unlocked version), its GPL-3.0 text and where its
+          # source is. serve.py loads it by itself when the installed Melee Unlocked version matches its name.
+          cp -r _game-library "dist/${PKG}/game-library"
+          test -n "$(ls "dist/${PKG}"/game-library/melee_game-mu*-linux-x86_64.so)"
+          test -f "dist/${PKG}/game-library/LICENSE-GPL-3.0.txt"
+          test -f "dist/${PKG}/game-library/SOURCE.md"
           (cd dist && tar -czf "${PKG}.tar.gz" "${PKG}" && zip -rq "${PKG}.zip" "${PKG}")
 
       - name: Upload release artifacts
@@ -102,15 +116,49 @@ jobs:
         working-directory: _mu
         run: ../scripts/mu_check.sh melee-unlocked
 
-      - name: Name the library after its Melee Unlocked version
+      - name: Name the library after its Melee Unlocked version, with its license and source notice
         run: |
           mkdir -p dist
-          cp _mu/melee-unlocked/build-stagebuilder/melee_game.so "dist/melee_game-mu${MU_VERSION}-linux-x86_64.so"
+          SO="melee_game-mu${MU_VERSION}-linux-x86_64.so"
+          cp _mu/melee-unlocked/build-stagebuilder/melee_game.so "dist/${SO}"
+          LICENSE_FILE=""
+          for f in LICENSE LICENSE.md LICENSE.txt COPYING COPYING.md COPYING.txt; do
+            if [ -f "_mu/melee-unlocked/$f" ]; then LICENSE_FILE="_mu/melee-unlocked/$f"; break; fi
+          done
+          if [ -z "$LICENSE_FILE" ] || ! grep -q "GNU GENERAL PUBLIC LICENSE" "$LICENSE_FILE"; then
+            echo "::error::no GPL license text found in the Melee Unlocked checkout"; exit 1
+          fi
+          cp "$LICENSE_FILE" dist/LICENSE-GPL-3.0.txt
+          MU_COMMIT="$(git -C _mu/melee-unlocked rev-parse HEAD)"
+          SB_COMMIT="$(git rev-parse HEAD)"
+          cat > dist/SOURCE.md <<EOF_SOURCE
+          # ${SO}
+
+          The Melee Unlocked game library with the Stage Builder in-game editor built in. It loads only into
+          **Melee Unlocked ${MU_VERSION}** on Linux x86-64 (\`--game-dll\`; \`stagebuilder.sh\` picks it up by itself
+          when the installed version matches).
+
+          It is licensed under the GNU General Public License version 3, like Melee Unlocked: see \`LICENSE-GPL-3.0.txt\`.
+          The Stage Builder license (PolyForm Noncommercial) does not apply to this file.
+
+          Corresponding source:
+
+          - Melee Unlocked v${MU_VERSION}, commit ${MU_COMMIT}: https://github.com/Hero88go/melee-unlocked/tree/${MU_COMMIT}
+          - The Stage Builder module and the script that adds it to that checkout, commit ${SB_COMMIT}:
+            \`native/stagebuilder/\` and \`scripts/install_native_module.py\` in this bundle, and
+            https://github.com/${GITHUB_REPOSITORY}/tree/${SB_COMMIT}
+
+          To rebuild it: check out Melee Unlocked at that commit and run
+          \`python3 scripts/install_native_module.py path/to/melee-unlocked --build\`.
+          EOF_SOURCE
 
       - uses: actions/upload-artifact@v7
         with:
           name: melee-game-library
-          path: dist/*.so
+          path: |
+            dist/*.so
+            dist/LICENSE-GPL-3.0.txt
+            dist/SOURCE.md
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')

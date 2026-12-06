@@ -33,6 +33,7 @@ Melee Unlocked version, read from the install's README.txt (the updater keeps th
 import argparse
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -44,10 +45,11 @@ REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import bake  # noqa: E402
 import iso as isolib  # noqa: E402
+import prereqs  # noqa: E402
 import stagedoc  # noqa: E402
 
-HSDTOOL_DIR = os.path.join(REPO, "hsdtool")
-HSDTOOL_DLL = os.path.join(HSDTOOL_DIR, "bin", "Release", "net8.0", "hsdtool.dll")
+HSDTOOL_DIR = prereqs.HSDTOOL_DIR
+HSDTOOL_DLL = prereqs.HSDTOOL_DLL
 
 # Retail StageData (decomp gr/grbattle.c, gr/grlast.c): NTSC 1.02 callback addresses for m-ex rows.
 MEX_BATTLEFIELD = dict(
@@ -71,22 +73,15 @@ def slugify(name):
 
 
 def dotnet():
-    for c in (shutil.which("dotnet"), os.path.expanduser("~/.dotnet/dotnet")):
-        if c and os.path.exists(c):
-            return c
+    found = prereqs.find_dotnet()
+    if found:
+        return found
     raise SystemExit("error: dotnet is needed to run hsdtool: the .NET 8 runtime for a release download, "
-                     "the .NET 8 SDK to build it from source")
+                     "the .NET 8 SDK to build it from source. Run ./stagebuilder.sh (stagebuilder.bat on Windows) "
+                     "or python3 stagebuilder/prereqs.py to install it.")
 
 
-def _hsdtool_needs_build():
-    if not os.path.exists(HSDTOOL_DLL):
-        return True
-    dll_mtime = os.path.getmtime(HSDTOOL_DLL)
-    for name in os.listdir(HSDTOOL_DIR):
-        if name.endswith((".cs", ".csproj")):
-            if os.path.getmtime(os.path.join(HSDTOOL_DIR, name)) > dll_mtime:
-                return True
-    return False
+_hsdtool_needs_build = prereqs.hsdtool_needs_build
 
 
 def hsdtool(*args):
@@ -264,6 +259,27 @@ def mu_version(path):
         if m:
             return m.group(1)
     return None
+
+
+GAME_LIBRARY_DIR = os.path.join(REPO, "game-library")
+
+
+def bundled_game_dll(version):
+    """The release bundle's in-game editor library for Melee Unlocked `version` (game-library/
+    melee_game-muX.Y.Z-linux-x86_64.so), or None: it is Linux x86-64 only and loads only into that version."""
+    if not version or not sys.platform.startswith("linux") or platform.machine().lower() not in ("x86_64", "amd64"):
+        return None
+    p = os.path.join(GAME_LIBRARY_DIR, f"melee_game-mu{version}-linux-x86_64.so")
+    return p if os.path.isfile(p) else None
+
+
+def bundled_game_dll_versions():
+    """Melee Unlocked versions the bundled in-game editor libraries are built for."""
+    try:
+        names = os.listdir(GAME_LIBRARY_DIR)
+    except OSError:
+        return []
+    return sorted(m.group(1) for n in names if (m := re.fullmatch(r"melee_game-mu([\d.]+)-linux-x86_64\.so", n)))
 
 
 def version_tuple(v):

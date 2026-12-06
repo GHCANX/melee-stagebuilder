@@ -7,6 +7,9 @@
     <Nullable>enable</Nullable>
     <Optimize>true</Optimize>
     <AssemblyName>hsdtool</AssemblyName>
+    <!-- No ICU needed: the .NET runtime that stagebuilder/prereqs.py unpacks into ~/.dotnet then runs on a bare
+         system too. hsdtool only reads and writes binary files. -->
+    <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
     <!-- HSDRaw from HSDLib (https://github.com/Ploaj/HSDLib), prebuilt for net8.0. -->

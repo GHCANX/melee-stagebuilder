@@ -217,25 +217,38 @@ def main(argv=None):
     ap.add_argument("--menu", action="store_true",
                     help="Bake & Launch starts on the main menu instead of going straight into a match on the stage")
     ap.add_argument("--game-dll", default=os.environ.get("MELEE_GAME_DLL"), metavar="MELEE_GAME_SO",
-                    help="game library to load (MELEE_GAME_DLL), e.g. a build with the native in-game editor")
+                    help="game library to load (MELEE_GAME_DLL), e.g. a build with the native in-game editor; "
+                         "default: the release's game-library/ build for the installed Melee Unlocked version")
+    ap.add_argument("--no-ingame-editor", action="store_true",
+                    help="do not load the release's bundled in-game editor library")
     ap.add_argument("-o", "--out", default="exported", help="output directory (default: exported/)")
     ap.add_argument("--port", type=int, default=8765, help="port on 127.0.0.1 (default: 8765)")
     ap.add_argument("--open", action="store_true", help="open the editor in your default browser")
     a = ap.parse_args(argv)
     melee_exe = mu_export.resolve_melee_exe(a.melee) if a.melee else None
+    version = mu_export.mu_version(melee_exe) if melee_exe else None
+    game_dll = None if a.no_ingame_editor else a.game_dll
+    if melee_exe and not game_dll and not a.no_ingame_editor:
+        game_dll = mu_export.bundled_game_dll(version)
     watch = IngameWatch(ingame.mu_dir_of(melee_exe), a.iso, a.host_dat, a.out) if melee_exe else None
     if watch:
         threading.Thread(target=watch.run, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(a.iso, a.host_dat, melee_exe, a.out,
-                                                                         boot=not a.menu, game_dll=a.game_dll,
+                                                                         boot=not a.menu, game_dll=game_dll,
                                                                          watch=watch))
     url = f"http://127.0.0.1:{a.port}/"
     print(f"Stage Builder running at {url}  (Ctrl+C to stop)")
     if melee_exe:
-        version = mu_export.mu_version(melee_exe)
         print(f"Melee Unlocked: {version or 'version not found'} ({melee_exe})")
         for n in mu_export.mu_notes(version):
             print("note:", n)
+        if game_dll:
+            print(f"In-game editor: {game_dll}")
+        elif not a.no_ingame_editor and mu_export.bundled_game_dll_versions() and \
+                sys.platform.startswith("linux"):
+            print("note: the in-game editor library in game-library/ is for Melee Unlocked "
+                  f"{', '.join(mu_export.bundled_game_dll_versions())}, not {version or 'this install'}, so it is "
+                  "off; download the matching release or build one (README, The editors)")
     if a.open:
         import webbrowser
         webbrowser.open(url)
