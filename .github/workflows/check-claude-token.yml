@@ -1,0 +1,47 @@
+name: Check Claude Code secret
+
+# Runs Claude Code once with the repository's CLAUDE_CODE_OAUTH_TOKEN (or ANTHROPIC_API_KEY) secret, the one
+# watch-melee-unlocked.yml uses for its fixes. Run it by hand after adding or renewing the secret.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/check-claude-token.yml
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: A secret is set
+        env:
+          HAS: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' || secrets.ANTHROPIC_API_KEY != '' }}
+        run: |
+          if [ "$HAS" != true ]; then
+            echo "::error::Neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY is set (or this run cannot read secrets)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - name: Claude Code answers
+        id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ github.token }}
+          claude_args: --max-turns 1
+          prompt: "Reply with exactly the word TOKEN-OK and nothing else. Do not use any tools."
+
+      - name: Result
+        if: always()
+        run: |
+          echo "Claude Code step: ${{ steps.claude.outcome }}"
+          f="${{ steps.claude.outputs.execution_file }}"
+          if [ -n "$f" ] && [ -f "$f" ]; then grep -o 'TOKEN-OK' "$f" | head -1 || echo "no TOKEN-OK in the output"; fi
