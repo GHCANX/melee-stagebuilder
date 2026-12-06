@@ -54,6 +54,11 @@ menu instead. With a game library built with the native module (see below), add
 the in-game editor (toggle it with **L + R + D-Pad Up**). The library must be built from the same Melee Unlocked
 version as the install.
 
+Shapes you place in the in-game editor show up in the browser editor (dashed, under *In-game editor*) when you
+leave edit mode; **Add to stage** makes them ordinary shapes, and the next Bake & Launch bakes them and takes
+them off the in-game layer. The in-game stage menu (**Z + D-Pad Up**) has an **Export** row: the running bridge
+bakes the stage with the in-game shapes into `exported/<name>/`, and the browser offers the zip.
+
 Both **Battlefield (`GrNBa.dat`)** and **Final Destination (`GrNLa.dat`)** are supported as host stages.
 
 ### What you get
