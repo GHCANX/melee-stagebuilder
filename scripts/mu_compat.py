@@ -71,11 +71,13 @@ def _sub_once(text, pattern, repl, where):
 def _edit(repo, rel, edits):
     path = os.path.join(repo, rel)
     with open(path, encoding="utf-8", newline="") as f:
-        text = f.read()
+        raw = f.read()
+    crlf = "\r\n" in raw  # Windows checkouts (core.autocrlf): edit on \n, write the file's own line ends
+    text = raw.replace("\r\n", "\n")
     for pattern, repl in edits:
         text = _sub_once(text, pattern, repl, rel)
     with open(path, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
+        f.write(text.replace("\n", "\r\n") if crlf else text)
 
 
 def bump(version, api, repo=REPO, today=None):
