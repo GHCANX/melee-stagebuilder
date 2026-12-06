@@ -94,9 +94,9 @@ def bump(version, api, repo=REPO, today=None):
     _edit(repo, os.path.join("scripts", "install_native_module.py"),
           [(r"Checked against v[\d.]+ \(host API \d+\)\.", f"Checked against v{version} (host API {api}).")])
     _edit(repo, "README.md",
-          [(rf"^Tested with Melee Unlocked {v}\.", f"Tested with Melee Unlocked {version}."),
-           (rf"hold {v}: ", f"hold {version}: "),
-           (rf"\(this exporter is checked against {v}\)", f"(this exporter is checked against {version})")])
+          [(rf"^Checked against \*\*Melee Unlocked {v}\*\* \(host API \d+\)\.",
+            f"Checked against **Melee Unlocked {version}** (host API {api})."),
+           (rf"`v{v}`", f"`v{version}`")])
     docs = os.path.join("docs", "stage_builder.md")
     with open(os.path.join(repo, docs), encoding="utf-8") as f:
         has_api = re.search(rf"\b{re.escape(version)} is \d+\b", f.read())

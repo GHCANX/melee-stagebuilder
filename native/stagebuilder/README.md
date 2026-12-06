@@ -91,3 +91,6 @@ This copies all 7 C/H files (`gr_stagebuilder.h/.c`, `sb_editor.h/.c`, `sb_live_
 
 Run the manual **Build Custom Melee Unlocked** workflow (`.github/workflows/build-melee-unlocked.yml`) from the GitHub Actions tab to produce Linux and Windows Melee Unlocked binaries with the native Stage Builder module pre-installed.
 
+## License
+
+The files in this directory are licensed under the GNU General Public License v3.0 or later (see [LICENSE](LICENSE)), because they are compiled into Melee Unlocked, which is GPL-3.0-or-later. The rest of the Stage Builder is under the [PolyForm Noncommercial License 1.0.0](../../LICENSE.md).

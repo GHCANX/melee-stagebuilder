@@ -1,13 +1,30 @@
-# game data and build output (never commit Nintendo files)
+# Nintendo game data: never commit discs, extracted files or anything built from them
 *.iso
 *.gcm
+*.ciso
+*.rvz
+*.wbfs
+*.nkit.*
+*.dol
 *.dat
 *.usd
 *.slp
+*.gci
+*.raw
 vanilla_melee.iso
+
+# Stage Builder output
+exported/
 build/
 out/
-exported/
+dist/
+*.xdelta
+*.stagedoc
+*.plan.json
+ingame_stage.json
+
+# Logs (Melee Unlocked's melee_port.log and others)
+*.log
 
 # .NET
 hsdtool/bin/
@@ -15,9 +32,29 @@ hsdtool/obj/
 
 # Python
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
 
-# generated patches (published as release assets instead)
-*.xdelta
-*.stagedoc
-*.gci
+# Native builds (melee_game libraries, objects)
+*.o
+*.so
+*.dylib
+*.exe
+*.dll
+!hsdtool/lib/HSDRaw.dll
+build-*/
+
+# Node, editors and OS files
+node_modules/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local settings and secrets
+.env
+.env.*
+*.local.json

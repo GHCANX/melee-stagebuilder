@@ -70,8 +70,8 @@ class MuCompatTest(unittest.TestCase):
             self.assertEqual(mu_compat.tested_version(d), new)
             self.assertIn(f"Checked against v{new} (host API 99).", self._read(d, BUMPED_FILES[1]))
             readme = self._read(d, "README.md")
-            self.assertIn(f"Tested with Melee Unlocked {new}.", readme)
-            self.assertIn(f"(this exporter is checked against {new})", readme)
+            self.assertIn(f"Checked against **Melee Unlocked {new}** (host API 99).", readme)
+            self.assertIn(f"`v{new}`", readme)
             docs = self._read(d, BUMPED_FILES[3])
             self.assertIn(f"Checked against Melee Unlocked {new} (January 2027;", docs)
             self.assertIn(f"{old} is ", docs)  # earlier releases stay in the host API list

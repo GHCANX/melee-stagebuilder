@@ -7,6 +7,7 @@ name = "melee-stagebuilder"
 version = "0.1.0"
 description = "Cross-platform Stage Builder for Super Smash Bros. Melee Unlocked"
 readme = "README.md"
+license = { text = "PolyForm-Noncommercial-1.0.0" }
 requires-python = ">=3.10"
 dependencies = ["Pillow"]
 
