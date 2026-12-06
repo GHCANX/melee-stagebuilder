@@ -60,6 +60,11 @@ together online, each with their own cursor and private menu. **L + R + D-Pad Up
 and playtest. Edits are saved to `Mods/StageBuilder/ingame_stage.json`. Full controls are in
 [`native/stagebuilder/README.md`](native/stagebuilder/README.md).
 
+Shapes you place in the in-game editor show up in the browser editor (dashed, under *In-game editor*) when you
+leave edit mode; **Add to stage** makes them ordinary shapes, and the next Bake & Launch bakes them and takes
+them off the in-game layer. The in-game stage menu (**Z + D-Pad Up**) has an **Export** row: the running bridge
+bakes the stage with the in-game shapes into `exported/<name>/`, and the browser offers the zip.
+
 To build the game library, check out Melee Unlocked at the tag that matches your install (for example
 `v1.0.62`) and run:
 

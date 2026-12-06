@@ -7,6 +7,11 @@ Binds to 127.0.0.1 only. Opens editor/index.html at http://127.0.0.1:<port>/ and
   GET  /api/status   report whether --iso and --melee are configured
   POST /api/bake     bake the StageDoc JSON body into exported/<slug>/
   POST /api/launch   bake and launch Melee Unlocked with --mod-dir
+  GET  /api/ingame   the native in-game editor's shapes (Mods/StageBuilder/ingame_stage.json beside the game)
+                     and the last export from it
+
+With --melee, a background thread also bakes exports asked for from the in-game editor (stage menu, Export):
+the stage last launched from here plus the in-game shapes, into the output folder (stagebuilder/ingame.py).
 """
 import argparse
 import importlib
@@ -20,6 +25,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 EDITOR_HTML = os.path.join(REPO, "editor", "index.html")
 sys.path.insert(0, HERE)
+import ingame  # noqa: E402
 import iso as isolib  # noqa: E402
 import mu_export  # noqa: E402
 import stagedoc  # noqa: E402
@@ -36,7 +42,42 @@ def export_fresh(*args, **kw):
         return mu_export.export(*args, **kw)
 
 
-def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported", boot=True, game_dll=None):
+class IngameWatch:
+    """Bakes exports the in-game editor asks for, and keeps the last result for the browser."""
+
+    def __init__(self, mu_dir, iso_path=None, host_dat=None, out_dir="exported"):
+        self.mu_dir, self.iso_path, self.host_dat, self.out_dir = mu_dir, iso_path, host_dat, out_dir
+        self.last = None
+        self.count = 0
+
+    def poll(self):
+        if not self.mu_dir or not (self.iso_path or self.host_dat):
+            return None
+        res = ingame.export_pending(self.mu_dir, lambda d, o: export_fresh(
+            d, o, host_dat=self.host_dat, iso_path=self.iso_path, native=True), self.out_dir)
+        if res is not None:
+            self.count += 1
+            res["id"] = self.count
+            if res.get("ok"):
+                res["slug"] = mu_export.slugify(res.get("name", "stage"))
+            self.last = res
+            print("in-game export:", res.get("zip") if res.get("ok") else "error: " + res.get("error", ""))
+        return res
+
+    def run(self, interval=1.0):
+        import time
+        while True:
+            try:
+                self.poll()
+            except Exception as e:  # noqa: BLE001 - keep watching
+                print("in-game export watch:", e)
+            time.sleep(interval)
+
+
+def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported", boot=True, game_dll=None,
+                 watch=None):
+    mu_dir = ingame.mu_dir_of(melee_exe)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
             pass
@@ -67,6 +108,19 @@ def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported
                     "has_iso": bool(iso_path or host_dat),
                     "has_melee": bool(melee_exe and iso_path),
                     "out": out_dir,
+                })
+                return
+            if parsed.path == "/api/ingame":
+                layer = ingame.read_layer(mu_dir)
+                p = ingame.path(mu_dir, ingame.INGAME) if mu_dir else None
+                self._send_json(200, {
+                    "ok": True,
+                    "available": bool(mu_dir),
+                    "path": p,
+                    "exists": layer is not None,
+                    "mtime": os.path.getmtime(p) if p and os.path.isfile(p) else None,
+                    "layer": {k: (layer or {}).get(k) or [] for k in ingame.PLACED},
+                    "export": watch.last if watch else None,
                 })
                 return
             if parsed.path == "/api/stages":
@@ -134,6 +188,11 @@ def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported
                 if not (melee_exe and iso_path):
                     self._send_json(400, {"ok": False, "error": "launch needs both --melee and --iso"})
                     return
+                if mu_dir:
+                    try:  # the in-game layer keeps only what this stage does not bake; exports start from it
+                        ingame.remember_launch(mu_dir, doc)
+                    except OSError as e:
+                        r["warnings"].append(f"could not update the in-game editor's files: {e}")
                 mu_export.launch(melee_exe, iso_path, r["files"], r["plan"].get("host", "battlefield"),
                                  boot=boot and not req.get("menu", False), game_dll=game_dll)
                 launched = True
@@ -164,8 +223,12 @@ def main(argv=None):
     ap.add_argument("--open", action="store_true", help="open the editor in your default browser")
     a = ap.parse_args(argv)
     melee_exe = mu_export.resolve_melee_exe(a.melee) if a.melee else None
+    watch = IngameWatch(ingame.mu_dir_of(melee_exe), a.iso, a.host_dat, a.out) if melee_exe else None
+    if watch:
+        threading.Thread(target=watch.run, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", a.port), make_handler(a.iso, a.host_dat, melee_exe, a.out,
-                                                                         boot=not a.menu, game_dll=a.game_dll))
+                                                                         boot=not a.menu, game_dll=a.game_dll,
+                                                                         watch=watch))
     url = f"http://127.0.0.1:{a.port}/"
     print(f"Stage Builder running at {url}  (Ctrl+C to stop)")
     if melee_exe:
