@@ -310,7 +310,8 @@ static class Kit
         for (int i = 0; i < iconMat; i++) ma = ma.Next;
         var ta = ma.TextureAnimation;
         var oldImg = ta.ImageBuffers[iconImg].Data;
-        var oldTlut = iconImg < (ta.TlutBuffers?.Length ?? 0) ? ta.TlutBuffers[iconImg].Data : null;
+        var tluts = ta.TlutBuffers;
+        var oldTlut = tluts != null && iconImg < tluts.Length ? tluts[iconImg].Data : null;
         var t = new HSD_TOBJ();
         t.EncodeImageData(File.ReadAllBytes(iconBgra), oldImg.Width, oldImg.Height, oldImg.Format,
                           oldTlut != null ? oldTlut.Format : GXTlutFmt.RGB565);

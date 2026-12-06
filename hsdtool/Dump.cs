@@ -60,9 +60,10 @@ static class Dump
                 {
                     var ta = ma.TextureAnimation;
                     if (ta == null) continue;
+                    var tluts = ta.TlutBuffers;
                     for (int i = 0; i < ta.ImageCount; i++)
                     {
-                        var t = new HSD_TOBJ { ImageData = ta.ImageBuffers[i].Data, TlutData = i < (ta.TlutBuffers?.Length ?? 0) ? ta.TlutBuffers[i].Data : null };
+                        var t = new HSD_TOBJ { ImageData = ta.ImageBuffers[i].Data, TlutData = tluts != null && i < tluts.Length ? tluts[i].Data : null };
                         Save(t, Path.Combine(outDir, $"{prop.Substring(4, 3)}_j{ji:D2}_m{mi}_{i:D2}_{t.ImageData.Width}x{t.ImageData.Height}.png"));
                     }
                 }
