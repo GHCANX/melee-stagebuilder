@@ -71,11 +71,14 @@ typedef enum SbMenuPage {
     SB_MENU_COUNT = 4,
 } SbMenuPage;
 
+#define SB_SHAPE_LEDGES 1u  /* solid shapes: ledges can be grabbed at the floor's ends (stagedoc FLAG_LEDGES) */
+#define SB_SHAPE_MIRROR 2u  /* wedge: the ramp rises to the left */
+
 typedef struct SbEdShape {
     uint8_t  kind;       /* 0 box, 1 wedge, 2 circle, 3 slab, 4 polygon */
     uint8_t  solidity;   /* 0 deco, 1 solid, 2 platform */
     uint8_t  texture;    /* 0..15 */
-    uint8_t  flags;      /* bit0 ledges, bit1 mirror */
+    uint8_t  flags;      /* SB_SHAPE_LEDGES, SB_SHAPE_MIRROR */
     float    x, y, w, h;
     float    rot_deg;
     float    depth;      /* 0 -> default 20 */
@@ -166,6 +169,7 @@ typedef struct SbPlayerState {
     float    cursor_y;
     float    poly_draft[SB_ED_MAX_POLY_PTS][2];
     float    zoom;         /* editor camera framing scale: 1 = default, larger = further out (C-Stick) */
+    uint32_t held;         /* SB_BTN_* this player held last step (the HUD shows the D-Pad Up layer while held) */
 } SbPlayerState;
 
 #define SB_ED_DEFAULT_DEPTH 20.0f  /* SbEdShape.depth 0 means this, as stagedoc */
@@ -209,7 +213,8 @@ typedef struct SbHud {
 
 typedef struct SbEditor {
     bool          active;        /* true = in-game edit mode, false = live match/playtest */
-    uint8_t       pad[3];
+    uint8_t       export_request; /* 1 + the port that picked Export in the stage menu; the host exports and clears it */
+    uint8_t       pad[2];
     SbPlayerState players[SB_ED_MAX_PLAYERS];
     SbEdDoc       doc;
     uint32_t      undo_count;
@@ -234,6 +239,18 @@ SB_API bool sb_poly_crosses(const float pts[][2], uint8_t n);
 
 SB_API int  sb_editor_save_json(const SbEditor* ed, const char* path);
 SB_API int  sb_editor_load_json(SbEditor* ed, const char* path);
+/* Whole small text file into buf (NUL terminated, at most cap - 1 bytes): bytes read, or -1. */
+SB_API int  sb_read_text_file(const char* path, char* buf, uint32_t cap);
+SB_API int  sb_remove_file(const char* path);
+
+/* Export from the in-game editor (stage menu, Export): the host writes the stage to SB_EXPORT_REQUEST, and the
+ * browser editor's server (stagebuilder/serve.py, stagebuilder/ingame.py) bakes it into exported/<slug>/ with the
+ * stage it launched, then writes one line to SB_EXPORT_STATUS: "ok <zip path>" or "error <message>". Paths are
+ * relative to the game folder. */
+#define SB_INGAME_STAGE   "Mods/StageBuilder/ingame_stage.json"
+#define SB_EXPORT_REQUEST "Mods/StageBuilder/export_request.json"
+#define SB_EXPORT_STATUS  "Mods/StageBuilder/export_status.txt"
+
 SB_API int  sb_editor_save_slot(const SbEditor* ed, const char* dir, uint32_t slot);
 SB_API int  sb_editor_load_slot(SbEditor* ed, const char* dir, uint32_t slot);
 

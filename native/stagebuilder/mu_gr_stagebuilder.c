@@ -105,6 +105,9 @@ typedef struct SbRuntimeCtx {
     bool         has_saved_pos[SB_MAX_FIGHTERS];
     Vec3         saved_pos[SB_MAX_FIGHTERS];
     SbStageState state;
+    uint32_t     export_wait;      /* frames since this machine sent an export (0: none pending) */
+    uint32_t     export_msg_age;   /* frames the export message has shown (0: none) */
+    char         export_msg[48];   /* replaces the HUD title while it shows */
     SbEditor     editor;       /* in-game controller stage editor (L+R+D-Pad Up to toggle) */
 } SbRuntimeCtx;
 
@@ -701,6 +704,27 @@ static void pool_set_outline(void* ctx, uint8_t idx, const float* xy, uint8_t m,
     mj->top_bound = hi_y;
 }
 
+/* Marks every line of a pool slot's or outline loop's collision group as a ledge or not (MapLine lo_flags, which
+ * the ledge search reads; the baked lines of a shape with ledges carry the same bit). */
+static void pool_set_ledges(void* ctx, bool outline, uint16_t idx, bool ledges) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (rc->pool_group_base == SB_NO_INDEX) return;
+    if (outline ? idx >= rc->live.outlines : idx >= rc->box_slots) return;
+    uint16_t g = (uint16_t)(rc->pool_group_base + (outline ? rc->box_slots : 0u) + idx);
+    CollJoint* joints = mpGetGroundCollJoint();
+    CollLine* lines = mpGetGroundCollLine();
+    if (!joints || !lines || !joints[g].inner) return;
+    MapJoint* mj = joints[g].inner;
+    for (int r = 0; r < MapLineGroup_Count; r++) {
+        for (int k = 0; k < mj->ranges[r].count; k++) {
+            MapLine* ml = lines[mj->ranges[r].start + k].x0;
+            if (!ml) continue;
+            u16 f = ledges ? (u16)(ml->lo_flags | LINE_FLAG_LEDGE) : (u16)(ml->lo_flags & ~LINE_FLAG_LEDGE);
+            if (f != ml->lo_flags) ml->lo_flags = f;
+        }
+    }
+}
+
 /* The shape a fighter stands on, as the key its behaviour carries, when that floor is a live pool slot. */
 static int32_t sb_floor_key(const SbRuntimeCtx* rc, int32_t group) {
     if (rc->pool_group_base == SB_NO_INDEX || group < (int32_t)rc->pool_group_base) return group;
@@ -802,6 +826,7 @@ static const SbLivePoolOps k_pool_ops = {
     .set_slot_owner        = pool_set_slot_owner,
     .set_slot_depth        = pool_set_slot_depth,
     .set_outline           = pool_set_outline,
+    .set_ledges            = pool_set_ledges,
 };
 
 /* Clears the effects' playtest state, keeping the outline capacity read from the baked file. */
@@ -816,6 +841,58 @@ static void sb_pool_sync(SbRuntimeCtx* rc) {
     rc->live.frame = rc->play_frame;
     sb_live_pool_sync_live(&rc->editor, rc->box_slots, rc->tri_slots, &k_pool_ops, rc, NULL, &rc->live);
     rc->pool_synced = true;
+}
+
+#define SB_EXPORT_POLL 30u        /* frames between looks at the status file */
+#define SB_EXPORT_TIMEOUT 900u    /* 15 s: no editor server is running */
+#define SB_EXPORT_MSG_FRAMES 360u
+
+/* fmt takes one %s (arg), or is the whole message when arg is NULL. */
+static void sb_export_message(SbRuntimeCtx* rc, const char* fmt, const char* arg) {
+    if (arg) snprintf(rc->export_msg, sizeof(rc->export_msg), fmt, arg);
+    else snprintf(rc->export_msg, sizeof(rc->export_msg), "%s", fmt);
+    rc->export_msg_age = 1u;
+}
+
+/* Export picked in the stage menu: write the stage for the editor server to bake, then follow its status file.
+ * Only the machine of the player who picked it writes (online, both run the same editor step). */
+static void sb_export_step(SbRuntimeCtx* rc) {
+    if (rc->editor.export_request) {
+        uint8_t port = (uint8_t)(rc->editor.export_request - 1u);
+        rc->editor.export_request = 0;
+        if (port == s_local_port) {
+            (void)sb_remove_file(SB_EXPORT_STATUS);
+            sb_editor_save_json(&rc->editor, SB_INGAME_STAGE);
+            if (sb_editor_save_json(&rc->editor, SB_EXPORT_REQUEST) == 0) {
+                rc->export_wait = 1u;
+                sb_export_message(rc, "Exporting: baking in the editor", NULL);
+            } else {
+                rc->export_wait = 0u;
+                sb_export_message(rc, "Export failed: cannot write Mods", NULL);
+            }
+        }
+    }
+    if (rc->export_wait) {
+        rc->export_wait++;
+        if (rc->export_wait % SB_EXPORT_POLL == 0u) {
+            char st[160];
+            if (sb_read_text_file(SB_EXPORT_STATUS, st, sizeof(st)) > 0) {
+                for (char* c = st; *c; c++) if (*c == '\n' || *c == '\r') { *c = '\0'; break; }
+                if (strncmp(st, "ok ", 3) == 0) {
+                    const char* name = st + 3; /* the zip's file name, after the last slash */
+                    for (const char* c = st + 3; *c; c++) if (*c == '/' || *c == '\\') name = c + 1;
+                    sb_export_message(rc, "Exported %s", name);
+                } else {
+                    sb_export_message(rc, "Export failed: %s", strncmp(st, "error ", 6) == 0 ? st + 6 : st);
+                }
+                rc->export_wait = 0u;
+            } else if (rc->export_wait >= SB_EXPORT_TIMEOUT) {
+                sb_export_message(rc, "Saved: run the editor to bake it", NULL);
+                rc->export_wait = 0u;
+            }
+        }
+    }
+    if (rc->export_msg_age && !rc->export_wait && ++rc->export_msg_age > SB_EXPORT_MSG_FRAMES) rc->export_msg_age = 0u;
 }
 
 static void sb_proc(HSD_GObj* gobj) {
@@ -842,6 +919,7 @@ static void sb_proc(HSD_GObj* gobj) {
     }
     bool was_active = rc->editor.active;
     sb_editor_step_multi(&rc->editor, inputs, SB_ED_MAX_PLAYERS);
+    sb_export_step(rc);
     if (rc->editor.active) {
         /* Freeze fighters safely at their saved positions while editing so controller inputs
          * never walk them off stage or make them fall/SD during editing. */
@@ -861,6 +939,8 @@ static void sb_proc(HSD_GObj* gobj) {
         }
         /* Render ONLY this client's private text menu; the yellow 3D cursor joint marks the crosshair. */
         if (sb_editor_hud_layout(&rc->editor, s_local_port, &rc->hud)) {
+            if (rc->export_msg_age) snprintf(rc->hud.title, sizeof(rc->hud.title), "P%u  %s", (unsigned)(s_local_port + 1u),
+                                             rc->export_msg);
             rc->hud_box = true;
             sb_text_show(rc, 255);
         }
@@ -880,7 +960,7 @@ static void sb_proc(HSD_GObj* gobj) {
         host_update_cursor_3d(rc, 0.0f, 0.0f, false);
         host_update_title_card(rc, "", 0, false);
         sb_pool_sync(rc);
-        sb_editor_save_json(&rc->editor, "Mods/StageBuilder/ingame_stage.json");
+        sb_editor_save_json(&rc->editor, SB_INGAME_STAGE);
         uint8_t sbb_buf[4096];
         int n = sb_editor_build_sbb2(&rc->editor, sbb_buf, sizeof(sbb_buf));
         if (n > 0) {
@@ -943,7 +1023,7 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
     rc->pool_group_base = SB_NO_INDEX;
     for (uint16_t i = 0; i < SB_POOL_MAX_SLOTS; i++) rc->slot_owner[i] = SB_POOL_NO_OWNER;
     for (uint16_t i = 0; i < SB_POOL_MAX_OUTLINES; i++) rc->outline_owner[i] = SB_POOL_NO_OWNER;
-    if (sb_editor_load_json(&rc->editor, "Mods/StageBuilder/ingame_stage.json") < 0) {
+    if (sb_editor_load_json(&rc->editor, SB_INGAME_STAGE) < 0) {
         sb_editor_init(&rc->editor, "Stage Builder");
     }
 
