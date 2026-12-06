@@ -17,12 +17,12 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout melee-stagebuilder
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: melee-stagebuilder
 
       - name: Checkout hero88go/melee-unlocked
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: hero88go/melee-unlocked
           ref: ${{ github.event.inputs.melee_unlocked_ref || 'main' }}
@@ -30,7 +30,7 @@ jobs:
           submodules: recursive
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 

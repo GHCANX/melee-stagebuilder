@@ -51,7 +51,7 @@ jobs:
       branch: ${{ steps.find.outputs.branch }}
       can_fix: ${{ steps.find.outputs.can_fix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Compare the newest release with the tested one
         id: find
@@ -97,9 +97,9 @@ jobs:
       BRANCH: ${{ needs.detect.outputs.branch }}
       PYTHON: python
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Checkout Melee Unlocked v${{ env.VERSION }}
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: Hero88go/melee-unlocked
           ref: v${{ env.VERSION }}
@@ -109,13 +109,13 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-14 g++-14 ninja-build
           echo "_mu/" >> .git/info/exclude
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - run: python -m pip install -r requirements.txt
@@ -137,7 +137,7 @@ jobs:
 
       - name: Upload melee_game.so and logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: melee_game-${{ env.VERSION }}-linux-x86_64-SSE2
           path: |
@@ -192,10 +192,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       PYTHON: python
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.BRANCH }}
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: Hero88go/melee-unlocked
           ref: v${{ env.VERSION }}
@@ -204,13 +204,13 @@ jobs:
       - run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-14 g++-14 ninja-build
           echo "_mu/" >> .git/info/exclude
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "8.0.x"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - run: python -m pip install -r requirements.txt
@@ -280,7 +280,7 @@ jobs:
           git commit -m "Fix compatibility with Melee Unlocked $VERSION (Claude Code)" || { echo "Claude changed nothing."; exit 0; }
           git push origin "$BRANCH"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: claude-fix-${{ env.VERSION }}
@@ -316,7 +316,7 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ env.BRANCH }}
 
