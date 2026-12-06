@@ -415,13 +415,15 @@ function draw() {
     ob.kind === "flipper" ? "#f472b6" : "#38bdf8", sel && sel.type === "object" && sel.i === i));
   marker(doc.respawn, "R", "#9ae6b4", sel && sel.type === "respawn");
   doc.spawns.forEach((p, i) => marker(p, String(i + 1), "#ffffff", sel && sel.type === "spawn" && sel.i === i));
+  drawIngame();
   // polygon in progress
   if (poly && poly.length) {
     ctx.strokeStyle = css("--sel"); ctx.lineWidth = 2 * d; ctx.beginPath();
     poly.forEach((q, i) => { const [x, y] = toScreen(q[0], q[1]); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke();
   }
   const n = lineCount(), nObj = (doc.objects || []).length;
-  hud.textContent = `${doc.shapes.length} shapes · ${doc.props.length} props` + (nObj ? ` · ${nObj} objects` : "") + ` · ${n}/${MAX_LINES} collision lines · zoom ${view.s.toFixed(1)}×` + (playing ? ` · frame ${frame}` : "");
+  const nGame = ingameCount(ingameNew());
+  hud.textContent = `${doc.shapes.length} shapes · ${doc.props.length} props` + (nObj ? ` · ${nObj} objects` : "") + (nGame ? ` · ${nGame} placed in game` : "") + ` · ${n}/${MAX_LINES} collision lines · zoom ${view.s.toFixed(1)}×` + (playing ? ` · frame ${frame}` : "");
 }
 function path(o) { ctx.beginPath(); o.forEach(([x, y], i) => { const [sx, sy] = toScreen(x, y); i ? ctx.lineTo(sx, sy) : ctx.moveTo(sx, sy); }); ctx.closePath(); }
 function rect(r, col, dash) {
@@ -586,7 +588,7 @@ function renderSide() {
   side.append(h("div", {className: "note", textContent: `~${n} of ${MAX_LINES} collision lines`}), h("div", {className: "meter"}, h("div", {style: `width:${Math.min(100, n / MAX_LINES * 100)}%`})));
   if (!ws.length) side.append(h("div", {className: "note", textContent: "Everything here is plain data: it bakes for the Source Port and the Static Recomp alike."}));
   ws.forEach(w => side.append(h("div", {className: "warn", textContent: w})));
-  side.append(...stagePanel(), ...exportPanel());
+  side.append(...stagePanel(), ...ingamePanel(), ...exportPanel());
 }
 function selectionPanel() {
   const out = [];
@@ -737,6 +739,94 @@ function needsNative() {
   return (doc.objects || []).length > 0 || doc.shapes.some(s => !DATA_BEHAVIOURS.has(behaviourOf(s).type));
 }
 let bridge = null, bridgeStages = [];
+// ---- the native in-game editor's shapes (serve.py /api/ingame, stagebuilder/ingame.py) ----
+const PLACED = ["shapes", "props", "objects", "items"];
+let ingame = null, showIngame = true, ingameKey = "";
+const near = (a, b) => Math.abs((+a || 0) - (+b || 0)) <= 0.011;  // the in-game editor writes two decimals
+const nearPts = (a, b) => (a || []).length === (b || []).length && (a || []).every((p, i) => near(p[0], b[i][0]) && near(p[1], b[i][1]));
+// Same rules as ingame.same_item: is a (from the game) b (in this stage)?
+function sameItem(kind, a, b) {
+  if (kind === "items") return nearPts([a], [b]);
+  const dk = kind === "shapes" ? "box" : undefined;
+  if ((a.kind ?? dk) !== (b.kind ?? dk) || !near(a.x, b.x) || !near(a.y, b.y)) return false;
+  if (kind === "shapes") {
+    const t = (((+a.rot || 0) - (+b.rot || 0)) % 360 + 360) % 360;
+    if (Math.min(t, 360 - t) > 0.011) return false;
+    return a.kind === "polygon" ? nearPts(a.points, b.points) : near(a.w ?? 10, b.w ?? 10) && near(a.h ?? 10, b.h ?? 10);
+  }
+  if (kind === "props") return near(a.scale ?? 1, b.scale ?? 1);
+  return true;
+}
+// What the game has placed that this stage does not have yet.
+function ingameNew() {
+  const out = {shapes: [], props: [], objects: [], items: []};
+  if (!ingame || !ingame.layer) return out;
+  for (const k of PLACED) out[k] = (ingame.layer[k] || []).filter(it => !(doc[k] || []).some(hv => sameItem(k, it, hv)));
+  return out;
+}
+function ingameCount(n) { return PLACED.reduce((a, k) => a + n[k].length, 0); }
+function addIngame() {
+  const n = ingameNew();
+  if (!ingameCount(n)) return;
+  commit();
+  for (const k of PLACED) if (n[k].length) doc[k] = (doc[k] || []).concat(clone(n[k]));
+  sel = null; multiSel.clear(); changed();
+}
+async function pollIngame() {
+  try {
+    const r = await fetch("/api/ingame");
+    const d = r.ok ? await r.json() : null;
+    if (!d || !d.available) return;
+    const key = JSON.stringify([d.mtime, d.layer, d.export && d.export.id]);
+    if (key !== ingameKey) { ingameKey = key; ingame = d; renderSide(); draw(); }
+  } catch (e) {}
+}
+// Dashed and cyan: shapes and points the game placed that this stage does not have yet.
+function drawIngame() {
+  if (!showIngame) return;
+  const n = ingameNew(), d = devicePixelRatio || 1, col = "#22d3ee";
+  ctx.save(); ctx.setLineDash([5 * d, 4 * d]); ctx.lineWidth = 2 * d; ctx.strokeStyle = col;
+  for (const s of n.shapes) {
+    path(worldOutline(s)); ctx.fillStyle = "rgba(34,211,238,0.18)"; ctx.fill(); ctx.stroke();
+  }
+  for (const p of n.props) {
+    const k = Math.max(0, PROP_KINDS.indexOf(p.kind)), [bx, by, bw, bh] = PROP_BOX[k], sc = p.scale || 1;
+    path([[bx - bw/2, by - bh/2], [bx + bw/2, by - bh/2], [bx + bw/2, by + bh/2], [bx - bw/2, by + bh/2]]
+      .map(([u, v]) => [(p.x || 0) + u * sc, (p.y || 0) + v * sc])); ctx.stroke();
+  }
+  ctx.restore();
+  n.items.forEach(p => marker(p, "◆", col, false));
+  n.objects.forEach(ob => marker([ob.x || 0, ob.y || 0], ob.kind === "flipper" ? "F" : "S", col, false));
+  if (n.shapes.length) {
+    const s = n.shapes[0], [lx, ly] = toScreen(s.x || 0, (s.y || 0) + (s.h || 10) / 2);
+    ctx.fillStyle = col; ctx.font = `bold ${11 * d}px sans-serif`; ctx.textAlign = "center";
+    ctx.fillText("placed in game", lx, ly - 6 * d); ctx.textAlign = "start";
+  }
+}
+function ingamePanel() {
+  if (!ingame || !ingame.available) return [];
+  const out = [h("h2", {textContent: "In-game editor"})], n = ingameNew(), c = ingameCount(n);
+  if (!ingame.exists) {
+    out.push(h("div", {className: "note", textContent: "Nothing placed in the game yet. Shapes you place there (L + R + D-Pad Up) show here when you leave edit mode."}));
+  } else if (!c) {
+    out.push(h("div", {className: "note", textContent: "Everything placed in the game is in this stage."}));
+  } else {
+    const noun = {shapes: ["shape", "shapes"], props: ["prop", "props"], objects: ["object", "objects"], items: ["item point", "item points"]};
+    const parts = PLACED.filter(k => n[k].length).map(k => `${n[k].length} ${noun[k][n[k].length === 1 ? 0 : 1]}`);
+    out.push(h("div", {className: "note", textContent: `Placed in the game, not in this stage yet (dashed): ${parts.join(", ")}.`}),
+      h("div", {className: "pair"},
+        h("button", {className: "on", textContent: "Add to stage", title: "Add them as ordinary shapes; the next Bake & Launch bakes them and takes them off the in-game layer", onclick: addIngame}),
+        h("button", {textContent: showIngame ? "Hide" : "Show", onclick: () => { showIngame = !showIngame; renderSide(); draw(); }})));
+  }
+  const ex = ingame.export;
+  if (ex) {
+    const st = h("div", {className: ex.ok ? "note" : "warn"});
+    if (ex.ok) st.append(`Exported from the game: `, h("a", {href: `/api/download?slug=${encodeURIComponent(ex.slug)}`, download: `${ex.slug}.zip`, textContent: `${ex.slug}.zip`}));
+    else st.textContent = `Export from the game failed: ${ex.error}`;
+    out.push(st);
+  }
+  return out;
+}
 function mirrorOneShape(s) {
   const c = clone(s);
   c.x = -(c.x || 0);
@@ -1021,6 +1111,7 @@ if (location.protocol === "http:" || location.protocol === "https:") {
   fetch("/api/status").then(r => r.ok ? r.json() : null).then(d => {
     if (d && d.ok) {
       bridge = d;
+      pollIngame(); setInterval(pollIngame, 2000);
       fetch("/api/stages").then(r => r.ok ? r.json() : null).then(ls => {
         if (ls && Array.isArray(ls.examples)) bridgeStages = ls.examples;
         renderSide();

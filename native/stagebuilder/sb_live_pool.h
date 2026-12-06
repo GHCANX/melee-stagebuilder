@@ -31,6 +31,11 @@ typedef struct SbLivePoolOps {
      * zero, for shape `shape`; visible = false parks it (shape SB_POOL_NO_OWNER). Solid circles, wedges and
      * polygons use one while any is free, so their edges join as one linked loop; otherwise edge bars. */
     void (*set_outline)(void* ctx, uint8_t idx, const float* xy, uint8_t m, uint16_t shape, bool visible);
+    /* Whether the lines of box slot idx (outline = false) or outline loop idx (outline = true) are ledges: true for
+     * the slots and loop of a Solid shape with ledges on (SB_SHAPE_LEDGES), false for everything else, unused
+     * slots included. As baked (stagebuilder/bake.py), every line of the shape is marked; the game grabs at the
+     * ends of the floors among them. */
+    void (*set_ledges)(void* ctx, bool outline, uint16_t idx, bool ledges);
 } SbLivePoolOps;
 
 #define SB_POOL_NO_OWNER 0xFFFFu
