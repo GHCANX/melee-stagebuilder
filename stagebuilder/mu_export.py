@@ -92,7 +92,12 @@ def hsdtool(*args):
     if _hsdtool_needs_build():
         print("building hsdtool...")
         subprocess.run([dotnet(), "build", "-c", "Release", HSDTOOL_DIR], check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([dotnet(), HSDTOOL_DLL, *args], check=True)
+    r = subprocess.run([dotnet(), HSDTOOL_DLL, *args], stderr=subprocess.PIPE, text=True)
+    if r.returncode != 0:
+        sys.stderr.write(r.stderr)
+        msg = next((ln[len("hsdtool: "):] for ln in r.stderr.splitlines() if ln.startswith("hsdtool: ")), None)
+        raise RuntimeError(f"hsdtool {args[0]} failed: {msg}" if msg else
+                           f"hsdtool {args[0]} failed (exit {r.returncode}): {r.stderr.strip()[-500:]}")
 
 
 def load_doc(path):

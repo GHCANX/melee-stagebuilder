@@ -9,9 +9,11 @@ Binds to 127.0.0.1 only. Opens editor/index.html at http://127.0.0.1:<port>/ and
   POST /api/launch   bake and launch Melee Unlocked with --mod-dir
 """
 import argparse
+import importlib
 import json
 import os
 import sys
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -21,6 +23,17 @@ sys.path.insert(0, HERE)
 import iso as isolib  # noqa: E402
 import mu_export  # noqa: E402
 import stagedoc  # noqa: E402
+
+_bake_lock = threading.Lock()
+
+
+def export_fresh(*args, **kw):
+    """mu_export.export with the baking code read again first. A server left running across a git pull would
+    otherwise write plans in the old layout, which the rebuilt hsdtool refuses."""
+    with _bake_lock:
+        for m in (stagedoc, isolib, mu_export.bake, mu_export):
+            importlib.reload(m)
+        return mu_export.export(*args, **kw)
 
 
 def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported", boot=True, game_dll=None):
@@ -112,7 +125,7 @@ def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported
                 self._send_json(400, {"ok": False, "error": "server started without --iso or --host-dat"})
                 return
             try:
-                r = mu_export.export(doc, out_dir, host_dat=host_dat, iso_path=iso_path, mex=mex, native=native)
+                r = export_fresh(doc, out_dir, host_dat=host_dat, iso_path=iso_path, mex=mex, native=native)
             except (stagedoc.DocError, isolib.IsoError, Exception) as e:
                 self._send_json(400, {"ok": False, "error": str(e)})
                 return
