@@ -29,8 +29,8 @@ Static Recomp and in Dolphin.
 3. In Melee Unlocked, open PC Settings (F1), go to **Mods**, choose **Import / Refresh**, and pick
    `exported/my_stage/my_stage.zip`. Restart when it asks, then choose Battlefield.
 
-Tested with Melee Unlocked 1.0.57. The updater writes each release over the same folder, so a folder named
-`MeleeUnlocked-1.0.51` can hold 1.0.57: `--install`, `--launch` and `--melee` print the version actually
+Tested with Melee Unlocked 1.0.62. The updater writes each release over the same folder, so a folder named
+`MeleeUnlocked-1.0.51` can hold 1.0.62: `--install`, `--launch` and `--melee` print the version actually
 installed (from its `README.txt`).
 
 To try a stage straight away instead, launch Melee Unlocked with it loaded as a mod layer. Pass your Melee Unlocked folder, its game binary (`melee_source` on Linux/macOS, `melee_source.exe` on Windows) or its `MeleeUnlocked` launcher; the game binary is what gets started, because the launcher does not pass the stage on:
@@ -68,7 +68,7 @@ Both **Battlefield (`GrNBa.dat`)** and **Final Destination (`GrNLa.dat`)** are s
 | `<name>.plan.json` | The baked geometry, collision and settings, for inspection. |
 | `mex/` | With `--mex`: the stage file plus a descriptor for adding it to an m-ex build as a new stage that uses Battlefield's code. |
 
-**Online play.** Since Melee Unlocked 1.0.57 (the version this exporter is checked against), a built stage
+**Online play.** Since Melee Unlocked 1.0.57 (this exporter is checked against 1.0.62), a built stage
 stays on online as a look only. Unranked, Teams and Party keep Battlefield's own collision, spawns and blast
 zones, and draw your stage's models over them, so a platform can show where there is no floor (the game's log
 says `the skin draws floor N away from its collision`). Opponents need no same files. Play built stages
