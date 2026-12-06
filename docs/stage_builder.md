@@ -1,7 +1,8 @@
 # Stage Builder for Melee Unlocked: design notes
 
 This explains why the Stage Builder was rewritten, how a stage is baked, what Melee Unlocked and m-ex offer a stage
-builder, and what has and has not been verified. For a first build, start with the [README](../README.md).
+builder, and what has and has not been verified. For setup and usage (`./stagebuilder.sh --iso … --melee … --game-dll … --open`),
+start with the [README](../README.md).
 
 ## Why the console design does not fit Melee Unlocked
 
@@ -36,7 +37,7 @@ editor/index.html ──save──▶ stage.json ──bake.py──▶ plan.jso
 - **`hsdtool bake`** (`hsdtool/Bake.cs`): builds the meshes, materials, prop models, joint animations,
   backgrounds and points with HSDRaw, and writes them into the host file.
 
-## The host: Battlefield
+## The host: Battlefield (or Final Destination)
 
 A data-only stage is only as good as the code that drives it. Battlefield's code
 (decomp `src/melee/gr/grbattle.c`) is generic.
@@ -111,10 +112,10 @@ budget is the only limit: shapes, props and polygon points are no longer capped 
 | Light tint | written every frame | baked into the light colours |
 | Backgrounds | 1 of 3 | up to 3, cycled by the host |
 | Move, spin | blob matrices | looping joint animation |
-| Crumble, bounce, conveyor, breakable | blob | **not baked** (static, with a warning) |
-| Flipper, item spawner objects | blob | **not baked** (left out, with a warning) |
-| Title card | blob | not baked; Melee Unlocked's Mods page shows the name and preview |
-| Editor | in the match | browser |
+| Crumble, bounce, conveyor, breakable | blob | static with a warning; with `--native`, an `SBB2` table run by the native module |
+| Flipper, item spawner objects | blob | left out with a warning; with `--native`, run by the native module |
+| Title card | blob | Mods page shows the name and preview; with `--native`, shown in the match by the native module |
+| Editor | in the match | browser, and in the match with the native module (`--game-dll`) |
 | Export | memory card, then xdelta | zip, files pack, m-ex descriptor |
 
 ## Melee Unlocked features this uses
@@ -201,7 +202,7 @@ its data natively. What matters for a stage builder:
 Melee Unlocked's own architecture is a native `MuGrStage` descriptor contributed to Melee Unlocked
 (`sourceport/game/mexstages/stagebuilder/`): C written against the decomp headers, reading per-shape behaviour
 parameters from a table in the stage file. A standalone, rollback-safe C prototype and binary table spec
-(`SBB1`) live in [`native/stagebuilder/`](../native/stagebuilder/README.md). An m-ex `grFunction` build of
+(`SBB2`) live in [`native/stagebuilder/`](../native/stagebuilder/README.md). An m-ex `grFunction` build of
 the same code would serve the Static Recomp and Dolphin.
 
 ## StageDoc JSON (Melee Unlocked edition)
@@ -211,20 +212,20 @@ fixed limits. Added:
 
 | Field | Meaning |
 |---|---|
-| `host` | `"battlefield"`, the only host so far |
+| `host` | `"battlefield"` (default) or `"finaldestination"` |
 | `backgrounds` | 1 to 3 of `sky`, `space`, `sunset`, `night`, `host` (Battlefield's own); replaces `background` |
 | `item_rates` | `{item name: frequency}` for `grGroundParam` (names: `stagedoc.ITEMS`) |
 | `camera_distance` | `[min, max]` camera zoom distance |
 | `items` | up to 20 item spawn points |
 
 Behaviours `move` (`dx`, `dy`, `period`) and `spin` (`period`, `clockwise`) are baked. `crumble`, `bounce`,
-`conveyor` and `breakable` are accepted and warned about. Binary `.stagedoc` files still load.
+`conveyor` and `breakable` are baked into the `SBB2` table with `--native`, and otherwise warned about. Binary `.stagedoc` files still load.
 
 ## Verification
 
 Done here, with no game data:
 
-- `tests/test_bake.py` (15 tests): collision section and group layout invariants, line types and
+- `tests/test_bake.py`: collision section and group layout invariants, line types and
   properties, slabs and rotated slabs, moving shapes, warnings, the line budget, the absence of the old fixed
   limits, triangulation, outline winding, depth order, settings, bad input, and the binary `.stagedoc` round
   trip.
@@ -236,8 +237,9 @@ Done here, with no game data:
 - The editor was driven headless in Chromium: shapes and a polygon added, play mode, save. There were no
   console errors, and the saved JSON baked.
 
-**Not verified: no baked stage has been loaded in Melee Unlocked or Dolphin yet.** There was no ISO and no
-Melee Unlocked install where this was written. Before relying on it, check:
+**In game:** exported stages have been launched in Melee Unlocked on Linux with `--mod-dir`, and the native
+in-game editor (`--game-dll`) was checked in matches on 1.0.57. A full in-game pass on 1.0.62 is still pending,
+and the checks below have not all been confirmed:
 
 1. `mu_export.py examples/mu_showcase.json --iso melee.iso --launch …/melee_source.exe`, then Battlefield in
    Training: the stage draws; the fighters spawn on the spawn points and stand, drop through platforms and
