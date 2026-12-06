@@ -74,7 +74,8 @@ def dotnet():
     for c in (shutil.which("dotnet"), os.path.expanduser("~/.dotnet/dotnet")):
         if c and os.path.exists(c):
             return c
-    raise SystemExit("error: the .NET 8 SDK (dotnet) is needed to build and run hsdtool")
+    raise SystemExit("error: dotnet is needed to run hsdtool: the .NET 8 runtime for a release download, "
+                     "the .NET 8 SDK to build it from source")
 
 
 def _hsdtool_needs_build():

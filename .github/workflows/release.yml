@@ -43,13 +43,15 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
           PKG="melee-stagebuilder-${TAG}-any-os"
-          mkdir -p "dist/${PKG}/hsdtool/bin/Release/net8.0"
-          cp -r editor stagebuilder examples docs native README.md LICENSE.md CONTRIBUTING.md requirements.txt stagebuilder.sh stagebuilder.bat "dist/${PKG}/"
+          mkdir -p "dist/${PKG}/hsdtool/bin/Release/net8.0" "dist/${PKG}/hsdtool/lib"
+          cp -r editor stagebuilder examples docs native scripts README.md LICENSE.md CONTRIBUTING.md requirements.txt stagebuilder.sh stagebuilder.bat "dist/${PKG}/"
           chmod +x "dist/${PKG}/stagebuilder.sh"
-          cp -r hsdtool/bin/Release/net8.0/* "dist/${PKG}/hsdtool/bin/Release/net8.0/"
           cp hsdtool/*.cs hsdtool/hsdtool.csproj "dist/${PKG}/hsdtool/"
-          mkdir -p "dist/${PKG}/hsdtool/lib"
           cp hsdtool/lib/HSDRaw.dll hsdtool/lib/HSDRaw.LICENSE.txt "dist/${PKG}/hsdtool/lib/"
+          # The prebuilt hsdtool goes in last and is touched, so it is newer than the sources: mu_export.py then
+          # runs it as is and only needs the .NET 8 runtime, not the SDK.
+          cp -r hsdtool/bin/Release/net8.0/* "dist/${PKG}/hsdtool/bin/Release/net8.0/"
+          find "dist/${PKG}/hsdtool/bin" -type f -exec touch {} +
           (cd dist && tar -czf "${PKG}.tar.gz" "${PKG}" && zip -rq "${PKG}.zip" "${PKG}")
 
       - name: Upload release artifacts
@@ -60,10 +62,69 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
 
-      - name: Publish GitHub Release (on tag push)
-        if: startsWith(github.ref, 'refs/tags/v')
+  game-library:
+    # The in-game editor's melee_game.so, built at the Melee Unlocked release this repo is checked against
+    # (TESTED_MU_VERSION). It only loads into that exact version.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Read the tested Melee Unlocked version
+        run: echo "MU_VERSION=$(python3 scripts/mu_compat.py tested)" >> "$GITHUB_ENV"
+
+      - name: Checkout Melee Unlocked v${{ env.MU_VERSION }}
+        uses: actions/checkout@v4
+        with:
+          repository: Hero88go/melee-unlocked
+          ref: v${{ env.MU_VERSION }}
+          path: _mu/melee-unlocked
+          submodules: recursive
+
+      - name: Install toolchain (GCC 14, Ninja)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-14 g++-14 ninja-build
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - run: python3 -m pip install -r requirements.txt
+
+      - name: Build melee_game.so and run the checks
+        working-directory: _mu
+        run: ../scripts/mu_check.sh melee-unlocked
+
+      - name: Name the library after its Melee Unlocked version
+        run: |
+          mkdir -p dist
+          cp _mu/melee-unlocked/build-stagebuilder/melee_game.so "dist/melee_game-mu${MU_VERSION}-linux-x86_64.so"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: melee-game-library
+          path: dist/*.so
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package, game-library]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.so
