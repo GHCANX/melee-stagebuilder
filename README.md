@@ -140,6 +140,11 @@ python3 -m unittest discover -s tests -v
 any-OS bundle and the game library for `TESTED_MU_VERSION` (`stagebuilder/mu_export.py`), and publishes them
 as a GitHub release. Run it by hand to get the same files as workflow artifacts without a release.
 
+**Auto-merge.** `.github/workflows/auto-merge.yml` merges a pull request into `main` as soon as CI passes on
+it, when GHCANX opened it from a branch of this repository (Claude's pull requests included). Forks, other
+authors, drafts and pull requests labelled `no-automerge` wait for a manual merge. The merge commit is made by
+`github-actions[bot]`, so no personal email lands in history.
+
 | Path | What |
 |---|---|
 | `editor/index.html` | The browser editor: one file, no build step. |
