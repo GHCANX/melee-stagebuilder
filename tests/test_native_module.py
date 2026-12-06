@@ -1039,6 +1039,13 @@ class NativeModuleTests(unittest.TestCase):
                 fixed = f.read()
             self.assertEqual(fixed.count("p[4] ="), 1)
             self.assertIn("p[4] = (unsigned char) (i + 1);", fixed)
+            # prepare_native_sources.py needs the decomp clean: the hooks come out exactly, then go back in
+            root = os.path.join(d, "sourceport/extern/melee")
+            inm.remove_patches(root, inm.DECOMP_PATCHES)
+            for rel in ("sourceport/extern/melee/src/melee/gr/grbattle.c", "sourceport/extern/melee/src/melee/gr/grlast.c"):
+                self.assertEqual(open(os.path.join(d, rel)).read(), files[rel])
+            inm.apply_patches(root, inm.DECOMP_PATCHES)
+            self.assertIn("sb_attach_runtime(6);", open(os.path.join(root, "src/melee/gr/grbattle.c")).read())
 
     def test_presets_mirror_undo_redo(self):
         """Test stage presets, Mirror X, and Undo/Redo stack."""

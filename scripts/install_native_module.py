@@ -13,7 +13,7 @@ when the code it expects has moved):
   - the --match boot (sourceport/game/shim/mu_boot_match.c, mu_vi.c) starts the match by itself from the main
     menu, with 99 stocks, no time limit, pause allowed and each fighter in its own port.
 Build with the same Melee Unlocked version as the install you run it in (the host refuses another version's
-game library). Checked against v1.0.57.
+game library). Checked against v1.0.62 (host API 41).
 """
 import argparse
 import os
@@ -151,6 +151,23 @@ def apply_patches(root, patches):
         print(f"patched {path}")
 
 
+def remove_patches(root, patches):
+    """Undo apply_patches (prepare_native_sources.py refuses decomp sources with local changes)."""
+    for rel, marker, anchor, repl, *flags in patches:
+        path = os.path.join(root, rel)
+        if anchor is None or not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8", newline="") as f:
+            raw = f.read()
+        crlf = "\r\n" in raw
+        text = raw.replace("\r\n", "\n")
+        if marker not in text or text.count(repl) != 1:
+            continue
+        text = text.replace(repl, anchor)
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write(text.replace("\n", "\r\n") if crlf else text)
+
+
 def decomp_roots(mu_repo):
     roots = [os.path.join(mu_repo, "sourceport", "extern", "melee"), os.path.join(mu_repo, "build-native", "decomp")]
     return [r for r in roots if os.path.isfile(os.path.join(r, DECOMP_PATCHES[0][0]))]
@@ -169,6 +186,8 @@ def patch_checkout(mu_repo):
 def build_game(mu_repo, build_dir, cpu="AVX2"):
     prep = os.path.join(mu_repo, "tools", "prepare_native_sources.py")
     if os.path.isfile(prep):
+        for root in decomp_roots(mu_repo):  # a fresh checkout is prepared only from clean decomp sources
+            remove_patches(root, DECOMP_PATCHES)
         subprocess.run([sys.executable, prep], cwd=mu_repo, check=True)
     for root in decomp_roots(mu_repo):  # prepare_native_sources.py can rewrite the decomp sources
         apply_patches(root, DECOMP_PATCHES)

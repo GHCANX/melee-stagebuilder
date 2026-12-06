@@ -306,7 +306,8 @@ class Format(unittest.TestCase):
             self.assertEqual(mu_export.mu_version(exe), "1.0.58")
         self.assertEqual(mu_export.mu_notes(None), [])
         self.assertEqual(len(mu_export.mu_notes("1.0.57")), 1)
-        self.assertIn("newer than", mu_export.mu_notes("1.0.60")[0])
+        self.assertEqual(len(mu_export.mu_notes("1.0.62")), 1)
+        self.assertIn("newer than", mu_export.mu_notes("1.0.63")[0])
 
 
 if __name__ == "__main__":
