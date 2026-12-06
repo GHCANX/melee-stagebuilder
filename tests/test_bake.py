@@ -307,7 +307,9 @@ class Format(unittest.TestCase):
         self.assertEqual(mu_export.mu_notes(None), [])
         self.assertEqual(len(mu_export.mu_notes("1.0.57")), 1)
         self.assertEqual(len(mu_export.mu_notes("1.0.62")), 1)
-        self.assertIn("newer than", mu_export.mu_notes("1.0.63")[0])
+        major, minor, patch = mu_export.version_tuple(mu_export.TESTED_MU_VERSION)
+        self.assertEqual(len(mu_export.mu_notes(mu_export.TESTED_MU_VERSION)), 1)
+        self.assertIn("newer than", mu_export.mu_notes(f"{major}.{minor}.{patch + 1}")[0])
 
 
 if __name__ == "__main__":
