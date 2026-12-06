@@ -49,7 +49,7 @@ jobs:
           cp -r hsdtool/bin/Release/net8.0/* "dist/${PKG}/hsdtool/bin/Release/net8.0/"
           cp hsdtool/*.cs hsdtool/hsdtool.csproj "dist/${PKG}/hsdtool/"
           mkdir -p "dist/${PKG}/hsdtool/lib"
-          cp hsdtool/lib/HSDRaw.dll "dist/${PKG}/hsdtool/lib/"
+          cp hsdtool/lib/HSDRaw.dll hsdtool/lib/HSDRaw.LICENSE.txt "dist/${PKG}/hsdtool/lib/"
           (cd dist && tar -czf "${PKG}.tar.gz" "${PKG}" && zip -rq "${PKG}.zip" "${PKG}")
 
       - name: Upload release artifacts
