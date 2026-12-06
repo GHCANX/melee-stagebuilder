@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  workflow_call:  # watch-melee-unlocked.yml runs it on its update branch before opening a pull request
+    inputs:
+      ref:
+        description: "Branch or commit to test"
+        type: string
+        default: ""
 
 jobs:
   test:
@@ -14,6 +21,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -50,6 +59,8 @@ jobs:
           apt-get install -y --no-install-recommends git python3 python3-pil gcc libc6-dev nodejs
 
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
 
       - name: Build hsdtool
         run: dotnet build -c Release hsdtool

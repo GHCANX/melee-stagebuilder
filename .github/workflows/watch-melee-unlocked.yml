@@ -1,15 +1,23 @@
 name: Watch Melee Unlocked releases
 
-# Once a day, look for a hero88go/melee-unlocked release newer than the one this repo is checked against
-# (TESTED_MU_VERSION in stagebuilder/mu_export.py). For a new release: build melee_game.so with the native
-# Stage Builder module at that tag, read its host API version, point the code and docs at it
-# (scripts/mu_compat.py bump) and run the test suite. Green: a pull request with the change and the built
-# library as an artifact. Red: an issue that says which step broke. Each release gets one pull request or
-# issue; run it by hand with `force` to try a release again.
+# Every hour, look for a Hero88go/melee-unlocked release newer than the one this repo is checked against
+# (TESTED_MU_VERSION in stagebuilder/mu_export.py). GitHub sends release events only to workflows in the
+# repository that made the release, so another repository's releases have to be polled; the check takes
+# seconds and does nothing when there is no new tag.
+#
+# For a new release, on branch mu-compat/vX.Y.Z:
+#   update        point code and docs at it (scripts/mu_compat.py bump), then scripts/mu_check.sh: build
+#                 melee_game.so with the native module at the tag, check the editor is in it, unit tests
+#   ci            the full CI (ci.yml: Ubuntu, Windows, Debian) on the branch
+#   fix           if update or CI failed and an ANTHROPIC_API_KEY or CLAUDE_CODE_OAUTH_TOKEN secret is set:
+#                 Claude Code fixes the branch, mu_check.sh runs again, then the full CI again (ci_after_fix)
+#   pr            green: a pull request, with the built library as a run artifact
+#   report        still red: an issue saying what failed
+# Each release gets one pull request or issue; run it by hand with `force` to try a release again.
 
 on:
   schedule:
-    - cron: "23 14 * * *"  # daily, 14:23 UTC
+    - cron: "41 * * * *"  # hourly
   workflow_dispatch:
     inputs:
       version:
@@ -40,6 +48,8 @@ jobs:
       version: ${{ steps.find.outputs.version }}
       tested: ${{ steps.find.outputs.tested }}
       run: ${{ steps.find.outputs.run }}
+      branch: ${{ steps.find.outputs.branch }}
+      can_fix: ${{ steps.find.outputs.can_fix }}
     steps:
       - uses: actions/checkout@v4
 
@@ -49,12 +59,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
           FORCE: ${{ github.event.inputs.force }}
+          CAN_FIX: ${{ secrets.ANTHROPIC_API_KEY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
         run: |
           tested=$(python3 scripts/mu_compat.py tested)
           version=${INPUT_VERSION#v}
           if [ -z "$version" ]; then version=$(python3 scripts/mu_compat.py latest --remote "$MU_REMOTE"); fi
-          echo "tested=$tested" >> "$GITHUB_OUTPUT"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "tested=$tested"
+            echo "version=$version"
+            echo "branch=mu-compat/v$version"
+            echo "can_fix=$CAN_FIX"
+          } >> "$GITHUB_OUTPUT"
           newer=$(python3 -c "import sys; t=lambda v: tuple(map(int, v.split('.'))); print(int(t(sys.argv[1]) > t(sys.argv[2])))" "$version" "$tested")
           if [ "$newer" != 1 ]; then
             echo "Melee Unlocked $version is not newer than $tested: nothing to do."
@@ -66,170 +81,305 @@ jobs:
             echo "Melee Unlocked $version already has an issue or pull request: skipping (run by hand with force to retry)."
             echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          echo "New Melee Unlocked release: $version (tested: $tested)"
+          echo "New Melee Unlocked release: $version (tested: $tested; Claude fixes: $CAN_FIX)"
           echo "run=true" >> "$GITHUB_OUTPUT"
 
-  compat:
+  update:
     needs: detect
     if: needs.detect.outputs.run == 'true'
     runs-on: ubuntu-24.04
+    outputs:
+      ok: ${{ steps.result.outputs.ok }}
+      failed: ${{ steps.result.outputs.failed }}
+      host_api: ${{ steps.api.outputs.host_api }}
     env:
       VERSION: ${{ needs.detect.outputs.version }}
-      TESTED: ${{ needs.detect.outputs.tested }}
-      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ needs.detect.outputs.branch }}
+      PYTHON: python
     steps:
-      - name: Checkout melee-stagebuilder
-        uses: actions/checkout@v4
-        with:
-          path: melee-stagebuilder
-
+      - uses: actions/checkout@v4
       - name: Checkout Melee Unlocked v${{ env.VERSION }}
-        id: checkout_mu
         uses: actions/checkout@v4
         with:
           repository: Hero88go/melee-unlocked
           ref: v${{ env.VERSION }}
-          path: melee-unlocked
+          path: _mu/melee-unlocked
           submodules: recursive
-
       - name: Install toolchain (GCC 14, Ninja)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-14 g++-14 ninja-build
-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-14 g++-14 ninja-build
+          echo "_mu/" >> .git/info/exclude
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
-
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - run: python -m pip install -r requirements.txt
 
       - name: Read the host API version
         id: api
-        run: |
-          api=$(python3 melee-stagebuilder/scripts/mu_compat.py host-api melee-unlocked)
-          echo "host_api=$api" >> "$GITHUB_OUTPUT"
-          echo "Melee Unlocked $VERSION: host API $api (VERSION file: $(cat melee-unlocked/VERSION 2>/dev/null || echo none))"
-
-      - name: Install the native module and build melee_game.so
-        id: build
-        run: |
-          set -o pipefail
-          python3 melee-stagebuilder/scripts/install_native_module.py melee-unlocked --build --cpu SSE2 2>&1 | tee build.log
-          so=melee-unlocked/build-stagebuilder/melee_game.so
-          test -f "$so"
-          # The editor's entry points must be in the library: the module was compiled in and the
-          # Battlefield/Final Destination hooks were patched in.
-          nm "$so" | grep -q ' sb_attach_runtime$'
-          nm "$so" | grep -q ' mu_gr_stagebuilder$'
-          grep -q sb_attach_runtime melee-unlocked/sourceport/extern/melee/src/melee/gr/grbattle.c
-          grep -q sb_attach_runtime melee-unlocked/sourceport/extern/melee/src/melee/gr/grlast.c
-
-      - name: Upload melee_game.so
-        uses: actions/upload-artifact@v4
-        with:
-          name: melee_game-${{ env.VERSION }}-linux-x86_64-SSE2
-          path: melee-unlocked/build-stagebuilder/melee_game.so
-          retention-days: 30
+        run: echo "host_api=$(python scripts/mu_compat.py host-api _mu/melee-unlocked)" >> "$GITHUB_OUTPUT"
 
       - name: Point code and docs at v${{ env.VERSION }}
         id: bump
-        working-directory: melee-stagebuilder
-        run: python3 scripts/mu_compat.py bump "$VERSION" "${{ steps.api.outputs.host_api }}"
+        continue-on-error: true
+        run: python scripts/mu_compat.py bump "$VERSION" "${{ steps.api.outputs.host_api }}"
 
-      - name: Build hsdtool
-        id: hsdtool
-        working-directory: melee-stagebuilder
-        run: dotnet build -c Release hsdtool
+      - name: Build melee_game.so and run the unit tests
+        id: check
+        continue-on-error: true
+        working-directory: _mu
+        run: ../scripts/mu_check.sh melee-unlocked
 
-      - name: Run the test suite (bake, editor, native module)
-        id: tests
-        working-directory: melee-stagebuilder
+      - name: Upload melee_game.so and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: melee_game-${{ env.VERSION }}-linux-x86_64-SSE2
+          path: |
+            _mu/melee-unlocked/build-stagebuilder/melee_game.so
+            _mu/mu_build.log
+            _mu/mu_tests.log
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Push ${{ env.BRANCH }}
         run: |
-          set -o pipefail
-          python -m pip install -r requirements.txt
-          python -m unittest discover -s tests -v 2>&1 | tee ../tests.log
-
-      - name: Open a pull request
-        id: pr
-        working-directory: melee-stagebuilder
-        env:
-          HOST_API: ${{ steps.api.outputs.host_api }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          branch="mu-compat/v$VERSION"
           git config user.name "github-actions[bot]"
           git config user.email "41898900+github-actions[bot]@users.noreply.github.com"
-          git checkout -B "$branch"
-          git commit -am "Support Melee Unlocked $VERSION (host API $HOST_API)"
-          git push --force -u origin "$branch"
+          git checkout -B "$BRANCH"
+          git commit -am "Support Melee Unlocked $VERSION (host API ${{ steps.api.outputs.host_api }})" || true
+          git push --force -u origin "$BRANCH"
+
+      - name: Result
+        id: result
+        run: |
+          failed=""
+          [ "${{ steps.bump.outcome }}" = success ] || failed="$failed mu_compat.py bump;"
+          [ "${{ steps.check.outcome }}" = success ] || failed="$failed mu_check.sh (build or unit tests);"
+          echo "failed=$failed" >> "$GITHUB_OUTPUT"
+          if [ -z "$failed" ]; then echo "ok=true"; else echo "ok=false"; fi >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: [detect, update]
+    if: needs.update.outputs.ok == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.detect.outputs.branch }}
+
+  fix:
+    needs: [detect, update, ci]
+    if: >-
+      always() && needs.detect.outputs.can_fix == 'true' && needs.update.result == 'success' &&
+      (needs.update.outputs.ok != 'true' || needs.ci.result == 'failure')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    outputs:
+      ok: ${{ steps.verify.outcome == 'success' && 'true' || 'false' }}
+    env:
+      VERSION: ${{ needs.detect.outputs.version }}
+      TESTED: ${{ needs.detect.outputs.tested }}
+      BRANCH: ${{ needs.detect.outputs.branch }}
+      HOST_API: ${{ needs.update.outputs.host_api }}
+      GH_TOKEN: ${{ github.token }}
+      PYTHON: python
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BRANCH }}
+      - uses: actions/checkout@v4
+        with:
+          repository: Hero88go/melee-unlocked
+          ref: v${{ env.VERSION }}
+          path: _mu/melee-unlocked
+          submodules: recursive
+      - run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-14 g++-14 ninja-build
+          echo "_mu/" >> .git/info/exclude
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install -r requirements.txt
+
+      - name: Collect what failed
+        run: |
+          {
+            echo "Linux update step (bump, build, unit tests) failures: ${{ needs.update.outputs.failed || 'none' }}"
+            echo "Full CI (Ubuntu, Windows, Debian): ${{ needs.ci.result }}"
+            if [ "${{ needs.ci.result }}" = failure ]; then
+              echo; echo "Failed CI jobs, last log lines:"
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" \
+                --jq '.jobs[] | select(.conclusion == "failure") | "\(.id) \(.name)"' |
+              while read -r id name; do
+                echo; echo "### $name"
+                gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" 2>/dev/null | tail -n 150 || true
+              done
+            fi
+          } > _mu/failure.txt
+          cat _mu/failure.txt
+
+      - name: Claude Code fixes the branch
+        uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          claude_args: --max-turns 100
+          prompt: |
+            Melee Unlocked v${{ env.VERSION }} is out; melee-stagebuilder (this repository, the working directory,
+            on branch ${{ env.BRANCH }}) was last checked against ${{ env.TESTED }}. The automatic compatibility
+            update failed. What failed is in _mu/failure.txt.
+
+            The Melee Unlocked checkout at tag v${{ env.VERSION }} is _mu/melee-unlocked (host API ${{ env.HOST_API }}).
+            Read CLAUDE.md if there is one, docs/stage_builder.md ("Native in-game editor"),
+            scripts/install_native_module.py (its patches name the Melee Unlocked code they expect),
+            scripts/mu_check.sh and scripts/mu_compat.py.
+
+            Make melee-stagebuilder work with v${{ env.VERSION }}:
+            - From _mu, `../scripts/mu_check.sh melee-unlocked` must pass. It installs the native module, builds
+              melee_game.so with GCC 14 (about a minute), checks the editor symbols and hooks, builds hsdtool and
+              runs the unit tests; logs land in _mu/mu_build.log and _mu/mu_tests.log.
+            - The full CI also runs on Windows (CRLF checkouts) and Debian Bookworm: keep the code portable.
+            - TESTED_MU_VERSION, README.md, scripts/install_native_module.py and docs/stage_builder.md must name
+              ${{ env.VERSION }}: run `python scripts/mu_compat.py bump ${{ env.VERSION }} ${{ env.HOST_API }}` if
+              TESTED_MU_VERSION is still ${{ env.TESTED }}, or fix the lines it could not find.
+            - Keep docs/stage_builder.md in sync with any behaviour change and say what changed in Melee Unlocked.
+            Rules: change only files in this repository, never under .github/ or _mu/ (the install script patches
+            the Melee Unlocked checkout itself). Never skip, disable or loosen a test to get green. Do not commit
+            or push; the workflow does that. When done, write a short summary of the cause and the fix to
+            _mu/claude-summary.md.
+
+      - name: Run the checks again
+        id: verify
+        continue-on-error: true
+        run: |
+          (cd _mu/melee-unlocked && git reset -q --hard && git clean -qfdx &&
+           git submodule foreach --recursive 'git reset -q --hard && git clean -qfdx')
+          cd _mu && ../scripts/mu_check.sh melee-unlocked
+
+      - name: Push the fix
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898900+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -- .github 2>/dev/null || true  # the workflow token cannot push workflow changes
+          git add -A -- . ':!.github'
+          git commit -m "Fix compatibility with Melee Unlocked $VERSION (Claude Code)" || { echo "Claude changed nothing."; exit 0; }
+          git push origin "$BRANCH"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: claude-fix-${{ env.VERSION }}
+          path: |
+            _mu/claude-summary.md
+            _mu/failure.txt
+            _mu/mu_build.log
+            _mu/mu_tests.log
+            _mu/melee-unlocked/build-stagebuilder/melee_game.so
+          if-no-files-found: ignore
+          retention-days: 30
+
+  ci_after_fix:
+    needs: [detect, fix]
+    if: always() && needs.fix.outputs.ok == 'true'
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.detect.outputs.branch }}
+
+  pr:
+    needs: [detect, update, ci, fix, ci_after_fix]
+    if: >-
+      always() && (
+        (needs.update.outputs.ok == 'true' && needs.ci.result == 'success') ||
+        (needs.fix.outputs.ok == 'true' && needs.ci_after_fix.result == 'success'))
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.detect.outputs.version }}
+      TESTED: ${{ needs.detect.outputs.tested }}
+      BRANCH: ${{ needs.detect.outputs.branch }}
+      HOST_API: ${{ needs.update.outputs.host_api }}
+      FIXED: ${{ needs.fix.outputs.ok == 'true' && needs.ci_after_fix.result == 'success' }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BRANCH }}
+
+      - name: Open a pull request
+        run: |
           old_api=$(grep -oE "${TESTED//./\\.} is [0-9]+" docs/stage_builder.md | grep -oE '[0-9]+$' || true)
-          cat > ../pr.md <<EOF
-          Melee Unlocked **v$VERSION** is out (this repo was checked against $TESTED).
-
-          - Host API: **$HOST_API**$( [ -n "$old_api" ] && [ "$old_api" != "$HOST_API" ] && echo " (was $old_api: a new melee_game.so is required)" )
-          - The native module installed and \`melee_game.so\` built at the v$VERSION tag, with the Battlefield and Final Destination hooks patched in.
-          - hsdtool built and the unit tests passed on Linux in [this run]($RUN_URL).
-          - \`TESTED_MU_VERSION\`, README.md, scripts/install_native_module.py and docs/stage_builder.md now name $VERSION.
-
-          The built library is attached to [the run]($RUN_URL) as \`melee_game-$VERSION-linux-x86_64-SSE2\` (kept 30 days).
-          Pass it with \`--game-dll\` instead of building one.
-
-          **Before merging:** check it in game on v$VERSION (docs/stage_builder.md, Verification), and read
-          Melee Unlocked's release notes for changes the tests can't see. A pull request opened by a workflow
-          does not start CI; push to this branch to run it.
-          EOF
-          url=$(gh pr create --base main --head "$branch" --title "Support Melee Unlocked v$VERSION" --body-file ../pr.md)
+          {
+            echo "Melee Unlocked **v$VERSION** is out (this repo was checked against $TESTED)."
+            echo
+            if [ -n "$old_api" ] && [ "$old_api" != "$HOST_API" ]; then
+              echo "- Host API: **$HOST_API** (was $old_api: a new melee_game.so is required)"
+            else
+              echo "- Host API: **$HOST_API**"
+            fi
+            echo "- melee_game.so built at the v$VERSION tag with the editor module and the Battlefield/Final Destination hooks."
+            echo "- Unit tests and the full CI (Ubuntu, Windows, Debian) passed in [this run]($RUN_URL)."
+            echo "- TESTED_MU_VERSION, README.md, scripts/install_native_module.py and docs/stage_builder.md name $VERSION."
+            if [ "$FIXED" = true ]; then
+              echo
+              echo "**The first check failed and Claude Code fixed it** (commit \"Fix compatibility with Melee Unlocked $VERSION\")."
+              echo "Its notes are in the run's \`claude-fix-$VERSION\` artifact. Review that commit closely."
+            fi
+            echo
+            echo "The built library is in the run's artifacts (kept 30 days); pass it with \`--game-dll\` instead of building one."
+            echo
+            echo "**Before merging:** check it in game on v$VERSION (docs/stage_builder.md, Verification), and read"
+            echo "Melee Unlocked's release notes for changes the tests can't see."
+          } > pr.md
+          url=$(gh pr create --base main --head "$BRANCH" --title "Support Melee Unlocked v$VERSION" --body-file pr.md)
           echo "Opened $url"
           gh pr edit "$url" --add-assignee "${{ github.repository_owner }}" || true
           gh pr edit "$url" --add-reviewer "${{ github.repository_owner }}" || true
 
-      - name: Open an issue on failure
-        if: failure()
-        env:
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          S_CHECKOUT: ${{ steps.checkout_mu.outcome }}
-          S_API: ${{ steps.api.outcome }}
-          S_BUILD: ${{ steps.build.outcome }}
-          S_BUMP: ${{ steps.bump.outcome }}
-          S_HSDTOOL: ${{ steps.hsdtool.outcome }}
-          S_TESTS: ${{ steps.tests.outcome }}
-          S_PR: ${{ steps.pr.outcome }}
+  report:
+    needs: [detect, update, ci, fix, ci_after_fix, pr]
+    if: always() && needs.detect.outputs.run == 'true' && needs.pr.result != 'success'
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.detect.outputs.version }}
+      TESTED: ${{ needs.detect.outputs.tested }}
+      BRANCH: ${{ needs.detect.outputs.branch }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      GH_TOKEN: ${{ github.token }}
+      UPDATE_FAILED: ${{ needs.update.outputs.failed }}
+    steps:
+      - name: Open an issue
         run: |
           {
-            echo "The daily check of Melee Unlocked **v$VERSION** (this repo is checked against $TESTED) failed: [run]($RUN_URL)."
+            echo "The compatibility check of Melee Unlocked **v$VERSION** (this repo is checked against $TESTED) did not go green: [run]($RUN_URL)."
             echo
-            echo "| Step | Result |"
+            echo "| Job | Result |"
             echo "|---|---|"
-            echo "| Checkout v$VERSION | $S_CHECKOUT |"
-            echo "| Read host API | $S_API |"
-            echo "| Install module, build melee_game.so | $S_BUILD |"
-            echo "| Update code and docs (mu_compat.py bump) | $S_BUMP |"
-            echo "| Build hsdtool | $S_HSDTOOL |"
-            echo "| Unit tests | $S_TESTS |"
-            echo "| Open pull request | $S_PR |"
+            echo "| Update, build, unit tests (Linux) | ${{ needs.update.result }} ${UPDATE_FAILED:+(failed:$UPDATE_FAILED)} |"
+            echo "| Full CI (Ubuntu, Windows, Debian) | ${{ needs.ci.result }} |"
+            echo "| Claude Code fix | ${{ needs.fix.result }} (checks after the fix passed: ${{ needs.fix.outputs.ok || 'n/a' }}) |"
+            echo "| Full CI after the fix | ${{ needs.ci_after_fix.result }} |"
+            echo "| Open pull request | ${{ needs.pr.result }} |"
             echo
-            if [ "$S_PR" = failure ]; then
-              echo "Everything passed, but the pull request could not be opened. The change is on branch \`mu-compat/v$VERSION\`."
-              echo "If the log says Actions may not create pull requests, turn on *Settings > Actions > General > Allow GitHub Actions to create and approve pull requests*."
+            if [ "${{ needs.detect.outputs.can_fix }}" != true ]; then
+              echo "Claude Code did not try a fix: add an \`ANTHROPIC_API_KEY\` or \`CLAUDE_CODE_OAUTH_TOKEN\` repository secret to turn that on."
               echo
             fi
-            for log in build.log tests.log; do
-              if [ -s "$log" ]; then
-                echo "<details><summary>Last lines of $log</summary>"
-                echo
-                echo '```'
-                tail -n 60 "$log"
-                echo '```'
-                echo "</details>"
-                echo
-              fi
-            done
+            echo "The work so far is on branch \`$BRANCH\`; logs and the built library are in the run's artifacts."
             echo "To try again after a fix: run this workflow by hand with **force**."
           } > issue.md
           gh issue create --repo "$GITHUB_REPOSITORY" --title "Melee Unlocked v$VERSION compatibility check failed" \
