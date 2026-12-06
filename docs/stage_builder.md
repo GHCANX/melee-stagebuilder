@@ -1,7 +1,7 @@
 # Stage Builder for Melee Unlocked: design notes
 
 This explains why the Stage Builder was rewritten, how a stage is baked, what Melee Unlocked and m-ex offer a stage
-builder, and what has and has not been verified. For setup and usage (`./stagebuilder.sh --iso … --melee … --game-dll … --open`),
+builder, and what has and has not been verified. For setup and usage (`./stagebuilder.sh --iso … --melee … --open`),
 start with the [README](../README.md).
 
 ## Why the console design does not fit Melee Unlocked
@@ -36,6 +36,15 @@ editor/index.html ──save──▶ stage.json ──bake.py──▶ plan.jso
   layout `coll_data` needs, and reports what cannot be baked.
 - **`hsdtool bake`** (`hsdtool/Bake.cs`): builds the meshes, materials, prop models, joint animations,
   backgrounds and points with HSDRaw, and writes them into the host file.
+
+**Prerequisites.** `stagebuilder.sh` / `stagebuilder.bat` find Python 3.10+ (or install it with the package
+manager or winget, after asking), then run `stagebuilder/prereqs.py`. It checks Pillow (pip `--user`, then the
+system package where PEP 668 refuses pip) and .NET 8: the runtime when `hsdtool` is prebuilt and newer than its
+sources (a release bundle), the SDK when it must be built (a git checkout). A missing .NET is the newest 8.0
+archive for this machine from Microsoft's `releases.json`, checked against its SHA-512 and unpacked into
+`~/.dotnet`, so no admin rights and no system-wide change. `mu_export.dotnet()` uses the same search, and skips
+a `dotnet` on `PATH` that lacks 8.0. `hsdtool` is built with `InvariantGlobalization`, so that runtime needs
+no ICU. .NET 8 left support in November 2026; moving `hsdtool` to .NET 10 (LTS) is open.
 
 ## The host: Battlefield (or Final Destination)
 
@@ -163,6 +172,14 @@ Checked against Melee Unlocked 1.0.62 (December 2026; first written against 1.0.
   sources with local changes, so the script takes its Battlefield and Final Destination hooks out before it runs
   that and puts them back after. The decomp itself (doldecomp/melee 039c4bf4) is the same from 1.0.57 to 1.0.62.
   On a matching build, `--match` attaches the editor.
+  Releases build the library for `TESTED_MU_VERSION` and ship it twice: as a separate download and in the
+  bundle's `game-library/melee_game-muX.Y.Z-linux-x86_64.so`. `serve.py` loads the bundled one by itself
+  when `--game-dll` is not given and the install's version (README.txt) matches the name; otherwise it says
+  the in-game editor is off. Because the library is Melee Unlocked's GPL-3.0 code plus the GPL module, the
+  bundle carries it in its own folder with the GPL text (`LICENSE-GPL-3.0.txt`, copied from the Melee Unlocked
+  checkout it was built from) and `SOURCE.md`, which names the Melee Unlocked and Stage Builder commits; the
+  module and `install_native_module.py` are in the bundle too. It is a separate program in the same archive
+  (GPL-3.0 section 5's aggregate), so the rest of the bundle keeps its PolyForm license.
   New releases are checked by `.github/workflows/watch-melee-unlocked.yml`. GitHub sends release events only
   to the repository that made the release, so it polls: every hour it compares Melee Unlocked's newest
   `vX.Y.Z` tag with `TESTED_MU_VERSION`. For a newer release, on branch `mu-compat/vX.Y.Z`, it reads
@@ -270,7 +287,8 @@ Done here, with no game data:
 - `tests/test_ingame.py`: the in-game layer's shapes (boxes included) as the browser sees them, with the
   browser's matching checked against `ingame.py` in node; merging into the stage; a launch taking baked shapes
   off the layer; the layer file staying readable by the in-game editor; export requests baked and answered;
-  the server's `/api/ingame` and launch routes. `tests/test_native_module.py` covers ledges (D-Pad Up and X,
+  the server's `/api/ingame` and launch routes. `tests/test_prereqs.py`: the .NET check and download choice,
+  archive path checks, and the bundled game library lookup. `tests/test_native_module.py` covers ledges (D-Pad Up and X,
   the HUD layer, ledge bits on the pool's slots and loops, floors kept whole) and the stage menu's Export row.
 - The editor was driven headless in Chromium: shapes and a polygon added, play mode, save. There were no
   console errors, and the saved JSON baked.
