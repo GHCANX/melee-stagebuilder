@@ -29,6 +29,7 @@ typedef struct PoolWriter {
     uint16_t owner;  /* shape index of the slots being written (SB_POOL_NO_OWNER: drafts, markers) */
     float z, depth;  /* the shape's depth offset and depth (towards / away from the camera) */
     uint8_t outline_cap, outline_used, outline_verts;
+    bool ledges;     /* the shape being written is Solid with ledges on */
 } PoolWriter;
 
 static void put_depth(PoolWriter* pw, bool tri, uint16_t slot) {
@@ -42,6 +43,7 @@ static void put_block(PoolWriter* pw, float x, float y, float w, float h, float 
     if (pw->ops->set_slot_texture) pw->ops->set_slot_texture(pw->ctx, false, slot, pw->texture);
     if (pw->ops->set_slot_coll_enabled) pw->ops->set_slot_coll_enabled(pw->ctx, slot, coll);
     if (pw->ops->set_slot_owner) pw->ops->set_slot_owner(pw->ctx, slot, pw->owner);
+    if (pw->ops->set_ledges) pw->ops->set_ledges(pw->ctx, false, slot, pw->ledges && coll);
     put_depth(pw, false, slot);
 }
 
@@ -193,8 +195,17 @@ static uint8_t prune_spikes(float pts[][2], uint8_t n) {
     return n;
 }
 
+/* Whether a clockwise loop's edge a -> b is a floor (stagebuilder/bake.py line_kind: running right, no steeper
+ * than 60 degrees). */
+static bool loop_edge_is_floor(const float a[2], const float b[2]) {
+    float dx = b[0] - a[0], dy = b[1] - a[1];
+    return dx > 0.0f && fabsf(dy) <= dx * 1.7320508f;
+}
+
 /* A solid outline as one linked collision loop: clockwise, resampled to the loop's corner count by splitting
- * the longest edge until it fits. Returns false when no loop is free or the outline has too many corners. */
+ * the longest edge until it fits. Walls and ceilings are split before floors, so a floor keeps its own two
+ * corners (a ledge is grabbed at the end of a floor line, and walking on it crosses no extra seams). Returns
+ * false when no loop is free or the outline has too many corners. */
 static bool put_outline_loop(PoolWriter* pw, const float pts[][2], uint8_t n) {
     uint8_t m = pw->outline_verts;
     if (!pw->ops->set_outline || pw->outline_used >= pw->outline_cap || n < 3u || n > m ||
@@ -216,11 +227,13 @@ static bool put_outline_loop(PoolWriter* pw, const float pts[][2], uint8_t n) {
     while (c < m) {
         uint8_t best = 0;
         float bl = -1.0f;
+        bool best_floor = true;
         for (uint8_t i = 0; i < c; i++) {
             uint8_t j = (uint8_t)((i + 1u) % c);
             float dx = loop[j][0] - loop[i][0], dy = loop[j][1] - loop[i][1];
             float l = dx * dx + dy * dy;
-            if (l > bl) { bl = l; best = i; }
+            bool floor = loop_edge_is_floor(loop[i], loop[j]);
+            if ((best_floor && !floor) || (floor == best_floor && l > bl)) { bl = l; best = i; best_floor = floor; }
         }
         uint8_t j = (uint8_t)((best + 1u) % c);
         float mx = (loop[best][0] + loop[j][0]) * 0.5f, my = (loop[best][1] + loop[j][1]) * 0.5f;
@@ -229,6 +242,7 @@ static bool put_outline_loop(PoolWriter* pw, const float pts[][2], uint8_t n) {
         loop[best + 1u][1] = my;
         c++;
     }
+    if (pw->ops->set_ledges) pw->ops->set_ledges(pw->ctx, true, pw->outline_used, pw->ledges);
     pw->ops->set_outline(pw->ctx, pw->outline_used++, &loop[0][0], m, pw->owner, true);
     return true;
 }
@@ -256,6 +270,7 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
     float c = cosf(rot), sn = sinf(rot);
     bool solid = s->solidity != 0u;
     bool coll = live && solid;
+    pw->ledges = s->solidity == 1u && (s->flags & SB_SHAPE_LEDGES) != 0u;
     float local[SB_ED_MAX_POLY_PTS][2];
     uint8_t n = 0;
     pw->texture = (uint8_t)(s->texture % 16u);
@@ -317,7 +332,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
     if (!ed || !ops) return 0u;
     PoolWriter pw = { ops, ctx, box_capacity, 0u, ops->set_tri_transform ? tri_capacity : 0u, 0u,
                       (uint8_t)SB_POOL_EDIT_TEXTURE, SB_POOL_NO_OWNER, 0.0f, SB_POOL_DRAFT_DEPTH,
-                      live ? live->outlines : 0u, 0u, live ? live->outline_verts : 0u };
+                      live ? live->outlines : 0u, 0u, live ? live->outline_verts : 0u, false };
     if (ed->active) {
         for (uint8_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
             const SbPlayerState* pl = &ed->players[p];
@@ -335,6 +350,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         put_shape(&pw, &ed->doc.shapes[i], playing, live ? live->frame : 0u, ox, oy);
     }
     pw.owner = SB_POOL_NO_OWNER;
+    pw.ledges = false;
     pw.z = 0.0f;
     pw.depth = SB_POOL_DRAFT_DEPTH;
     if (ed->active) {
@@ -352,6 +368,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         if (ops->set_slot_transform) ops->set_slot_transform(ctx, i, 0.0f, -9500.0f, 1.0f, 1.0f, 0.0f, false);
         if (ops->set_slot_coll_enabled) ops->set_slot_coll_enabled(ctx, i, false);
         if (ops->set_slot_owner) ops->set_slot_owner(ctx, i, SB_POOL_NO_OWNER);
+        if (ops->set_ledges) ops->set_ledges(ctx, false, i, false);
     }
     if (ops->set_tri_transform) {
         for (uint16_t i = pw.tri_used; i < pw.tri_cap; i++) {
@@ -359,7 +376,10 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         }
     }
     if (ops->set_outline) {
-        for (uint8_t i = pw.outline_used; i < pw.outline_cap; i++) ops->set_outline(ctx, i, NULL, 0u, SB_POOL_NO_OWNER, false);
+        for (uint8_t i = pw.outline_used; i < pw.outline_cap; i++) {
+            if (ops->set_ledges) ops->set_ledges(ctx, true, i, false);
+            ops->set_outline(ctx, i, NULL, 0u, SB_POOL_NO_OWNER, false);
+        }
     }
     if (ops->set_cursor_pos) {
         for (uint8_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {

@@ -21,6 +21,7 @@ void* sb_crt_fopen(const char* path, const char* mode) __asm__("fopen");
 size_t sb_crt_fwrite(const void* buf, size_t size, size_t n, void* f) __asm__("fwrite");
 size_t sb_crt_fread(void* buf, size_t size, size_t n, void* f) __asm__("fread");
 int sb_crt_fclose(void* f) __asm__("fclose");
+int sb_crt_remove(const char* path) __asm__("remove");
 #ifdef _WIN32
 int sb_crt_mkdir(const char* path) __asm__("_mkdir");
 #define SB_MKDIR(p) sb_crt_mkdir(p)
@@ -50,12 +51,14 @@ static const char* sb_strstr(const char* hay, const char* needle) {
 #define sb_fopen sb_crt_fopen
 #define sb_fread sb_crt_fread
 #define sb_fclose sb_crt_fclose
+#define sb_remove sb_crt_remove
 #define fprintf sb_crt_fprintf
 #else
 #define SB_FILE FILE
 #define sb_fopen fopen
 #define sb_fread fread
 #define sb_fclose fclose
+#define sb_remove remove
 #ifdef _WIN32
 #include <direct.h>
 #define SB_MKDIR(p) _mkdir(p)
@@ -321,7 +324,7 @@ bool sb_editor_mirror_selected(SbEditor* ed, uint8_t port) {
         SbEdShape copy = ed->doc.shapes[pl->sel_index];
         copy.x = -copy.x;
         copy.rot_deg = -copy.rot_deg;
-        if (copy.kind == 1) copy.flags ^= 2u; /* wedge mirror */
+        if (copy.kind == 1) copy.flags ^= SB_SHAPE_MIRROR;
         if (copy.kind == 4) {
             for (uint8_t j = 0; j < copy.poly_count; j++) copy.poly_pts[j][0] = -copy.poly_pts[j][0];
         }
@@ -557,7 +560,8 @@ static void place_active_tool_player(SbEditor* ed, SbPlayerState* pl) {
     }
 }
 
-#define SB_STAGE_ROWS 5u
+#define SB_STAGE_ROWS 6u /* host, music, light, sky, title card, export */
+#define SB_STAGE_ROW_EXPORT 5u
 
 static void step_private_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInput* in) {
     if (in->pressed & SB_BTN_DUP) {
@@ -577,7 +581,9 @@ static void step_private_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInp
         return;
     }
     if (in->pressed & SB_BTN_A) {
-        if (pl->menu_page == SB_MENU_STAGE) {
+        if (pl->menu_page == SB_MENU_STAGE && pl->menu_row == SB_STAGE_ROW_EXPORT) {
+            ed->export_request = (uint8_t)(1u + (uint8_t)(pl - ed->players)); /* changes nothing: no undo step */
+        } else if (pl->menu_page == SB_MENU_STAGE) {
             push_undo(ed);
             if (pl->menu_row == 0) ed->doc.host = (uint8_t)((ed->doc.host + 1u) % 2u);
             else if (pl->menu_row == 1) ed->doc.music = (uint8_t)((ed->doc.music + 1u) % 12u);
@@ -593,6 +599,7 @@ static void step_private_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInp
 
 static void step_one_player(SbEditor* ed, uint8_t port, const SbEditorInput* in) {
     SbPlayerState* pl = &ed->players[port];
+    pl->held = in->held;
 
     /* Any player can toggle in-game editor with L + R + D-Pad Up. */
     if ((in->held & SB_BTN_L) && (in->held & SB_BTN_R) && (in->pressed & SB_BTN_DUP)) {
@@ -781,7 +788,9 @@ static void step_one_player(SbEditor* ed, uint8_t port, const SbEditorInput* in)
         }
         if (in->pressed & SB_BTN_L) s->rot_deg += 15.0f;
         if (in->pressed & SB_BTN_R) s->rot_deg -= 15.0f;
-        if (in->pressed & SB_BTN_X) s->solidity = (uint8_t)((s->solidity + 1u) % 3u);
+        /* X cycles the type; with D-Pad Up held it turns the ledges on or off instead. */
+        if ((in->pressed & SB_BTN_X) && (in->held & SB_BTN_DUP)) s->flags ^= SB_SHAPE_LEDGES;
+        else if (in->pressed & SB_BTN_X) s->solidity = (uint8_t)((s->solidity + 1u) % 3u);
         if (in->pressed & SB_BTN_DDOWN) s->texture = (uint8_t)((s->texture + 1u) % 16u);
         if (in->pressed & SB_BTN_Y) {
             s->behav_kind = (uint8_t)((s->behav_kind + 1u) % 7u);
@@ -918,8 +927,8 @@ int sb_editor_save_json(const SbEditor* ed, const char* path) {
             if (steps < 1) steps = 1;
             if (steps * 5 != (int)SB_ED_DEFAULT_DEPTH) fprintf(f, ", \"depth\": %d", steps * 5);
         }
-        if (s->flags & 1u) fprintf(f, ", \"ledges\": true");
-        if (s->flags & 2u) fprintf(f, ", \"mirror\": true");
+        if (s->flags & SB_SHAPE_LEDGES) fprintf(f, ", \"ledges\": true");
+        if (s->flags & SB_SHAPE_MIRROR) fprintf(f, ", \"mirror\": true");
         if (s->behav_kind > 0 && s->behav_kind < 7u) {
             fprintf(f, ", \"behaviour\": {\"type\": \"%s\"", k_behaviours[s->behav_kind]);
             if (s->behav_period) fprintf(f, ", \"period\": %u", s->behav_period);
@@ -1070,8 +1079,8 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
             if (s->depth != 0.0f && s->depth < SB_ED_DEPTH_MIN) s->depth = SB_ED_DEPTH_MIN;
             if (s->depth > SB_ED_DEPTH_MAX) s->depth = SB_ED_DEPTH_MAX;
             bool bval = false;
-            if (json_extract_bool(item, "ledges", &bval) && bval) s->flags |= 1u;
-            if (json_extract_bool(item, "mirror", &bval) && bval) s->flags |= 2u;
+            if (json_extract_bool(item, "ledges", &bval) && bval) s->flags |= SB_SHAPE_LEDGES;
+            if (json_extract_bool(item, "mirror", &bval) && bval) s->flags |= SB_SHAPE_MIRROR;
             if (s->kind == 4) {
                 const char* pts = strstr(item, "\"points\"");
                 if (pts) {
@@ -1165,6 +1174,21 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
     return (int)ed->doc.shape_count;
 }
 
+int sb_read_text_file(const char* path, char* buf, uint32_t cap) {
+    if (!path || !buf || cap == 0u) return -1;
+    buf[0] = '\0';
+    SB_FILE* f = sb_fopen(path, "rb");
+    if (!f) return -1;
+    size_t n = sb_fread(buf, 1, cap - 1u, f);
+    sb_fclose(f);
+    buf[n] = '\0';
+    return (int)n;
+}
+
+int sb_remove_file(const char* path) {
+    return path ? sb_remove(path) : -1;
+}
+
 int sb_editor_save_slot(const SbEditor* ed, const char* dir, uint32_t slot) {
     char path[512];
     if (!ed || !dir) return -1;
@@ -1237,14 +1261,16 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
         const char* vals[SB_STAGE_ROWS] = {
             k_host_names[ed->doc.host % 2u], k_music_names[ed->doc.music % 12u],
             k_light_names[ed->doc.light % 8u], k_bg_names[ed->doc.backgrounds[0] % 5u],
-            ed->doc.title_card ? "On" : "Off"
+            ed->doc.title_card ? "On" : "Off", "zip for Mods"
         };
-        static const char* const rows[SB_STAGE_ROWS] = { "Host", "Music", "Light", "Sky", "Title" };
-        for (unsigned r = 0; r < SB_STAGE_ROWS; r++) {
-            hud_put(h, (int)r, 0, 0, 0, 0, ANY, "%s %s: %s", (pl->menu_row == r) ? ">" : " ", rows[r], vals[r]);
+        static const char* const rows[SB_STAGE_ROWS] = { "Host", "Music", "Light", "Sky", "Title", "Export" };
+        unsigned first = (pl->menu_row >= SB_HUD_ROWS) ? (unsigned)(pl->menu_row - SB_HUD_ROWS + 1u) : 0u;
+        for (unsigned r = 0; r < SB_HUD_ROWS && first + r < SB_STAGE_ROWS; r++) {
+            hud_put(h, (int)r, 0, 0, 0, 0, ANY, "%s %s: %s", (pl->menu_row == first + r) ? ">" : " ", rows[first + r],
+                    vals[first + r]);
         }
         hud_put(h, 0, 1, G(DUPDOWN), 0, 0, ANY, "Pick setting");
-        hud_put(h, 1, 1, G(A), 0, 0, ANY, "Change it");
+        hud_put(h, 1, 1, G(A), 0, 0, ANY, pl->menu_row == SB_STAGE_ROW_EXPORT ? "Export the stage" : "Change it");
         hud_put(h, 2, 1, G(DLEFTRIGHT), 0, 0, ANY, "Templates page");
         hud_put(h, 3, 1, G(B), 0, 0, ANY, "Close menu");
         return true;
@@ -1278,6 +1304,17 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
         snprintf(h->title, sizeof(h->title), "P%u  %s %d: %.0f x %.0f, %.0f deep, turned %.0f", P,
                  k_kind_names[s->kind % 5u], pl->sel_index + 1, s->w, s->h,
                  s->depth > 0.0f ? s->depth : SB_ED_DEFAULT_DEPTH, s->rot_deg);
+        const char* ledges = !(s->flags & SB_SHAPE_LEDGES) ? "Off" : (s->solidity == 1u ? "On" : "On, needs Solid");
+        if (pl->held & SB_BTN_DUP) {
+            /* The D-Pad Up layer: what D-Pad Up and another button do to the shape. */
+            hud_put(h, 0, 0, G(CSTICK), 0, 0, ANY, "Depth: %.0f", s->depth > 0.0f ? s->depth : SB_ED_DEFAULT_DEPTH);
+            hud_put(h, 0, 1, G(X), 0, 0, ANY, "Ledges: %s", ledges);
+            hud_put(h, 1, 0, 0, 0, 0, ANY, "  Ledges: grab the ends");
+            hud_put(h, 1, 1, 0, 0, 0, ANY, "  of a Solid shape's top");
+            hud_put(h, 4, 0, G(DUP), 0, 0, ANY, "Let go: back");
+            hud_put(h, 4, 1, G(L), G(R), G(DUP), HOLD, "Playtest");
+            return true;
+        }
         hud_put(h, 0, 0, G(A), 0, 0, ANY, pl->grabbing ? "Drop it here" : "Pick up and move");
         hud_put(h, 0, 1, G(B), 0, 0, ANY, "Delete shape");
         if (s->kind == 4) hud_put(h, 1, 0, G(A), 0, 0, ANY, "Corner: drag it");
@@ -1287,7 +1324,7 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
         hud_put(h, 2, 1, G(DDOWN), 0, 0, ANY, "Texture: %s", k_texture_names[s->texture % 16u]);
         hud_put(h, 3, 0, G(Y), 0, 0, ANY, "Effect: %s", k_effect_names[s->behav_kind % 7u]);
         hud_put(h, 3, 1, G(L), G(X), 0, HOLD, "Mirror");
-        hud_put(h, 4, 0, G(DUP), G(CSTICK), 0, HOLD, "Depth");
+        hud_put(h, 4, 0, G(DUP), 0, 0, HOLD, "Depth, Ledges: %s", (s->flags & SB_SHAPE_LEDGES) ? "On" : "Off");
         hud_put(h, 4, 1, G(L), G(R), G(DUP), HOLD, "Playtest");
         return true;
     }
