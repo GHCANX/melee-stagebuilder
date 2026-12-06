@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""The in-game editor's files, seen from the browser editor's side.
+
+The native in-game editor (native/stagebuilder/) keeps its own layer of shapes on top of the baked stage. It
+writes it, as StageDoc JSON, to Mods/StageBuilder/ingame_stage.json in the Melee Unlocked folder (the game's
+working folder) whenever edit mode closes, and reads it again at the next match. This module:
+
+  - reads that layer, so the browser editor can show it and add it to the stage (serve.py /api/ingame);
+  - after Bake & Launch, takes out of the layer what the launched stage now bakes, so nothing is drawn and
+    collided with twice (drop_baked);
+  - remembers the launched stage (Mods/StageBuilder/base_stage.json), and bakes it together with the layer
+    when the in-game editor asks for an export (the stage menu's Export writes export_request.json; the result
+    goes to export_status.txt as "ok <zip path>" or "error <message>").
+
+  python3 stagebuilder/ingame.py show --melee MU_DIR
+  python3 stagebuilder/ingame.py export --melee MU_DIR --iso melee.iso [-o exported/]
+"""
+import argparse
+import json
+import math
+import os
+import re
+import sys
+
+REL_DIR = os.path.join("Mods", "StageBuilder")
+INGAME = "ingame_stage.json"
+BASE = "base_stage.json"
+REQUEST = "export_request.json"
+STATUS = "export_status.txt"
+# What the in-game editor places, and so what moves between the layer and the stage.
+PLACED = ("shapes", "props", "objects", "items")
+TOL = 0.011  # the in-game editor writes two decimals
+
+
+def mu_dir_of(melee_exe):
+    """The game's working folder: mu_export.launch starts the game binary in its own folder."""
+    return os.path.dirname(os.path.abspath(melee_exe)) if melee_exe else None
+
+
+def path(mu_dir, name):
+    return os.path.join(mu_dir, REL_DIR, name)
+
+
+def read_json(p):
+    try:
+        with open(p, "rb") as f:
+            return json.loads(f.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(p, doc):
+    """Writes doc the way the in-game editor does: a key per line, each list entry on one line. Its reader
+    (sb_editor_load_json) has no real JSON parser and takes at most 768 bytes per shape."""
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    one = lambda v: json.dumps(v, separators=(", ", ": "))
+    lines = []
+    for k, v in doc.items():
+        if isinstance(v, list) and v and all(isinstance(e, dict) for e in v):
+            body = ",\n".join("    " + one(e) for e in v)
+            lines.append(f"  {json.dumps(k)}: [\n{body}\n  ]")
+        else:
+            lines.append(f"  {json.dumps(k)}: {one(v)}")
+    tmp = p + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("{\n" + ",\n".join(lines) + "\n}\n")
+    os.replace(tmp, p)
+
+
+def _num(v, default=0.0):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    return f if math.isfinite(f) else default
+
+
+def _close(a, b):
+    return abs(_num(a) - _num(b)) <= TOL
+
+
+def _pts_close(a, b):
+    a, b = a or [], b or []
+    return len(a) == len(b) and all(_close(p[0], q[0]) and _close(p[1], q[1]) for p, q in zip(a, b))
+
+
+def same_item(kind, a, b):
+    """Whether two placed things are the same one (as the in-game editor saves it, to two decimals)."""
+    if kind == "items":
+        return _pts_close([a], [b])
+    if not (isinstance(a, dict) and isinstance(b, dict)):
+        return False
+    dflt = "box" if kind == "shapes" else None
+    if a.get("kind", dflt) != b.get("kind", dflt):
+        return False
+    if not (_close(a.get("x", 0), b.get("x", 0)) and _close(a.get("y", 0), b.get("y", 0))):
+        return False
+    if kind == "shapes":
+        turn = (_num(a.get("rot", 0)) - _num(b.get("rot", 0))) % 360.0
+        if min(turn, 360.0 - turn) > TOL:
+            return False
+        if a.get("kind", "box") == "polygon":
+            return _pts_close(a.get("points"), b.get("points"))
+        return _close(a.get("w", 10), b.get("w", 10)) and _close(a.get("h", 10), b.get("h", 10))
+    if kind == "props":
+        return _close(a.get("scale", 1), b.get("scale", 1))
+    return True
+
+
+def new_in(layer, doc):
+    """What the in-game layer has that doc does not: {"shapes": [...], "props": [...], ...}."""
+    out = {}
+    doc = doc or {}
+    for kind in PLACED:
+        have = list(doc.get(kind) or [])
+        out[kind] = [it for it in (layer or {}).get(kind) or [] if not any(same_item(kind, it, h) for h in have)]
+    return out
+
+
+def merge(base, layer):
+    """The stage with the in-game layer added: base's settings, base's things, then the layer's new things.
+    With no base, the layer is the whole stage."""
+    if not base:
+        return dict(layer or {})
+    out = json.loads(json.dumps(base))
+    add = new_in(layer, base)
+    for kind in PLACED:
+        if add[kind]:
+            out[kind] = list(out.get(kind) or []) + add[kind]
+    return out
+
+
+def read_layer(mu_dir):
+    return read_json(path(mu_dir, INGAME)) if mu_dir else None
+
+
+def drop_baked(mu_dir, doc):
+    """Takes out of the in-game layer whatever doc (the stage just launched) bakes. Returns how many went."""
+    p = path(mu_dir, INGAME)
+    layer = read_json(p)
+    if not isinstance(layer, dict):
+        return 0
+    keep = new_in(layer, doc)
+    gone = sum(len(layer.get(k) or []) - len(keep[k]) for k in PLACED)
+    if gone:
+        for k in PLACED:
+            if k in layer:
+                layer[k] = keep[k]
+        write_json(p, layer)
+    return gone
+
+
+def remember_launch(mu_dir, doc):
+    """Keeps the launched stage, for exports from the in-game editor, and takes it out of the layer."""
+    write_json(path(mu_dir, BASE), doc)
+    return drop_baked(mu_dir, doc)
+
+
+def _status_text(msg):
+    # SisLib (the game's text) drops '+', '[' and ']'; one line.
+    return re.sub(r"[\[\]+\r\n]+", " ", str(msg)).strip()[:150]
+
+
+def export_pending(mu_dir, bake, out_dir):
+    """Bakes a waiting export request. bake(doc, out_dir) -> mu_export.export's result. Returns
+    {"ok", "zip" | "error", "name", "added"} or None when nothing waits."""
+    req_p = path(mu_dir, REQUEST)
+    if not os.path.isfile(req_p):
+        return None
+    layer = read_json(req_p)
+    base = read_json(path(mu_dir, BASE))
+    try:
+        os.remove(req_p)
+    except OSError:
+        pass
+    if not isinstance(layer, dict):
+        res = dict(ok=False, error="the export request is not readable JSON")
+    else:
+        doc = merge(base if isinstance(base, dict) else None, layer)
+        added = {k: len(v) for k, v in new_in(layer, base if isinstance(base, dict) else {}).items()}
+        try:
+            r = bake(doc, out_dir)
+            res = dict(ok=True, zip=os.path.abspath(r["zip"]), name=doc.get("name", "Stage"), added=added,
+                       warnings=r.get("warnings", []))
+        except Exception as e:  # noqa: BLE001 - every failure goes back to the game
+            res = dict(ok=False, error=str(e) or e.__class__.__name__, name=doc.get("name", "Stage"))
+    line = f"ok {res['zip']}" if res["ok"] else f"error {_status_text(res['error'])}"
+    os.makedirs(os.path.dirname(req_p), exist_ok=True)
+    with open(path(mu_dir, STATUS), "w", encoding="utf-8") as f:
+        f.write(line + "\n")
+    return res
+
+
+def main(argv=None):
+    here = os.path.dirname(os.path.abspath(__file__))
+    sys.path.insert(0, here)
+    import mu_export
+    ap = argparse.ArgumentParser(description="The native in-game editor's shapes and exports")
+    ap.add_argument("cmd", choices=("show", "export"))
+    ap.add_argument("--melee", default=os.environ.get("MELEE_UNLOCKED"), required=os.environ.get("MELEE_UNLOCKED") is None,
+                    help="Melee Unlocked install folder or game binary ($MELEE_UNLOCKED)")
+    ap.add_argument("--iso", default=os.environ.get("MELEE_ISO"), help="Melee NTSC 1.02 ISO, for export ($MELEE_ISO)")
+    ap.add_argument("-o", "--out", default="exported")
+    a = ap.parse_args(argv)
+    mu_dir = mu_dir_of(mu_export.resolve_melee_exe(a.melee))
+    if a.cmd == "show":
+        layer = read_layer(mu_dir)
+        if layer is None:
+            print(f"no in-game stage at {path(mu_dir, INGAME)}")
+            return 1
+        json.dump({k: layer.get(k, []) for k in PLACED}, sys.stdout, indent=2)
+        print()
+        return 0
+    if not a.iso:
+        ap.error("export needs --iso")
+    res = export_pending(mu_dir, lambda d, o: mu_export.export(d, o, iso_path=a.iso, native=True), a.out)
+    if res is None:
+        print(f"no export request at {path(mu_dir, REQUEST)}")
+        return 1
+    print(f"exported {res['zip']}" if res["ok"] else f"error: {res['error']}")
+    return 0 if res["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

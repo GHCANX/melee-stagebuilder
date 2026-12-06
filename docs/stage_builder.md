@@ -114,8 +114,8 @@ budget is the only limit: shapes, props and polygon points are no longer capped 
 | Crumble, bounce, conveyor, breakable | blob | **not baked** (static, with a warning) |
 | Flipper, item spawner objects | blob | **not baked** (left out, with a warning) |
 | Title card | blob | not baked; Melee Unlocked's Mods page shows the name and preview |
-| Editor | in the match | browser |
-| Export | memory card, then xdelta | zip, files pack, m-ex descriptor |
+| Editor | in the match | browser, and in the match with the native module (its shapes show in the browser) |
+| Export | memory card, then xdelta | zip, files pack, m-ex descriptor (from the browser, or the in-game stage menu) |
 
 ## Melee Unlocked features this uses
 
@@ -170,6 +170,26 @@ Checked against Melee Unlocked 1.0.62 (December 2026; first written against 1.0.
   `itFlipper_Spawn` only reads its joint's world position, and a flipper with `isStageFixed` and no anchor stays
   where it was spawned. The match camera is clamped to `stage_info.cam_info` bounds and depth, and frames every
   active `CmSubject`, so the editor widens the bounds and turns the fighters' subjects off while editing.
+
+  **Between the two editors.** The in-game editor's shapes are a layer over the baked stage, kept in
+  `Mods/StageBuilder/ingame_stage.json` in the game folder (saved when edit mode closes). The bridge server
+  (`serve.py --melee`, `stagebuilder/ingame.py`) reads it: the browser editor polls `/api/ingame` every 2 s and
+  draws what the game placed that the stage does not have yet, dashed in cyan, boxes, wedges, circles, slabs,
+  polygons, props, flippers, item spawners and item points alike. *Add to stage* copies them in as ordinary
+  shapes. Things match when kind, position, size or corners and turn agree to two decimals (what the game
+  writes); type, texture and effects may differ, so a shape added and then edited still counts as the same.
+  Bake & Launch keeps the launched stage as `Mods/StageBuilder/base_stage.json` and takes everything it bakes
+  off the in-game layer, so nothing is drawn or collided with twice. Close the game before launching again:
+  a game still open writes its whole layer back when edit mode next closes.
+  **Ledges in a match.** Holding D-Pad Up and pressing X turns a shape's ledges on or off. The ledge search
+  (`mplib.c`, around line 3474) reads `LINE_FLAG_LEDGE` (bit 9) from each floor line's `MapLine.lo_flags`, dynamic
+  lines included, which is where the baked `CollProperty` ledge bit lands, so the native module sets and
+  clears that bit on every line of the shape's pool group (the game's own `mpLib_80054D68` writes the same
+  field).
+  **Export from the game.** The stage menu's Export row writes `Mods/StageBuilder/export_request.json`; the
+  bridge merges it into `base_stage.json` (the stage's settings and shapes, then the game's new ones), bakes it
+  with `--native` into `exported/<name>/`, and writes `ok <zip>` or `error <message>` to `export_status.txt`,
+  which the game shows on its HUD title. Without a launched stage, the game's layer is the whole stage.
 - **m-ex discs.** A disc with `MxDt.dat` is detected as m-ex and plays on both engines. The Source Port loads
   its files and builds a native row for each added stage (`sourceport/game/shim/mu_mex_stage.c`). It matches
   every callback and table word of the row against the retail rows. A row whose words all name retail code
@@ -233,6 +253,11 @@ Done here, with no game data:
   plan (`hsdtool verify`): collision arrays and links, the mover joint layout and links, `anim_loops`, the
   lights kept on gobj 6, the points and their count field, and the music. It also checks the zip, files pack,
   m-ex output and `--install`.
+- `tests/test_ingame.py`: the in-game layer's shapes (boxes included) as the browser sees them, with the
+  browser's matching checked against `ingame.py` in node; merging into the stage; a launch taking baked shapes
+  off the layer; the layer file staying readable by the in-game editor; export requests baked and answered;
+  the server's `/api/ingame` and launch routes. `tests/test_native_module.py` covers ledges (D-Pad Up and X,
+  the HUD layer, ledge bits on the pool's slots and loops, floors kept whole) and the stage menu's Export row.
 - The editor was driven headless in Chromium: shapes and a polygon added, play mode, save. There were no
   console errors, and the saved JSON baked.
 

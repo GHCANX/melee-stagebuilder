@@ -140,6 +140,7 @@ class SbLivePoolOps(ctypes.Structure):
         ("set_slot_depth", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_float, ctypes.c_float)),
         ("set_outline", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint8, ctypes.POINTER(ctypes.c_float), ctypes.c_uint8,
                                          ctypes.c_uint16, ctypes.c_bool)),
+        ("set_ledges", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_bool)),
     ]
 
 
@@ -850,6 +851,119 @@ class NativeModuleTests(unittest.TestCase):
         self.assertTrue(all(loops[i][0] is None for i in range(1, 6)))  # the rest parked
         _ = ops
 
+    def test_ledges_and_export_from_the_in_game_editor(self):
+        """Hold D-Pad Up and press X: a shape's ledges go on (saved as "ledges", shown on the HUD), and in playtest its
+        box slot and outline loop are marked as ledges, floors keeping their own corners. The stage menu's Export
+        row asks the host to export."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Ledges")
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        owners, ledges, loops = {}, {}, {}
+
+        def on_outline(c, idx, xy, m, shape, visible):
+            loops[idx] = [(xy[2 * i], xy[2 * i + 1]) for i in range(m)] if visible else None
+
+        F = SbLivePoolOps._fields_
+        ops = SbLivePoolOps(F[0][1](lambda *a: None), F[1][1](lambda *a: None), F[2][1](lambda *a: None),
+                            F[3][1](lambda *a: None), F[4][1](lambda *a: None),
+                            F[5][1](lambda c, i, shape: owners.__setitem__(i, shape)), F[6][1](lambda *a: None),
+                            F[7][1](on_outline),
+                            F[8][1](lambda c, outline, i, on: ledges.__setitem__((bool(outline), i), bool(on))))
+        live = SbPoolLive()
+        live.outlines, live.outline_verts = 6, 16
+
+        def sync():
+            owners.clear(); ledges.clear(); loops.clear()
+            nt = ctypes.c_uint16(0)
+            return self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+
+        def step(sx=0.0, sy=0.0, held=0, pressed=0):
+            self.lib.sb_editor_step(ed, ctypes.byref(SbEditorInput(sx, sy, 0.0, 0.0, held, pressed)))
+
+        def hud_labels():
+            hud = SbHud()
+            self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+            return [hud.entries[r][c].label.decode() for r in range(5) for c in range(2)]
+
+        def saved():
+            path = os.path.join(self.tmp, "ledges.json")
+            self.assertEqual(self.lib.sb_editor_save_json(ed, path.encode("utf-8")), 0)
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+
+        toggle = lambda: step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        toggle()
+        for _ in range(20):
+            step(sy=1.0)
+        step(pressed=SB_BTN_A)  # a box, selected
+        self.assertNotIn("ledges", saved()["shapes"][1])
+        for _ in range(3):
+            step(pressed=SB_BTN_X)  # X alone cycles the type: platform, decoration, solid
+        self.assertNotIn("ledges", saved()["shapes"][1])
+        self.assertIn("Depth, Ledges: Off", hud_labels())
+        step(held=SB_BTN_DUP, pressed=SB_BTN_X)
+        box = saved()["shapes"][1]
+        self.assertEqual((box["solidity"], box.get("ledges")), ("solid", True))
+        self.assertIn("Ledges: On", hud_labels())  # the D-Pad Up layer while it is held
+        step()
+        self.assertIn("Depth, Ledges: On", hud_labels())
+        sync()
+        slot = next(i for i, o in owners.items() if o == 1)
+        self.assertFalse(ledges[(False, slot)])  # no collision while editing
+        # a wedge with ledges: one outline loop
+        for _ in range(20):
+            step(sx=1.0)
+        step(pressed=SB_BTN_DRIGHT)
+        step(pressed=SB_BTN_A)
+        step(held=SB_BTN_DUP, pressed=SB_BTN_X)
+        toggle()  # playtest
+        sync()
+        slot = next(i for i, o in owners.items() if o == 1)
+        self.assertTrue(ledges[(False, slot)])
+        self.assertTrue(ledges[(True, 0)])
+        self.assertFalse(ledges[(True, 1)])  # parked loops are not ledges
+        self.assertFalse(ledges[(False, 63)])  # nor unused slots
+        pts = loops[0]
+        floors = [i for i in range(16) if pts[(i + 1) % 16][0] - pts[i][0] > 0
+                  and abs(pts[(i + 1) % 16][1] - pts[i][1]) <= 1.7320508 * (pts[(i + 1) % 16][0] - pts[i][0])]
+        self.assertEqual(len(floors), 1)  # the ramp is one floor line, ending at the wedge's corners
+        # the stage menu: Export is its sixth row
+        toggle()
+        step(held=SB_BTN_Z, pressed=SB_BTN_DUP)
+        for _ in range(5):
+            step(pressed=SB_BTN_DDOWN)
+        self.assertTrue(any(lbl.startswith("> Export") for lbl in hud_labels()))
+        self.assertEqual(ed.raw[1], 0)
+        step(pressed=SB_BTN_A)
+        self.assertEqual(ed.raw[1], 1)  # SbEditor.export_request: 1 + port
+        self.assertEqual(len(saved()["shapes"]), 3)
+        _ = ops
+
+    def test_in_game_editor_reads_layer_written_by_ingame_py(self):
+        """The browser side rewrites ingame_stage.json (ingame.drop_baked); the in-game editor must still read it."""
+        import ingame
+        layer = {"name": "Layer", "shapes": [
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": -120.0, "y": 55.0, "w": 40.0, "h": 20.0,
+             "rot": -30.0, "ledges": True},
+            {"kind": "polygon", "solidity": "solid", "texture": "ice", "x": 0.0, "y": 0.0,
+             "points": [[round(20 * math.cos(i / 16 * 6.283), 2), round(20 * math.sin(-i / 16 * 6.283), 2)] for i in range(16)],
+             "rot": 0.0, "depth": 40, "behaviour": {"type": "move", "dx": 30.0, "dy": 0.0, "period": 120}}],
+            "props": [{"kind": "crate", "solid": True, "x": 5.0, "y": 0.0, "scale": 1.0, "rot": 0.0}],
+            "objects": [{"kind": "item", "item": "tomato", "respawn": 10.0, "x": 1.0, "y": 2.0}]}
+        p = os.path.join(self.tmp, "layer_from_py.json")
+        ingame.write_json(p, layer)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertEqual(self.lib.sb_editor_load_json(ed, p.encode("utf-8")), 2)
+        out = os.path.join(self.tmp, "layer_back.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode("utf-8")), 0)
+        with open(out, encoding="utf-8") as f:
+            back = json.load(f)
+        self.assertEqual(ingame.new_in(back, layer), {"shapes": [], "props": [], "objects": [], "items": []})
+        self.assertEqual(back["shapes"][1]["behaviour"]["period"], 120)
+        self.assertTrue(back["shapes"][0]["ledges"])
+
     def test_live_pool_drops_doubled_back_polygon_corners(self):
         """A polygon whose outline doubles back over itself (a zero-area spike) gets no overlapping edge bars."""
         ed = ctypes.create_string_buffer(ED_BUF_SIZE)
@@ -859,7 +973,7 @@ class NativeModuleTests(unittest.TestCase):
         _, sync, boxes, _, _ = self._pool_recorder()
         nb0, _ = sync(ed)
         # a square polygon, then poke a spike in by hand: the corner list ends going up the first edge and back
-        doc_off = 4 + 4 * 156  # SbEditor: active + pad, 4 SbPlayerState
+        doc_off = 4 + 4 * 160  # SbEditor: active, export_request, pad, 4 SbPlayerState
         for _ in range(4):
             step(pressed=SB_BTN_DRIGHT)
         for mx, my in [(0, 0), (10, 0), (0, 10), (-10, 0)]:
@@ -949,6 +1063,15 @@ class NativeModuleTests(unittest.TestCase):
             step(pressed=SB_BTN_DRIGHT)
         step(pressed=SB_BTN_A)  # tool 0 again: place a box, which selects it
         grab("box selected")
+        step(held=SB_BTN_DUP)
+        grab("box, D-Pad Up held")
+        step(held=SB_BTN_DUP, pressed=SB_BTN_X)
+        grab("box, ledges on")
+        for _ in range(2):
+            step(pressed=SB_BTN_X)
+        step(held=SB_BTN_DUP)
+        grab("box, ledges on, not solid")
+        step()
         for _ in range(4):  # polygon tool, two corners
             step(pressed=SB_BTN_DRIGHT)
         step(pressed=SB_BTN_A)
@@ -959,7 +1082,7 @@ class NativeModuleTests(unittest.TestCase):
         step(pressed=SB_BTN_B)
         step(pressed=SB_BTN_B)
         step(held=SB_BTN_Z, pressed=SB_BTN_DUP)
-        for r in range(5):
+        for r in range(6):
             grab(f"stage row {r}")
             step(pressed=SB_BTN_DDOWN)
         step(pressed=SB_BTN_DRIGHT)
