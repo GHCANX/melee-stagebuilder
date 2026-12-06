@@ -44,7 +44,7 @@ jobs:
           TAG="${GITHUB_REF_NAME:-dev}"
           PKG="melee-stagebuilder-${TAG}-any-os"
           mkdir -p "dist/${PKG}/hsdtool/bin/Release/net8.0"
-          cp -r editor stagebuilder examples docs native README.md requirements.txt stagebuilder.sh stagebuilder.bat "dist/${PKG}/"
+          cp -r editor stagebuilder examples docs native README.md LICENSE.md CONTRIBUTING.md requirements.txt stagebuilder.sh stagebuilder.bat "dist/${PKG}/"
           chmod +x "dist/${PKG}/stagebuilder.sh"
           cp -r hsdtool/bin/Release/net8.0/* "dist/${PKG}/hsdtool/bin/Release/net8.0/"
           cp hsdtool/*.cs hsdtool/hsdtool.csproj "dist/${PKG}/hsdtool/"
