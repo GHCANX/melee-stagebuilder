@@ -115,7 +115,13 @@ python3 -m unittest discover -s tests -v
 | `tests/` | `test_bake.py`, `test_hsdtool.py`, `test_editor.py`, `test_native_module.py`. |
 | `docs/stage_builder.md` | Design notes: the bake, Melee Unlocked and m-ex findings, the format, and verification status. |
 
-## Legal
+## License
+
+Free for noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): download it, change
+it, share it and build stages with it. Commercial use, including selling modified versions, needs a separate
+license; contact admin@ssbm.win. The native module in `native/stagebuilder/` is GPL-3.0-or-later, like Melee
+Unlocked, which it is built into. `HSDRaw.dll` is MIT. Contributions are welcome; see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 This project is not affiliated with Nintendo or HAL Laboratory. The repository holds no Nintendo game data:
 every build reads the one stage file it needs from your own ISO, and outputs are written only to your machine.
