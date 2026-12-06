@@ -80,6 +80,24 @@ class MuCompatTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 mu_compat.bump(new, 99, repo=d)
 
+    def test_bump_keeps_crlf_line_ends(self):
+        # Windows checkouts (core.autocrlf) have CRLF files; '$' must still match before \r\n.
+        new = next_version(mu_compat.tested_version())
+        with tempfile.TemporaryDirectory() as d:
+            self._copy_repo(d)
+            for rel in BUMPED_FILES:
+                path = os.path.join(d, rel)
+                with open(path, encoding="utf-8", newline="") as f:
+                    text = f.read().replace("\r\n", "\n")
+                with open(path, "w", encoding="utf-8", newline="") as f:
+                    f.write(text.replace("\n", "\r\n"))
+            mu_compat.bump(new, 41, repo=d)
+            self.assertEqual(mu_compat.tested_version(d), new)
+            for rel in BUMPED_FILES:
+                with open(os.path.join(d, rel), "rb") as f:
+                    data = f.read()
+                self.assertEqual(data.count(b"\n"), data.count(b"\r\n"), rel)
+
     def test_bump_stops_when_a_line_moved(self):
         with tempfile.TemporaryDirectory() as d:
             self._copy_repo(d)
