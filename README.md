@@ -64,7 +64,9 @@ and playtest. Edits are saved to `Mods/StageBuilder/ingame_stage.json`. Full con
 
 Shapes you place in the in-game editor are added to the open browser editor as you place them (within a couple
 of seconds, with the bridge started with `--melee`), and moving, deleting or changing one in the game (ledges
-included) changes it there too; the next Bake & Launch bakes them and takes them off the in-game layer. The
+included) changes it there too; the next Bake & Launch bakes them and takes them off the in-game layer. Shapes Bake & Launch baked can be
+selected and edited in the game too (moved, resized, deleted, ledges), and those changes reach the browser the
+same way. The
 bridge warns, in its console and under *In-game editor*, when the game library it launches is older than this. The in-game stage menu (**Z + D-Pad Up**) has an **Export** row: the running bridge
 bakes the stage with the in-game shapes into `exported/<name>/`, and the browser offers the zip.
 

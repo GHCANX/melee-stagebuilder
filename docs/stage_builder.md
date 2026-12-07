@@ -224,9 +224,23 @@ Checked against Melee Unlocked 1.0.62 (December 2026; first written against 1.0.
   Bake & Launch keeps the launched stage as `Mods/StageBuilder/base_stage.json` and takes everything it bakes
   off the in-game layer, so nothing is drawn or collided with twice. Close the game before launching again:
   a game still open writes its whole layer back when edit mode next closes.
+  **Editing the baked stage in a match.** Bake & Launch writes, with the stage in `base_stage.json`, where each
+  shape was baked (`bake_map`, from `bake.plan`'s `shape_map`: collision group, DObj on map gobj 0's layout joint,
+  mover on map gobj 6), how many static shapes and movers there are, and a `bake_id` for the launch; shapes and
+  objects are written with names and defaults filled in (`ingame.explicit_shape`), as the in-game editor reads
+  them. At match start the native module checks that the loaded stage has that many DObjs and mover joints, then
+  puts the baked shapes (tagged `"baked": index`) and objects ahead of the in-game layer's own, so they can be
+  selected, moved, resized, deleted and given ledges like any other. A baked shape left as it was (to two
+  decimals) stays as baked: the pool skips it and its effects run on its baked group and joint. Once changed or
+  deleted, its DObj or mover joint and its collision group are hidden (`mpJointHide`, fighters on it dropped) and
+  the pool draws the changed one; undo brings the baked one back. The layer file then carries the launch's
+  `bake_id` and holds the whole stage (`ingame.is_whole`): Export starts from it (a changed baked shape keeps the
+  keys the game does not write, such as tint), and the next Bake & Launch drops the tags. Shapes the editor cannot
+  hold (a polygon with more than 16 corners, more than 64 shapes in all) stay as baked and out of the editor, and
+  a `base_stage.json` from another stage turns this off. Props and item points are not editable in the game.
+  The browser editor pairs a tagged shape that moved in the game with its own copy, so its other keys stay.
   **Ledges in a match.** Holding D-Pad Up and pressing X turns the selected shape's ledges on or off (select it
-  with A, A again to let go of the grab, keep the cursor on it). Only shapes on the in-game layer can be selected:
-  a shape already baked by Bake & Launch gets its ledges from the browser's Ledges box. The ledge search
+  with A, A again to let go of the grab, keep the cursor on it), on shapes placed in the game and baked shapes alike. The ledge search
   (`mplib.c`, around line 3474) reads `LINE_FLAG_LEDGE` (bit 9) from each floor line's `MapLine.lo_flags`, dynamic
   lines included, which is where the baked `CollProperty` ledge bit lands, so the native module sets and
   clears that bit on every line of the shape's pool group (the game's own `mpLib_80054D68` writes the same

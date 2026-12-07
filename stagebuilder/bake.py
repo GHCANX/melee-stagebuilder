@@ -338,6 +338,9 @@ def plan(doc, native=False):
     coll = Collision()
     static_meshes, movers = [], []
     native_behaviours, native_objects = [], []
+    # Where each shape lands, for the in-game editor (stagebuilder/ingame.py keeps it with the launched stage):
+    # [collision group or -1, DObj index on map gobj 0's layout joint or -1, mover index on map gobj 6 or -1].
+    shape_map = []
     for i, s in enumerate(d["shapes"]):
         bty = stagedoc.BEHAVIOURS[s["behaviour"][0]]
         orig_bty = bty
@@ -393,6 +396,7 @@ def plan(doc, native=False):
                     anim.update(clockwise=bool(b[1] & stagedoc.BHF_CW))
             else:
                 anim = dict(type="static")
+            shape_map.append([group if group is not None else -1, -1, mover_idx])
             movers.append(dict(pivot=[s["x"], s["y"]], anim=anim, meshes=[_mesh(s, outline, i)],
                                groups=[group] if group is not None else []))
             if native and orig_bty in NATIVE_JOINT_BEHAVIOURS:
@@ -406,6 +410,7 @@ def plan(doc, native=False):
                     param_a=b[3], param_b=b[4],
                 ))
         else:
+            shape_map.append([group if group is not None else -1, len(static_meshes), -1])
             static_meshes.append(_mesh(s, outline, i))
             if native and orig_bty in NATIVE_GROUP_BEHAVIOURS and group is not None:
                 native_behaviours.append(dict(
@@ -478,7 +483,7 @@ def plan(doc, native=False):
                     camera=d["camera"], blast=d["blast"]),
         camera_distance=d["camera_distance"],
         item_rates=[[stagedoc.ITEMS.index(k), v] for k, v in sorted(d["item_rates"].items())],
-        static=static_meshes, movers=movers, props=props, collision=coll.build(),
+        static=static_meshes, movers=movers, props=props, collision=coll.build(), shape_map=shape_map,
         live_pool=dict(box_slots=LIVE_POOL_BOX_SLOTS, tri_slots=LIVE_POOL_TRI_SLOTS, groups=pool_groups,
                        outline_groups=outline_groups, outline_verts=LIVE_POOL_OUTLINE_VERTS),
         stats=dict(lines=n, stage_lines=stage_lines, pool_lines=n - stage_lines, shapes=len(d["shapes"]), movers=len(movers), props=len(props),

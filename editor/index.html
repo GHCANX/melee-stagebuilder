@@ -826,6 +826,15 @@ function syncIngame(layer) {
     drop[k] = was.filter(it => !now.some(o => sameItem(k, o, it)));
     // new in the game, and not in this stage already
     add[k] = now.filter(it => !was.some(o => sameItem(k, it, o)) && !(doc[k] || []).some(hv => sameItem(k, it, hv)));
+    // A baked shape moved in the game keeps its tag ("baked": its index in the launched stage): change this
+    // stage's copy rather than replacing it, so what the game does not write (tint, uvscale...) stays.
+    for (const d of drop[k].slice()) {
+      if (k !== "shapes" || d.baked === undefined) continue;
+      const a = add[k].find(it => it.baked === d.baked);
+      if (!a || !(doc[k] || []).some(hv => sameItem(k, d, hv))) continue;
+      drop[k].splice(drop[k].indexOf(d), 1); add[k].splice(add[k].indexOf(a), 1);
+      edit[k].push([d, a]); n++;
+    }
     n += add[k].length + drop[k].filter(it => (doc[k] || []).some(hv => sameItem(k, it, hv))).length;
   }
   ingameLast = clone(layer); saveIngameLast();
@@ -837,12 +846,12 @@ function syncIngame(layer) {
       // only what the game changed: what was changed here stays
       const hv = doc[k].find(hv => sameItem(k, o, hv));
       for (const key of new Set([...Object.keys(o), ...Object.keys(it)])) {
-        if (JSON.stringify(o[key]) === JSON.stringify(it[key])) continue;
+        if (key === "baked" || JSON.stringify(o[key]) === JSON.stringify(it[key])) continue;
         if (it[key] === undefined) delete hv[key]; else hv[key] = clone(it[key]);
       }
     }
     for (const it of drop[k]) { const i = doc[k].findIndex(hv => sameItem(k, it, hv)); if (i >= 0) doc[k].splice(i, 1); }
-    if (add[k].length) doc[k] = doc[k].concat(clone(add[k]));
+    if (add[k].length) doc[k] = doc[k].concat(clone(add[k]).map(it => { if (it && typeof it === "object" && !Array.isArray(it)) delete it.baked; return it; }));
   }
   sel = null; multiSel.clear(); persist();
   return true;
@@ -892,7 +901,7 @@ function ingamePanel() {
   if (!ingame || !ingame.available) return [];
   const out = [h("h2", {textContent: "In-game editor"})], n = ingameNew(), c = ingameCount(n);
   if (ingame.game_dll && ingame.game_dll.outdated) {
-    out.push(h("div", {className: "warn", textContent: `The game library Bake & Launch loads (${ingame.game_dll.path}) is older than this editor: shapes placed in the game reach this page only when edit mode closes, if at all, and ledges and Export may be missing. Rebuild it: python3 scripts/install_native_module.py <Melee Unlocked source> --build`}));
+    out.push(h("div", {className: "warn", textContent: `The game library Bake & Launch loads (${ingame.game_dll.path}) is older than this editor: shapes placed in the game reach this page only when edit mode closes, if at all, and ledges, Export and editing baked shapes may be missing. Rebuild it: python3 scripts/install_native_module.py <Melee Unlocked source> --build`}));
   }
   if (!ingame.exists) {
     out.push(h("div", {className: "note", textContent: "Nothing placed in the game yet. Shapes you place there (L + R + D-Pad Up) are added to this stage as you place them."}));

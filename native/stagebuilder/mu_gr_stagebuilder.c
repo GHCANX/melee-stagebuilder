@@ -112,12 +112,14 @@ typedef struct SbRuntimeCtx {
     char         export_msg[48];   /* replaces the HUD title while it shows */
     uint32_t     save_tick;        /* frames since the in-game layer was last checked for changes, while editing */
     uint32_t     saved_hash;       /* sb_doc_hash of the layer as last written to SB_INGAME_STAGE */
+    HSD_DObj*    baked_dobj[SB_ED_MAX_SHAPES]; /* static shape k's DObj on map gobj 0's layout joint */
+    uint64_t     baked_hidden;     /* bit b: baked shape b is hidden (edited or deleted in the editor) */
     SbEditor     editor;       /* in-game controller stage editor (L+R+D-Pad Up to toggle) */
 } SbRuntimeCtx;
 
 /* What this module does, as plain text in the game library: stagebuilder/serve.py reads it (ingame.py,
  * game_dll_current) and warns when Bake & Launch would load a library from before these. */
-__attribute__((used)) const char sb_native_features[] = "SB_NATIVE_FEATURES:livesave,ledges,export,oneway";
+__attribute__((used)) const char sb_native_features[] = "SB_NATIVE_FEATURES:livesave,ledges,export,oneway,editbaked";
 
 /* FNV-1a over the stage the in-game editor holds: the layer is written again only when this changes. */
 static uint32_t sb_doc_hash(const SbEdDoc* d) {
@@ -909,7 +911,40 @@ static void sb_live_reset(SbRuntimeCtx* rc) {
     rc->live.outline_verts = v;
 }
 
+/* A baked shape the editor changed or deleted: its baked copy (mesh and collision) is hidden, and the live pool
+ * draws the changed one; one left as baked, or changed back with undo, shows again. Hiding is redone every frame,
+ * since an effect's reset may show a group again; showing happens once, so a pristine shape's own effects (a
+ * crumbled shape stays gone) are left to them. */
+static void sb_apply_baked(SbRuntimeCtx* rc) {
+    const SbEditor* ed = &rc->editor;
+    for (uint16_t b = 0; b < ed->baked_count && b < SB_ED_MAX_SHAPES; b++) {
+        bool hide = !sb_editor_baked_shown(ed, b);
+        uint64_t bit = (uint64_t)1u << b;
+        if (!hide && !(rc->baked_hidden & bit)) continue;
+        const int16_t* ref = ed->baked_ref[b];
+        HSD_DObj* d = ref[1] >= 0 && ref[1] < (int)SB_ED_MAX_SHAPES ? rc->baked_dobj[ref[1]] : NULL;
+        HSD_JObj* j = ref[2] >= 0 && rc->mover_gobj ? sb_get_joint(rc->mover_gobj, (uint16_t)(1 + 2 * ref[2])) : NULL;
+        CollJoint* joints = mpGetGroundCollJoint();
+        bool g = ref[0] >= 0 && joints && joints[ref[0]].inner;
+        if (hide) {
+            if (d) HSD_DObjSetFlags(d, DOBJ_HIDDEN);
+            if (j) HSD_JObjSetFlagsAll(j, JOBJ_HIDDEN);
+            if (g) {
+                if (!(rc->baked_hidden & bit)) sb_drop_fighters_from_group((uint16_t)ref[0]);
+                mpJointHide(ref[0]);
+            }
+            rc->baked_hidden |= bit;
+        } else {
+            if (d) HSD_DObjClearFlags(d, DOBJ_HIDDEN);
+            if (j) HSD_JObjClearFlagsAll(j, JOBJ_HIDDEN);
+            if (g) mpJointUnhide(ref[0]);
+            rc->baked_hidden &= ~bit;
+        }
+    }
+}
+
 static void sb_pool_sync(SbRuntimeCtx* rc) {
+    sb_apply_baked(rc);
     rc->live.frame = rc->play_frame;
     sb_live_pool_sync_live(&rc->editor, rc->box_slots, rc->tri_slots, &k_pool_ops, rc, NULL, &rc->live);
     sb_apply_one_way(rc);
@@ -1106,7 +1141,7 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
     if (sb_editor_load_json(&rc->editor, SB_INGAME_STAGE) < 0) {
         sb_editor_init(&rc->editor, "Stage Builder");
     }
-    rc->saved_hash = sb_doc_hash(&rc->editor.doc); /* as loaded: nothing to write until it changes */
+    bool baked_loaded = sb_editor_load_baked(&rc->editor, SB_BASE_STAGE) > 0;
 
     /* Locate the mover map gobj (6 on Battlefield, 3 on Final Destination).
      * Ground_GetStageGObj creates stage GObjs on p_link 5 (NOT 3). */
@@ -1164,7 +1199,51 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
         OSReport("sb_attach: mover_gobj NOT FOUND (map_id=%d)\n", mover_map_id);
     }
 
-    if (sbb) {
+    /* The baked stage's shapes join the editor when base_stage.json describes the stage that was loaded: map gobj
+     * 0's layout joint holds one DObj per static shape, map gobj 6 a joint pair per mover. */
+    if (baked_loaded) {
+        HSD_GObj* g0 = NULL;
+        for (HSD_GObj* g = HSD_GObjPLinkHead[5]; g != NULL; g = g->next) {
+            if (g == ctrl || g->classifier != HSD_GOBJ_CLASS_STAGE || g->user_data_kind != 3) continue;
+            Ground* gp = GET_GROUND(g);
+            if (gp && gp->map_id == 0) { g0 = g; break; }
+        }
+        HSD_JObj* root = g0 ? GET_JOBJ(g0) : NULL;
+        HSD_JObj* layout = root ? root->child : NULL;
+        uint16_t nd = 0;
+        if (layout && !(layout->flags & (JOBJ_PTCL | JOBJ_SPLINE)))
+            for (HSD_DObj* d = layout->u.dobj; d != NULL; d = d->next) {
+                if (nd < SB_ED_MAX_SHAPES) rc->baked_dobj[nd] = d;
+                nd++;
+            }
+        uint16_t nj = rc->mover_gobj ? sb_count_joints(rc->mover_gobj) : 0u;
+        bool ok = rc->editor.baked_static == (rc->editor.baked_static ? nd : 0u) && rc->editor.baked_static <= SB_ED_MAX_SHAPES &&
+                  (uint32_t)nj >= 1u + 2u * rc->editor.baked_movers;
+        for (uint16_t b = 0; ok && b < rc->editor.baked_count; b++) {
+            const int16_t* ref = rc->editor.baked_ref[b];
+            if (ref[1] >= (int)rc->editor.baked_static || ref[2] >= (int)rc->editor.baked_movers) ok = false;
+            if (rc->pool_group_base != SB_NO_INDEX && ref[0] >= (int)rc->pool_group_base) ok = false;
+        }
+        if (!ok) {
+            OSReport("sb_attach: base_stage.json is not the loaded stage (%u DObjs, %u joints): baked shapes stay as baked\n",
+                     (unsigned)nd, (unsigned)nj);
+            rc->editor.baked_count = 0;
+        }
+        if (!sb_editor_adopt_baked(&rc->editor)) rc->editor.baked_count = 0;
+        OSReport("sb_attach: %u baked shapes editable\n", (unsigned)rc->editor.baked_count);
+    }
+    if (!rc->editor.baked_count) {
+        for (uint16_t i = 0; i < rc->editor.doc.shape_count; i++) rc->editor.doc.shapes[i].baked = 0;
+    }
+    rc->saved_hash = sb_doc_hash(&rc->editor.doc); /* as loaded: nothing to write until it changes */
+
+    uint8_t sbb_buf[4096];
+    int nsbb = rc->editor.baked_count ? sb_editor_build_sbb2(&rc->editor, sbb_buf, sizeof(sbb_buf)) : -1;
+    if (nsbb > 0) {
+        /* the editor holds the whole stage: its table has the baked effects (on their baked groups and joints
+         * while unchanged), the changed ones and the objects */
+        sb_load_table(&rc->state, sbb_buf, (uint32_t)nsbb);
+    } else if (sbb) {
         sb_load_table(&rc->state, sbb, 0x10000u);
     }
     GObj_InitUserData(ctrl, 0, HSD_Free, rc);
