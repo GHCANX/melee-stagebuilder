@@ -321,10 +321,17 @@ process.stdout.write(JSON.stringify(out));
             f.write(b"\x7fELF...Mods/StageBuilder/ingame_stage.json\0")
         new = os.path.join(self.mu, "new.so")
         with open(new, "wb") as f:
-            f.write(b"\x7fELF...SB_NATIVE_FEATURES:livesave,ledges,export,editbaked\0more")
+            f.write(b"\x7fELF...SB_NATIVE_FEATURES:livesave,ledges,export,oneway,editbaked\0more")
         self.assertFalse(ingame.game_dll_current(old))
         self.assertTrue(ingame.game_dll_current(new))
-        self.assertEqual(ingame.game_dll_features(new), ["livesave", "ledges", "export", "editbaked"])
+        self.assertEqual(ingame.game_dll_features(new), ["livesave", "ledges", "export", "oneway", "editbaked"])
+        before = os.path.join(self.mu, "before_oneway.so")  # PR 24's library: no one-way pool lines yet
+        with open(before, "wb") as f:
+            f.write(b"\x7fELF...SB_NATIVE_FEATURES:livesave,ledges,export\0more")
+        self.assertFalse(ingame.game_dll_current(before))
+        with open(before, "wb") as f:  # PR 25's: the baked stage's shapes cannot be edited in the game
+            f.write(b"\x7fELF...SB_NATIVE_FEATURES:livesave,ledges,export,oneway\0more")
+        self.assertFalse(ingame.game_dll_current(before))
         self.assertTrue(ingame.game_dll_current(os.path.join(self.mu, "missing.so")))
 
 

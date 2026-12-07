@@ -91,6 +91,8 @@ typedef struct SbRuntimeCtx {
     uint16_t     pool_group_base;  /* collision group of box slot 0 (SB_NO_INDEX: older bake, no effects) */
     uint16_t     slot_owner[SB_POOL_MAX_SLOTS]; /* shape index of each box slot (SB_POOL_NO_OWNER: none) */
     uint16_t     outline_owner[SB_POOL_MAX_OUTLINES]; /* shape index of each outline loop */
+    uint8_t      slot_solidity[SB_POOL_MAX_SLOTS];       /* SbSolidity of each box slot's lines (one-way or not) */
+    uint8_t      outline_solidity[SB_POOL_MAX_OUTLINES]; /* and of each outline loop's */
     SbPoolLive   live;             /* crumbled / broken shapes and crumble offsets in playtest */
     HSD_ImageDesc* palette[SB_TEXTURES]; /* the bank textures, from the palette joint (NULL: older bake) */
     CmSubject*   cam_subject;
@@ -117,7 +119,7 @@ typedef struct SbRuntimeCtx {
 
 /* What this module does, as plain text in the game library: stagebuilder/serve.py reads it (ingame.py,
  * game_dll_current) and warns when Bake & Launch would load a library from before these. */
-__attribute__((used)) const char sb_native_features[] = "SB_NATIVE_FEATURES:livesave,ledges,export,editbaked";
+__attribute__((used)) const char sb_native_features[] = "SB_NATIVE_FEATURES:livesave,ledges,export,oneway,editbaked";
 
 /* FNV-1a over the stage the in-game editor holds: the layer is written again only when this changes. */
 static uint32_t sb_doc_hash(const SbEdDoc* d) {
@@ -750,6 +752,52 @@ static void pool_set_ledges(void* ctx, bool outline, uint16_t idx, bool ledges) 
     }
 }
 
+static void pool_set_one_way(void* ctx, bool outline, uint16_t idx, uint8_t solidity) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (outline ? idx >= SB_POOL_MAX_OUTLINES : idx >= SB_POOL_MAX_SLOTS) return;
+    if (outline) rc->outline_solidity[idx] = solidity;
+    else rc->slot_solidity[idx] = solidity;
+}
+
+/* One-way pool lines (platform, solid from above, solid from below): every pool line is dynamic, so the game
+ * sorts it into floor / wall / ceiling by its direction on each joint update (mpJointUpdateDynamics) and leaves
+ * LINE_FLAG_ENABLED alone. Here, after the sync, each line is switched on or off by the kind it was given, and
+ * the drop-through bit set for platforms. A line that turns from floor to wall is caught a frame later. (The
+ * game's own floor-only bit, 0x400, cannot be used: it forces drop-through on.) */
+static void sb_apply_one_way(SbRuntimeCtx* rc) {
+    if (rc->pool_group_base == SB_NO_INDEX) return;
+    CollJoint* joints = mpGetGroundCollJoint();
+    CollLine* lines = mpGetGroundCollLine();
+    if (!joints || !lines) return;
+    uint16_t groups = (uint16_t)(rc->box_slots + rc->live.outlines);
+    for (uint16_t gi = 0; gi < groups; gi++) {
+        bool outline = gi >= rc->box_slots;
+        uint16_t idx = outline ? (uint16_t)(gi - rc->box_slots) : gi;
+        if (outline ? idx >= SB_POOL_MAX_OUTLINES : idx >= SB_POOL_MAX_SLOTS) continue;
+        uint8_t mode = outline ? rc->outline_solidity[idx] : rc->slot_solidity[idx];
+        uint16_t g = (uint16_t)(rc->pool_group_base + gi);
+        if (!joints[g].inner) continue;
+        MapJoint* mj = joints[g].inner;
+        for (int r = 0; r < MapLineGroup_Count; r++) {
+            for (int k = 0; k < mj->ranges[r].count; k++) {
+                CollLine* cl = &lines[mj->ranges[r].start + k];
+                MapLine* ml = cl->x0;
+                if (!ml) continue;
+                u32 kind = cl->flags & LINE_FLAG_KIND;
+                bool on = true;
+                if (mode == SB_SOLID_PLATFORM || mode == SB_SOLID_ABOVE) on = (kind & CollLine_Floor) != 0u;
+                else if (mode == SB_SOLID_BELOW) on = (kind & CollLine_Ceiling) != 0u;
+                u32 f = on ? (cl->flags | LINE_FLAG_ENABLED) : (cl->flags & ~(u32)LINE_FLAG_ENABLED);
+                if (f != cl->flags) cl->flags = f;
+                bool drop = mode == SB_SOLID_PLATFORM;
+                u16 lf = drop ? (u16)(ml->lo_flags | LINE_FLAG_PLATFORM) : (u16)(ml->lo_flags & ~LINE_FLAG_PLATFORM);
+                if (lf != ml->lo_flags) ml->lo_flags = lf;
+                cl->flags = drop ? (cl->flags | LINE_FLAG_PLATFORM) : (cl->flags & ~(u32)LINE_FLAG_PLATFORM);
+            }
+        }
+    }
+}
+
 /* The shape a fighter stands on, as the key its behaviour carries, when that floor is a live pool slot. */
 static int32_t sb_floor_key(const SbRuntimeCtx* rc, int32_t group) {
     if (rc->pool_group_base == SB_NO_INDEX || group < (int32_t)rc->pool_group_base) return group;
@@ -852,6 +900,7 @@ static const SbLivePoolOps k_pool_ops = {
     .set_slot_depth        = pool_set_slot_depth,
     .set_outline           = pool_set_outline,
     .set_ledges            = pool_set_ledges,
+    .set_one_way           = pool_set_one_way,
 };
 
 /* Clears the effects' playtest state, keeping the outline capacity read from the baked file. */
@@ -898,6 +947,7 @@ static void sb_pool_sync(SbRuntimeCtx* rc) {
     sb_apply_baked(rc);
     rc->live.frame = rc->play_frame;
     sb_live_pool_sync_live(&rc->editor, rc->box_slots, rc->tri_slots, &k_pool_ops, rc, NULL, &rc->live);
+    sb_apply_one_way(rc);
     rc->pool_synced = true;
 }
 

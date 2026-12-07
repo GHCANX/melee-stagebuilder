@@ -192,7 +192,7 @@ def read_layer_settled(mu_dir, tries=3, wait=0.05):
 # game library as plain text. A library without it is from before live saving, ledges and Export; one without
 # "editbaked" cannot edit the shapes Bake & Launch baked.
 NATIVE_FEATURES = b"SB_NATIVE_FEATURES:"
-NATIVE_NEEDED = ("livesave", "ledges", "export", "editbaked")
+NATIVE_NEEDED = ("livesave", "ledges", "export", "oneway", "editbaked")
 
 
 def game_dll_features(game_dll):

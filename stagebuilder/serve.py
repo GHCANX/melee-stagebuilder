@@ -251,7 +251,7 @@ def main(argv=None):
         if game_dll:
             print(f"In-game editor: {game_dll}")
             if not ingame.game_dll_current(game_dll):
-                print("warning: that game library is older than this editor (no live sync, ledges or Export in "
+                print("warning: that game library is older than this editor (no live sync, ledges, Export or one-way shapes in "
                       "the game); rebuild it: python3 scripts/install_native_module.py <Melee Unlocked source> --build")
         elif not a.no_ingame_editor and mu_export.bundled_game_dll_versions() and \
                 sys.platform.startswith("linux"):

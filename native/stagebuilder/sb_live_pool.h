@@ -36,6 +36,12 @@ typedef struct SbLivePoolOps {
      * slots included. As baked (stagebuilder/bake.py), every line of the shape is marked; the game grabs at the
      * ends of the floors among them. */
     void (*set_ledges)(void* ctx, bool outline, uint16_t idx, bool ledges);
+    /* Which of the lines of box slot idx (outline = false) or outline loop idx (outline = true) collide, as an
+     * SbSolidity: SB_SOLID_FULL every line; SB_SOLID_PLATFORM the floors only, which can be dropped through;
+     * SB_SOLID_ABOVE the floors only, no drop-through; SB_SOLID_BELOW the ceilings only. Floor or ceiling is the
+     * line's direction as the game sorts it (stagebuilder/bake.py line_kind), so it follows a turning slot.
+     * Unused slots and loops get SB_SOLID_FULL. Set together with set_ledges. */
+    void (*set_one_way)(void* ctx, bool outline, uint16_t idx, uint8_t solidity);
 } SbLivePoolOps;
 
 #define SB_POOL_NO_OWNER 0xFFFFu
@@ -62,7 +68,7 @@ SB_API uint16_t sb_live_pool_sync(const SbEditor* ed, uint16_t pool_capacity,
                                   const SbLivePoolOps* ops, void* ctx);
 
 /* Box slots carry collision: solid and platform boxes, slabs and circles take one, and every edge of a solid
- * wedge or polygon takes one (a thin bar). Triangle slots fill wedges, polygons (ear clipped) and decoration
+ * wedge or polygon takes one (a thin bar; a one-way shape only takes bars for the edges that collide). Triangle slots fill wedges, polygons (ear clipped) and decoration
  * boxes. Returns box slots used; *tris_used (optional) gets triangle slots used. */
 SB_API uint16_t sb_live_pool_sync2(const SbEditor* ed, uint16_t box_capacity, uint16_t tri_capacity,
                                    const SbLivePoolOps* ops, void* ctx, uint16_t* tris_used);
