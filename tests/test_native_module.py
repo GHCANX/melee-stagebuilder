@@ -141,6 +141,7 @@ class SbLivePoolOps(ctypes.Structure):
         ("set_outline", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint8, ctypes.POINTER(ctypes.c_float), ctypes.c_uint8,
                                          ctypes.c_uint16, ctypes.c_bool)),
         ("set_ledges", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_bool)),
+        ("set_one_way", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_uint8)),
     ]
 
 
@@ -899,8 +900,8 @@ class NativeModuleTests(unittest.TestCase):
             step(sy=1.0)
         step(pressed=SB_BTN_A)  # a box, selected
         self.assertNotIn("ledges", saved()["shapes"][1])
-        for _ in range(3):
-            step(pressed=SB_BTN_X)  # X alone cycles the type: platform, decoration, solid
+        for _ in range(5):
+            step(pressed=SB_BTN_X)  # X alone cycles the type: platform, from above, from below, decoration, solid
         self.assertNotIn("ledges", saved()["shapes"][1])
         self.assertIn("Depth, Ledges: Off", hud_labels())
         step(held=SB_BTN_DUP, pressed=SB_BTN_X)
@@ -973,6 +974,71 @@ class NativeModuleTests(unittest.TestCase):
         self.assertEqual(ingame.new_in(back, layer), {"shapes": [], "props": [], "objects": [], "items": []})
         self.assertEqual(back["shapes"][1]["behaviour"]["period"], 120)
         self.assertTrue(back["shapes"][0]["ledges"])
+
+    def test_one_way_solidity_in_game(self):
+        """Solid from above / below load, save and cycle with X like the other types; in playtest the host is told
+        which lines of each slot and loop collide, and a one-way wedge drawn with edge bars only gets bars for the
+        edges that collide."""
+        layer = {"name": "OneWay", "shapes": [
+            {"kind": "box", "solidity": "above", "texture": "wood", "x": 0.0, "y": 20.0, "w": 40.0, "h": 6.0},
+            {"kind": "box", "solidity": "below", "texture": "stone", "x": 0.0, "y": 60.0, "w": 40.0, "h": 6.0},
+            {"kind": "wedge", "solidity": "platform", "texture": "stone", "x": 80.0, "y": 0.0, "w": 40.0, "h": 20.0},
+            {"kind": "wedge", "solidity": "below", "texture": "stone", "x": -80.0, "y": 0.0, "w": 40.0, "h": 20.0}]}
+        p = os.path.join(self.tmp, "one_way.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(layer, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"OneWay")
+        self.assertEqual(self.lib.sb_editor_load_json(ed, p.encode("utf-8")), 4)
+        out = os.path.join(self.tmp, "one_way_back.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode("utf-8")), 0)
+        with open(out, encoding="utf-8") as f:
+            self.assertEqual([s["solidity"] for s in json.load(f)["shapes"]], ["above", "below", "platform", "below"])
+
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        owners, modes, bars = {}, {}, {}
+        F = SbLivePoolOps._fields_
+        ops = SbLivePoolOps(F[0][1](lambda c, i, x, y, w, h, r, v: bars.__setitem__(i, (x, y, w, h, r)) if v else None),
+                            F[1][1](lambda *a: None), F[2][1](lambda *a: None),
+                            F[3][1](lambda *a: None), F[4][1](lambda *a: None),
+                            F[5][1](lambda c, i, shape: owners.__setitem__(i, shape)), F[6][1](lambda *a: None),
+                            F[7][1](lambda *a: None), F[8][1](lambda *a: None),
+                            F[9][1](lambda c, outline, i, m: modes.__setitem__((bool(outline), i), m)))
+
+        def sync(outlines):
+            owners.clear(); modes.clear(); bars.clear()
+            live = SbPoolLive()
+            live.outlines, live.outline_verts = outlines, 16
+            nt = ctypes.c_uint16(0)
+            self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+
+        slots = lambda shape: [i for i, o in owners.items() if o == shape]
+        sync(6)  # playtest (not editing): boxes take one slot, wedges an outline loop each
+        self.assertEqual([modes[(False, slots(k)[0])] for k in (0, 1)], [3, 4])
+        self.assertEqual((modes[(True, 0)], modes[(True, 1)], modes[(True, 2)]), (2, 4, 1))  # the third is parked
+        self.assertEqual(modes[(False, 63)], 1)  # unused slots collide on every side
+        sync(0)  # no loops: edge bars, only for the edges that collide
+        self.assertEqual(len(slots(2)), 1)  # the platform wedge: its ramp
+        self.assertGreater(bars[slots(2)[0]][4], 0.1)
+        self.assertEqual(len(slots(3)), 1)  # the "from below" wedge: its flat underside
+        self.assertAlmostEqual(bars[slots(3)[0]][4] % math.pi, 0.0, places=4)
+        self.assertEqual(modes[(False, slots(3)[0])], 4)
+
+        # X cycles through all five types
+        def step(held=0, pressed=0):
+            self.lib.sb_editor_step(ed, ctypes.byref(SbEditorInput(0.0, 0.0, 0.0, 0.0, held, pressed)))
+        self.lib.sb_editor_init(ed, b"Cycle")
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        step(pressed=SB_BTN_A)  # a box at the cursor, selected
+        seen = []
+        for _ in range(5):
+            step(pressed=SB_BTN_X)
+            self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode("utf-8")), 0)
+            with open(out, encoding="utf-8") as f:
+                seen.append(json.load(f)["shapes"][-1]["solidity"])
+        self.assertEqual(seen, ["platform", "above", "below", "deco", "solid"])
 
     def test_live_pool_drops_doubled_back_polygon_corners(self):
         """A polygon whose outline doubles back over itself (a zero-area spike) gets no overlapping edge bars."""

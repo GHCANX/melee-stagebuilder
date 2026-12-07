@@ -102,7 +102,8 @@ code { background: var(--bg); padding: 1px 4px; border-radius: 4px; font-size: 1
 "use strict";
 // ---- StageDoc vocabulary (stagebuilder/stagedoc.py, bake.py) ----
 const KINDS = ["box", "wedge", "circle", "slab", "polygon"];
-const SOLIDITY = ["deco", "solid", "platform"];
+const SOLIDITY = ["deco", "solid", "platform", "above", "below"];
+const ONE_WAY = new Set(["platform", "above", "below"]);  // collide on one side only (bake.py)
 const TEXTURES = ["grass","dirt","stone","brick","wood","metal","ice","lava","sand","checker","white","water","tile","grate","cloud","space"];
 const TEX_RGB = [[96,170,72],[130,95,60],[140,140,140],[165,75,55],[170,120,70],[160,170,180],[180,225,245],[230,90,30],
   [220,195,130],[150,150,160],[235,235,235],[60,120,200],[200,195,180],[120,125,130],[245,245,250],[40,30,70]];
@@ -278,16 +279,29 @@ function lineCount() {
     const sol = s.solidity || "solid", k = s.kind || "box", dyn = behaviourOf(s).type === "move" || behaviourOf(s).type === "spin";
     if (sol === "deco") continue;
     const o = worldOutline(s);
-    if (k === "slab") n += sol === "platform" ? 1 : 2;
-    else if (sol === "platform" && !dyn) {
-      for (let i = 0; i < o.length; i++) {
-        const a = o[i], b = o[(i + 1) % o.length];
-        if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 1e-4 && lineKind(b[0] - a[0], b[1] - a[1]) === 1) n++;
-      }
-    } else n += o.length;
+    if (k === "slab") n += ONE_WAY.has(sol) ? 1 : 2;
+    else if ((sol === "platform" && !dyn) || sol === "above" || sol === "below") n += oneWayEdges(s).length;
+    else n += o.length;
   }
   for (const p of doc.props) if (p.solid && SOLID_PROPS.has(p.kind)) n += 4;
   return n;
+}
+// Edges (indices into worldOutline) that collide on a one-way shape: a slab's top edge; otherwise the floor-facing
+// edges (platform, solid from above) or ceiling-facing edges (solid from below), of the rest pose as bake.py.
+function oneWayEdges(s) {
+  const sol = s.solidity || "solid", o = worldOutline(s), out = [];
+  if (!ONE_WAY.has(sol) || o.length < 2) return out;
+  if ((s.kind || "box") === "slab") {
+    let best = 0;
+    for (let i = 1; i < o.length; i++) if (o[(i + 1) % o.length][0] - o[i][0] > o[(best + 1) % o.length][0] - o[best][0]) best = i;
+    return [best];
+  }
+  const want = sol === "below" ? 2 : 1;
+  for (let i = 0; i < o.length; i++) {
+    const a = o[i], b = o[(i + 1) % o.length];
+    if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 1e-4 && lineKind(b[0] - a[0], b[1] - a[1]) === want) out.push(i);
+  }
+  return out;
 }
 function pointIn(pt, poly) {
   let inside = false;
@@ -308,7 +322,12 @@ function warnings() {
   });
   doc.props.forEach((p, i) => { if (p.solid && !SOLID_PROPS.has(p.kind)) w.push(`Prop ${i + 1} (${p.kind}) can't be solid.`); });
   if ((doc.objects || []).length) w.push(`${doc.objects.length} object(s) (flippers / item spawners) need stage code and are left out.`);
-  const floors = doc.shapes.filter(s => (s.solidity || "solid") !== "deco").map(s => worldOutline(s));
+  doc.shapes.forEach((s, i) => {
+    const sol = s.solidity || "solid";
+    if ((sol === "above" || sol === "below") && !oneWayEdges(s).length)
+      w.push(`Shape ${i + 1}: no ${sol === "above" ? "floor" : "ceiling"}-facing edge, so no collision.`);
+  });
+  const floors = doc.shapes.filter(s => !["deco", "below"].includes(s.solidity || "solid")).map(s => worldOutline(s));
   if (!floors.length) w.push("No solid or platform shape: fighters will fall.");
   doc.spawns.forEach((sp, i) => {
     const ok = floors.some(o => { const xs = o.map(p => p[0]), ys = o.map(p => p[1]);
@@ -359,8 +378,25 @@ function draw() {
       const col = base.map((v, k) => v * tn[k] / 255 * light[k] / 255);
       path(o); ctx.fillStyle = rgb(col, deco ? 0.65 : 1); ctx.fill();
       ctx.lineWidth = isSel ? 3 * d : 1.5 * d;
-      ctx.strokeStyle = isSel ? css("--sel") : (s.solidity === "platform" ? "rgba(255,255,255,0.9)" : rgb(col, 0.55));
-      ctx.setLineDash(s.solidity === "platform" ? [6 * d, 4 * d] : []); ctx.stroke(); ctx.setLineDash([]);
+      const oneWay = ONE_WAY.has(s.solidity);
+      ctx.strokeStyle = isSel ? css("--sel") : (oneWay ? "rgba(255,255,255,0.9)" : rgb(col, 0.55));
+      ctx.setLineDash(oneWay ? [6 * d, 4 * d] : []); ctx.stroke(); ctx.setLineDash([]);
+      if (s.solidity === "above" || s.solidity === "below") {
+        // the colliding edges, solid, with ticks on the side that blocks (up for "above", down for "below")
+        ctx.strokeStyle = s.solidity === "above" ? "#facc15" : "#38bdf8"; ctx.lineWidth = 3 * d;
+        const up = s.solidity === "above" ? 1 : -1;
+        for (const ei of oneWayEdges(s)) {
+          const [ax, ay] = toScreen(...o[ei]), [bx, by] = toScreen(...o[(ei + 1) % o.length]);
+          ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke();
+          const len = Math.hypot(bx - ax, by - ay), ticks = Math.max(1, Math.floor(len / (14 * d)));
+          ctx.lineWidth = 1.5 * d; ctx.beginPath();
+          for (let k = 0; k < ticks; k++) {
+            const f = (k + 0.5) / ticks, mx = ax + (bx - ax) * f, my = ay + (by - ay) * f;
+            ctx.moveTo(mx, my); ctx.lineTo(mx, my - up * 5 * d);
+          }
+          ctx.stroke(); ctx.lineWidth = 3 * d;
+        }
+      }
       if (s.ledges && (s.solidity || "solid") === "solid" && o.length >= 2) {
         ctx.strokeStyle = "#22c55e"; ctx.lineWidth = 3 * d;
         for (let ei = 0; ei < o.length; ei++) {
@@ -603,7 +639,7 @@ function selectionPanel() {
     const s = doc.shapes[sel.i];
     out.push(h("h2", {textContent: `Shape ${sel.i + 1}` + (sel.type === "poly_pt" ? ` (vertex ${sel.pt + 1})` : "")}));
     out.push(row("Kind", sel_(KINDS, () => s.kind || "box", v => { s.kind = v; if (v === "polygon" && !s.points) { const o = localOutline({...s, kind: "box"}); s.points = o; } })));
-    out.push(row("Solidity", sel_(SOLIDITY, () => s.solidity || "solid", v => s.solidity = v, ["Decoration", "Solid", "Drop-through platform"])));
+    out.push(row("Solidity", sel_(SOLIDITY, () => s.solidity || "solid", v => s.solidity = v, ["Decoration", "Solid", "Drop-through platform", "Solid from above", "Solid from below"])));
     out.push(row("Texture", sel_(TEXTURES, () => s.texture || "white", v => s.texture = v)));
     out.push(row("Tint", color(() => tintOf(s), v => s.tint = v)));
     out.push(row("Position", num(() => s.x || 0, v => s.x = v), num(() => s.y || 0, v => s.y = v)));

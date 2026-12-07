@@ -101,7 +101,13 @@ console edition tested in game carry over:
 - line type from the clockwise edge direction (30° and 60° thresholds)
 - ledges as property 2 on a ledge shape's loop
 - platforms as drop-through floor lines
-- slabs as a top line, plus an underside for solid slabs
+- one-way shapes: *solid from above* (`"solidity": "above"`) keeps only its floor-facing lines, with no
+  drop-through bit, and *solid from below* (`"below"`) only its ceiling-facing lines. The game lands a fighter on
+  a floor only while falling and bumps a ceiling only while rising, so each lets fighters through from the
+  other side. On a mover the lines of the rest pose are kept as dynamic lines with no floor-only bit (property
+  4 makes the game force drop-through on), so on a spinning shape the one-way side turns with it
+- slabs as a top line, plus an underside for solid slabs; a *from above* slab is the top line alone and a
+  *from below* slab the underside alone
 - material from the texture (ice is slippery)
 - a dummy floor at y = −9500
 
@@ -213,7 +219,7 @@ Checked against Melee Unlocked 1.0.62 (December 2026; first written against 1.0.
   the browser's local storage), so a shape deleted in the browser is not brought back until the game changes
   it; such shapes show dashed in cyan with *Add back*. Things match when kind, position, size or corners and
   turn agree to two decimals (what the game writes). The game library carries
-  `SB_NATIVE_FEATURES:livesave,ledges,export`; the bridge looks for it in the `--game-dll` it launches and
+  `SB_NATIVE_FEATURES:livesave,ledges,export,oneway`; the bridge looks for it in the `--game-dll` it launches and
   warns, in its console and the browser's *In-game editor* panel, when a feature is missing.
   Bake & Launch keeps the launched stage as `Mods/StageBuilder/base_stage.json` and takes everything it bakes
   off the in-game layer, so nothing is drawn or collided with twice. Close the game before launching again:
@@ -225,6 +231,14 @@ Checked against Melee Unlocked 1.0.62 (December 2026; first written against 1.0.
   lines included, which is where the baked `CollProperty` ledge bit lands, so the native module sets and
   clears that bit on every line of the shape's pool group (the game's own `mpLib_80054D68` writes the same
   field).
+  **One-way shapes in a match.** X cycles the selected shape through Decoration, Solid, Platform, Solid from
+  above and Solid from below. Every pool line is dynamic, so the game sorts it into floor, wall or ceiling by
+  direction on each joint update and leaves `LINE_FLAG_ENABLED` alone; after each sync the native module
+  (`sb_apply_one_way`) switches each line of a one-way slot or loop on or off by the kind it was given, and sets
+  `LINE_FLAG_PLATFORM` in `lo_flags` (drop-through) for platforms only. Platforms placed in the game used to
+  collide on every side; they now match the baked ones. A one-way wedge or polygon drawn with edge bars (no free
+  outline loop) only gets bars for its colliding edges. The browser marks a one-way shape's colliding edges in
+  yellow (from above) or blue (from below), with ticks on the side that blocks.
   **Export from the game.** The stage menu's Export row writes `Mods/StageBuilder/export_request.json`; the
   bridge merges it into `base_stage.json` (the stage's settings and shapes, then the game's new ones), bakes it
   with `--native` into `exported/<name>/`, and writes `ok <zip>` or `error <message>` to `export_status.txt`,
@@ -298,7 +312,9 @@ Done here, with no game data:
   the server's `/api/ingame` and launch routes (and a half-written layer); the browser mirroring what the game adds,
   moves, deletes and changes, and a launch deleting nothing; the game library's feature check. `tests/test_prereqs.py`: the .NET check and download choice,
   archive path checks, and the bundled game library lookup. `tests/test_native_module.py` covers ledges (D-Pad Up and X turning them on
-  and off again, the HUD layer, ledge bits on the pool's slots and loops, floors kept whole) and the stage menu's Export row.
+  and off again, the HUD layer, ledge bits on the pool's slots and loops, floors kept whole), one-way shapes (X cycling
+  all five types, JSON round trip, which lines each slot and loop collide on, edge bars for colliding edges
+  only) and the stage menu's Export row. `tests/test_bake.py` covers one-way lines for shapes, slabs and movers.
 - The editor was driven headless in Chromium: shapes and a polygon added, play mode, save. There were no
   console errors, and the saved JSON baked.
 
@@ -312,8 +328,11 @@ and the checks below have not all been confirmed:
 2. The moving platforms carry fighters, and the spinning platform turns its collision with it. The
    background changes after 40 to 60 s without a crash (BG gobj 3 reads joint 7 of the original transition
    model, which is left untouched).
-3. The zip imports under Mods with its preview, and *Restore Vanilla* brings Battlefield back.
-4. The same file in Dolphin (on a copy of the ISO with `GrNBa.dat` replaced) behaves the same.
+3. A *solid from above* shape can be jumped up through and stood on, and down + jump does not drop through
+   it; a *solid from below* shape stops a jump from beneath and can be fallen through from above. The same in
+   the in-game editor (X to set the type, then playtest), where a platform can now be dropped through.
+4. The zip imports under Mods with its preview, and *Restore Vanilla* brings Battlefield back.
+5. The same file in Dolphin (on a copy of the ISO with `GrNBa.dat` replaced) behaves the same.
 
 Specific risks to watch:
 

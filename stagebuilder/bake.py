@@ -179,8 +179,11 @@ class Collision:
     def __init__(self):
         self.groups = []                                   # each: dict(verts=[(x, y)], lines=[(a, b, kind, prop, mat, next, prev)])
 
-    def add_loop(self, pts, prop, mat, dynamic, only_floor=False):
-        """A closed clockwise loop (or, with only_floor, the chains of its floor-facing edges)."""
+    def add_loop(self, pts, prop, mat, dynamic, only_floor=False, only_kind=None):
+        """A closed clockwise loop (or, with only_kind TOP or BOTTOM, the chains of its floor-facing or
+        ceiling-facing edges; only_floor is only_kind=TOP). A dynamic chain keeps the rest pose's edges."""
+        if only_floor:
+            only_kind = TOP
         clean = []
         for pt in pts:
             if not clean or math.hypot(pt[0] - clean[-1][0], pt[1] - clean[-1][1]) >= 1e-4:
@@ -194,14 +197,14 @@ class Collision:
         n = len(pts)
         kinds = [line_kind(pts[(i + 1) % n][0] - pts[i][0], pts[(i + 1) % n][1] - pts[i][1]) for i in range(n)]
         lines = []
-        if only_floor:
-            keep = [i for i in range(n) if kinds[i] == TOP]
+        if only_kind is not None:
+            keep = [i for i in range(n) if kinds[i] == only_kind]
             if not keep:
                 return None
             for i in keep:
                 prv = (i - 1) % n if (i - 1) % n in keep else None
                 nxt = (i + 1) % n if (i + 1) % n in keep else None
-                lines.append([i, (i + 1) % n, TOP, prop, mat, prv, nxt])
+                lines.append([i, (i + 1) % n, only_kind | (DYN if dynamic else 0), prop, mat, prv, nxt])
             remap = {i: j for j, i in enumerate(keep)}
             for ln in lines:
                 ln[5] = remap.get(ln[5]) if ln[5] is not None else None
@@ -343,7 +346,7 @@ def plan(doc, native=False):
                         f"run; baked as a static shape (pass --native to bake for the native Stage Builder module)")
             bty = "none"
         outline = world_outline(s)
-        solid = s["solidity"]                              # 0 deco, 1 solid, 2 platform
+        solid = s["solidity"]                              # 0 deco, 1 solid, 2 platform, 3 from above, 4 from below
         mat = TEX_MATERIAL[s["texture"]]
         # Animated movers (move/spin) AND native crumble/breakable shapes get a joint pair under map gobj 6.
         needs_joint = bty in ("move", "spin") or (native and bty in NATIVE_JOINT_BEHAVIOURS)
@@ -355,6 +358,10 @@ def plan(doc, native=False):
                 a, b = _slab_top(outline)
                 if solid == 2:
                     group = coll.add_slab(a, b, P_DROP | (P_FLOOR_ONLY if dynamic else 0), None, mat, dynamic)
+                elif solid == 3:                           # the top line alone, no drop-through
+                    group = coll.add_slab(a, b, 0, None, mat, dynamic)
+                elif solid == 4:                           # the underside alone: a ceiling
+                    group = coll.add_slab(b, a, 0, None, mat, dynamic)
                 else:
                     group = coll.add_slab(a, b, prop, 0, mat, dynamic)
             elif solid == 2:
@@ -364,6 +371,14 @@ def plan(doc, native=False):
                     group = coll.add_loop(outline, P_DROP, mat, False, only_floor=True)
                     if group is None:
                         warn.append(f"shapes[{i}]: platform has no floor-facing edge; no collision")
+            elif solid in (3, 4):
+                # One-way: only the floor-facing (from above) or ceiling-facing (from below) edges. Melee only
+                # lands on a floor when falling and only bumps a ceiling when rising, so each is passable from
+                # the other side. No drop-through flag (the game forces it on floor-only dynamic lines, so a
+                # mover keeps its rest pose's edges instead; on a spinning shape the one-way side turns with it).
+                group = coll.add_loop(outline, 0, mat, dynamic, only_kind=TOP if solid == 3 else BOTTOM)
+                if group is None:
+                    warn.append(f"shapes[{i}]: no {'floor' if solid == 3 else 'ceiling'}-facing edge; no collision")
             else:
                 group = coll.add_loop(outline, prop, mat, dynamic)
         b = s["behaviour"]
