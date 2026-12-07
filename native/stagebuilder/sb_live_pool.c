@@ -345,6 +345,8 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         /* In playtest, a crumbled or broken shape is gone (its slots stay hidden, and with them its collision)
          * and a crumbling one shakes or falls by its offset. */
         if (playing && live && (live->hidden >> i) & 1u) continue;
+        /* A baked shape left as baked is drawn (and collides) as baked: the pool only draws it once changed. */
+        if (sb_editor_shape_pristine(ed, i)) continue;
         float ox = (playing && live) ? live->offset[i][0] : 0.0f, oy = (playing && live) ? live->offset[i][1] : 0.0f;
         pw.owner = i;
         put_shape(&pw, &ed->doc.shapes[i], playing, live ? live->frame : 0u, ox, oy);

@@ -89,7 +89,8 @@ typedef struct SbEdShape {
     float    behav_a;    /* dx / power / speed */
     float    behav_b;    /* dy */
     uint8_t  poly_count; /* 3..SB_ED_MAX_POLY_PTS when kind == 4 */
-    uint8_t  pad[3];
+    uint8_t  baked;      /* 1 + its index in the baked stage (SbEditor.baked), 0: placed in the game */
+    uint8_t  pad[2];
     float    poly_pts[SB_ED_MAX_POLY_PTS][2]; /* local coords around (x, y) */
 } SbEdShape;
 
@@ -221,6 +222,24 @@ typedef struct SbEditor {
     uint32_t      redo_count;
     SbEdDoc       undo_stack[SB_ED_UNDO_DEPTH];
     SbEdDoc       redo_stack[SB_ED_UNDO_DEPTH];
+    /* The baked stage's shapes, so the editor can edit them too (sb_editor_load_baked, from the base_stage.json the
+     * browser editor's server writes on Bake & Launch). A shape tagged with `baked` that still matches its entry
+     * here is drawn by the baked stage; once changed or deleted the host hides the baked one (its DObj or mover
+     * joint, and its collision group) and the live pool draws the changed one. */
+    uint16_t      baked_count;                 /* 0: the baked stage is not editable */
+    uint16_t      baked_pad;
+    char          bake_id[32];                 /* the launch these belong to; the layer file carries it */
+    char          layer_bake_id[32];           /* the bake_id the loaded layer file was written for ("" none) */
+    SbEdShape     baked[SB_ED_MAX_SHAPES];     /* each shape as baked */
+    bool          baked_ok[SB_ED_MAX_SHAPES];  /* false: the editor cannot hold it (it stays as baked) */
+    int16_t       baked_ref[SB_ED_MAX_SHAPES][3]; /* collision group, DObj on map gobj 0's layout joint, mover on
+                                                   * map gobj 6 (joints 1 + 2m, 2 + 2m); -1 for none */
+    uint16_t      baked_static;                /* static shapes (DObjs) and movers the bake had: checked by the host */
+    uint16_t      baked_movers;
+    uint16_t      baked_obj_count;             /* the launched stage's flippers and item spawners */
+    uint16_t      baked_title_card;            /* the launched stage's title card setting and name */
+    char          baked_name[24];
+    SbEdObject    baked_objects[SB_ED_MAX_OBJECTS];
 } SbEditor;
 
 SB_API void sb_editor_init(SbEditor* ed, const char* name);
@@ -238,6 +257,16 @@ SB_API bool sb_editor_mirror_selected(SbEditor* ed, uint8_t port);
 SB_API bool sb_poly_crosses(const float pts[][2], uint8_t n);
 
 SB_API int  sb_editor_save_json(const SbEditor* ed, const char* path);
+/* Reads the launched stage (SB_BASE_STAGE) into ed->baked: returns how many shapes, or -1. Call after
+ * sb_editor_load_json. Then sb_editor_adopt_baked puts the baked shapes into the document (unless the layer file
+ * was written for this launch, when it already holds them, edited), or turns baked editing off when they do not
+ * fit (returns false). */
+SB_API int  sb_editor_load_baked(SbEditor* ed, const char* path);
+SB_API bool sb_editor_adopt_baked(SbEditor* ed);
+/* Whether doc shape i is a baked shape left as baked (the baked stage draws it). */
+SB_API bool sb_editor_shape_pristine(const SbEditor* ed, uint16_t i);
+/* Whether baked shape b is still shown by the baked stage (present and unchanged). */
+SB_API bool sb_editor_baked_shown(const SbEditor* ed, uint16_t b);
 SB_API int  sb_editor_load_json(SbEditor* ed, const char* path);
 /* Whole small text file into buf (NUL terminated, at most cap - 1 bytes): bytes read, or -1. */
 SB_API int  sb_read_text_file(const char* path, char* buf, uint32_t cap);
@@ -248,6 +277,7 @@ SB_API int  sb_remove_file(const char* path);
  * stage it launched, then writes one line to SB_EXPORT_STATUS: "ok <zip path>" or "error <message>". Paths are
  * relative to the game folder. */
 #define SB_INGAME_STAGE   "Mods/StageBuilder/ingame_stage.json"
+#define SB_BASE_STAGE     "Mods/StageBuilder/base_stage.json"
 #define SB_EXPORT_REQUEST "Mods/StageBuilder/export_request.json"
 #define SB_EXPORT_STATUS  "Mods/StageBuilder/export_status.txt"
 

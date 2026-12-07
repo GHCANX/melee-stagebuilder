@@ -225,7 +225,8 @@ const api = new Function("localStorage", "clone", "getDoc", "setDoc", "onCommit"
 const f = api(localStorage, clone, () => doc, d => { doc = d; }, () => { commits++; });
 const steps = JSON.parse(process.argv[3]), out = [];
 for (const st of steps) {
-  if (st.launch) f.ingameLaunched();
+  if (st.tint) doc.shapes[0].tint = "#123456";
+  else if (st.launch) f.ingameLaunched();
   else out.push([f.syncIngame(st.layer), clone(doc)]);
 }
 process.stdout.write(JSON.stringify(out));
@@ -237,6 +238,8 @@ process.stdout.write(JSON.stringify(out));
         wedge = {"kind": "wedge", "solidity": "solid", "texture": "stone", "x": 10.0, "y": 5.0, "w": 40.0, "h": 20.0,
                  "rot": 0.0}
         lay = lambda *shapes, items=(): {"shapes": list(shapes), "props": [], "objects": [], "items": list(items)}
+        floor = {"kind": "box", "solidity": "solid", "texture": "grass", "x": 0.0, "y": -15.0, "w": 180.0, "h": 30.0,
+                 "rot": 0.0, "ledges": True}
         steps = [
             {"layer": lay(box, items=[[1.0, 2.0]])},  # placed in the game: added
             {"layer": lay(box, items=[[1.0, 2.0]])},  # nothing new
@@ -245,6 +248,10 @@ process.stdout.write(JSON.stringify(out));
             {"layer": lay(ledged, wedge)},            # a wedge placed
             {"launch": True},                         # Bake & Launch: the server takes both off the layer
             {"layer": lay()},
+            # the game edits baked shapes: the starter floor, tagged, then moved (this stage's tint stays)
+            {"tint": True},
+            {"layer": lay(dict(floor, baked=0))},
+            {"layer": lay(dict(floor, x=5.0, baked=0))},
         ]
         res = subprocess.run([node, "-e", probe, os.path.join(REPO, "editor", "index.html"), json.dumps(BASE),
                               json.dumps(steps)], capture_output=True, text=True)
@@ -257,6 +264,51 @@ process.stdout.write(JSON.stringify(out));
         self.assertEqual(shapes(3), [ledged])
         self.assertEqual(shapes(4), [ledged, wedge])
         self.assertEqual((out[5][0], shapes(5)), (False, [ledged, wedge]))  # nothing deleted after the launch
+        self.assertFalse(out[6][0])  # the floor, as baked: already here
+        self.assertTrue(out[7][0])
+        self.assertEqual(out[7][1]["shapes"][0], dict(BASE["shapes"][0], x=5.0, tint="#123456"))
+        self.assertEqual(len(out[7][1]["shapes"]), 3)
+
+    def test_launch_lets_the_game_edit_baked_shapes(self):
+        """Bake & Launch keeps where each shape was baked in base_stage.json (shapes in the in-game editor's own
+        form); a layer the game wrote for that launch is the whole stage for exports (edits and deletions of baked
+        shapes included, what the game does not write kept from the stage); the next launch drops it."""
+        sys.path.insert(0, os.path.join(REPO, "stagebuilder"))
+        import bake
+        doc = json.loads(json.dumps(BASE))
+        doc["shapes"].append({"kind": 0, "solidity": 2, "texture": 5, "x": 50, "y": 40, "tint": "#ff0000"})
+        doc["objects"] = [{"kind": 1, "item": 0, "x": 1, "y": 2}]
+        plan, _ = bake.plan(doc, native=True)
+        self.write_layer()
+        ingame.remember_launch(self.mu, doc, plan)
+        base = ingame.read_json(ingame.path(self.mu, ingame.BASE))
+        self.assertEqual(len(base["bake_map"]), 2)
+        self.assertTrue(base["bake_id"])
+        self.assertEqual({k: base["shapes"][1][k] for k in ("kind", "solidity", "texture", "w", "h", "rot")},
+                         {"kind": "box", "solidity": "platform", "texture": "metal", "w": 10, "h": 10, "rot": 0})
+        self.assertEqual((base["objects"][0]["kind"], base["objects"][0]["item"]), ("item", "capsule"))
+        # what the game writes for that launch: the floor kept, the platform moved, the flipper deleted, one new box
+        layer = ingame.read_layer(self.mu)
+        whole = dict(layer, bake_id=base["bake_id"], objects=[], shapes=[
+            dict(base["shapes"][0], baked=0),
+            {"kind": "box", "solidity": "platform", "texture": "metal", "x": 70.0, "y": 40.0, "w": 10.0, "h": 10.0,
+             "rot": 0.0, "baked": 1},
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": -120.0, "y": 55.0, "w": 40.0, "h": 20.0,
+             "rot": -30.0}])
+        self.assertTrue(ingame.is_whole(whole, base))
+        merged = ingame.merge(base, whole)
+        self.assertEqual([sh["x"] for sh in merged["shapes"]], [0, 70.0, -120.0])
+        self.assertEqual(merged["shapes"][1]["tint"], "#ff0000")  # kept from the stage
+        self.assertNotIn("baked", json.dumps(merged))
+        self.assertNotIn("bake_id", merged)
+        self.assertEqual(merged["objects"], [])
+        # the next launch bakes it all: the layer keeps only what that stage lacks, with no tags
+        ingame.write_json(ingame.path(self.mu, ingame.INGAME), whole)
+        ingame.remember_launch(self.mu, merged, None)
+        left = ingame.read_layer(self.mu)
+        self.assertEqual(left["shapes"], [])
+        self.assertNotIn("bake_id", left)
+        self.assertNotIn("bake_id", ingame.read_json(ingame.path(self.mu, ingame.BASE)))  # no plan, no map
 
     def test_layer_half_written_and_old_game_library(self):
         p = ingame.path(self.mu, ingame.INGAME)
@@ -269,10 +321,10 @@ process.stdout.write(JSON.stringify(out));
             f.write(b"\x7fELF...Mods/StageBuilder/ingame_stage.json\0")
         new = os.path.join(self.mu, "new.so")
         with open(new, "wb") as f:
-            f.write(b"\x7fELF...SB_NATIVE_FEATURES:livesave,ledges,export\0more")
+            f.write(b"\x7fELF...SB_NATIVE_FEATURES:livesave,ledges,export,editbaked\0more")
         self.assertFalse(ingame.game_dll_current(old))
         self.assertTrue(ingame.game_dll_current(new))
-        self.assertEqual(ingame.game_dll_features(new), ["livesave", "ledges", "export"])
+        self.assertEqual(ingame.game_dll_features(new), ["livesave", "ledges", "export", "editbaked"])
         self.assertTrue(ingame.game_dll_current(os.path.join(self.mu, "missing.so")))
 
 

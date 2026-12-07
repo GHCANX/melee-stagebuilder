@@ -194,6 +194,14 @@ class NativeModuleTests(unittest.TestCase):
         cls.lib.sb_editor_hud_layout.restype = ctypes.c_bool
         cls.lib.sb_glyph_name.argtypes = [ctypes.c_uint8]
         cls.lib.sb_glyph_name.restype = ctypes.c_char_p
+        cls.lib.sb_editor_load_baked.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        cls.lib.sb_editor_load_baked.restype = ctypes.c_int
+        cls.lib.sb_editor_adopt_baked.argtypes = [ctypes.c_void_p]
+        cls.lib.sb_editor_adopt_baked.restype = ctypes.c_bool
+        cls.lib.sb_editor_shape_pristine.argtypes = [ctypes.c_void_p, ctypes.c_uint16]
+        cls.lib.sb_editor_shape_pristine.restype = ctypes.c_bool
+        cls.lib.sb_editor_baked_shown.argtypes = [ctypes.c_void_p, ctypes.c_uint16]
+        cls.lib.sb_editor_baked_shown.restype = ctypes.c_bool
         cls.lib.sb_editor_build_sbb2.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
         cls.lib.sb_editor_build_sbb2.restype = ctypes.c_int
         cls.lib.sb_live_pool_sync.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p]
@@ -949,6 +957,93 @@ class NativeModuleTests(unittest.TestCase):
         step(pressed=SB_BTN_A)
         self.assertEqual(ed.raw[1], 1)  # SbEditor.export_request: 1 + port
         self.assertEqual(len(saved()["shapes"]), 3)
+        _ = ops
+
+    def test_baked_shapes_join_the_in_game_editor(self):
+        """base_stage.json (written on Bake & Launch with where each shape was baked) puts the baked shapes into the
+        in-game editor: left alone they stay as baked (no pool slots, their effects on the baked group and joint),
+        changed or deleted they are hidden as baked and the pool draws the change, and the layer file, written for
+        that launch, holds them as they are now."""
+        import bake
+        import ingame
+        ring = [[round(20 * math.cos(i / 20 * 6.283), 2), round(20 * math.sin(-i / 20 * 6.283), 2)] for i in range(20)]
+        doc = {"name": "Base", "host": "battlefield", "shapes": [
+            {"kind": "box", "solidity": "solid", "texture": "grass", "x": 0, "y": -15, "w": 180, "h": 30, "ledges": True,
+             "tint": [200, 100, 50]},
+            {"kind": "box", "x": -60, "y": 40, "w": 40, "h": 10, "solidity": 2, "behaviour": "crumble"},
+            {"kind": "polygon", "solidity": "solid", "texture": "stone", "x": 60, "y": 40, "points": ring},
+            {"kind": "wedge", "solidity": "solid", "texture": "ice", "x": 60, "y": -60, "w": 40, "h": 20, "rot": 0}],
+            "objects": [{"kind": "flipper", "x": 0, "y": 60}]}
+        plan, _ = bake.plan(doc, native=True)
+        self.assertEqual([m[1:] for m in plan["shape_map"]], [[0, -1], [-1, 0], [1, -1], [2, -1]])
+        base = dict(doc, shapes=[ingame.explicit_shape(sh) for sh in doc["shapes"]],
+                    objects=[ingame.explicit_object(o) for o in doc["objects"]], **ingame.bake_info(doc, plan))
+        base_p = os.path.join(self.tmp, "base_stage.json")
+        ingame.write_json(base_p, base)
+        layer_p = os.path.join(self.tmp, "fresh_layer.json")
+        ingame.write_json(layer_p, {"name": "Layer", "shapes": [
+            {"kind": "box", "solidity": "solid", "texture": "metal", "x": 0, "y": 80, "w": 20, "h": 20, "rot": 0,
+             "baked": 7}], "props": [], "objects": []})  # a tag from an older launch: ignored
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        lib = self.lib
+        self.assertGreaterEqual(lib.sb_editor_load_json(ed, layer_p.encode()), 0)
+        self.assertEqual(lib.sb_editor_load_baked(ed, base_p.encode()), 4)
+        self.assertTrue(lib.sb_editor_adopt_baked(ed))
+        out_p = os.path.join(self.tmp, "whole_layer.json")
+
+        def save():
+            self.assertEqual(lib.sb_editor_save_json(ed, out_p.encode()), 0)
+            with open(out_p, encoding="utf-8") as f:
+                return json.load(f)
+
+        whole = save()
+        self.assertEqual(whole["bake_id"], base["bake_id"])
+        # the 20-corner polygon does not fit the editor: it stays as baked, outside the editor
+        self.assertEqual([sh.get("baked") for sh in whole["shapes"]], [0, 1, 3, None])
+        self.assertEqual(len(whole["objects"]), 1)
+        self.assertEqual([lib.sb_editor_shape_pristine(ed, i) for i in range(4)], [True, True, True, False])
+        self.assertEqual([lib.sb_editor_baked_shown(ed, b) for b in range(4)], [True, True, True, True])
+        # the pool draws only the shape placed in the game
+        owners = {}
+        F = SbLivePoolOps._fields_
+        noop = lambda *a: None
+        ops = SbLivePoolOps(F[0][1](noop), F[1][1](noop), F[2][1](noop), F[3][1](noop), F[4][1](noop),
+                            F[5][1](lambda c, i, shape: owners.__setitem__(i, shape)), F[6][1](noop), F[7][1](noop),
+                            F[8][1](noop))
+        lib.sb_live_pool_sync.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p]
+        lib.sb_live_pool_sync(ed, 64, ctypes.byref(ops), None)
+        self.assertEqual({o for o in owners.values() if o != 0xFFFF}, {3})
+        # the crumbling platform keeps its baked group and joint while unchanged
+        sbb = ctypes.create_string_buffer(4096)
+        self.assertGreater(lib.sb_editor_build_sbb2(ed, sbb, 4096), 0)
+        entry = sbb.raw[36:72]
+        crumble_group = plan["shape_map"][1][0]
+        self.assertEqual((entry[0], int.from_bytes(entry[2:4], "big"), int.from_bytes(entry[4:6], "big")),
+                         (3, crumble_group, 1))
+        # in the game: the floor moved, the wedge deleted; the next match reads the layer written for this launch
+        whole["shapes"][0]["x"] = 10.0
+        del whole["shapes"][2]
+        ingame.write_json(out_p, whole)
+        ed2 = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(lib.sb_editor_load_json(ed2, out_p.encode()), 0)
+        self.assertEqual(lib.sb_editor_load_baked(ed2, base_p.encode()), 4)
+        self.assertTrue(lib.sb_editor_adopt_baked(ed2))
+        self.assertEqual([lib.sb_editor_baked_shown(ed2, b) for b in range(4)], [False, True, True, False])
+        self.assertEqual([lib.sb_editor_shape_pristine(ed2, i) for i in range(3)], [False, True, False])
+        owners.clear()
+        lib.sb_live_pool_sync(ed2, 64, ctypes.byref(ops), None)
+        self.assertEqual({o for o in owners.values() if o != 0xFFFF}, {0, 2})  # the moved floor and the new box
+        # changed back (as undo would): shown as baked again
+        whole["shapes"][0]["x"] = 0.0
+        ingame.write_json(out_p, whole)
+        self.assertGreaterEqual(lib.sb_editor_load_json(ed2, out_p.encode()), 0)
+        lib.sb_editor_load_baked(ed2, base_p.encode())
+        lib.sb_editor_adopt_baked(ed2)
+        self.assertTrue(lib.sb_editor_baked_shown(ed2, 0))
+        # a base_stage.json from another launch with no bake map: nothing is editable
+        ingame.write_json(base_p, doc)
+        self.assertEqual(lib.sb_editor_load_baked(ed2, base_p.encode()), -1)
+        self.assertFalse(lib.sb_editor_adopt_baked(ed2))
         _ = ops
 
     def test_in_game_editor_reads_layer_written_by_ingame_py(self):

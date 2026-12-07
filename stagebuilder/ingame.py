@@ -119,16 +119,55 @@ def new_in(layer, doc):
     return out
 
 
+# What the in-game editor writes for a shape (sb_editor_save_json): a baked shape it edited keeps the base's other
+# keys (tint, uvscale, z...), and loses the ones of these it no longer writes.
+GAME_SHAPE_KEYS = ("kind", "solidity", "texture", "x", "y", "w", "h", "points", "rot", "depth", "ledges", "mirror",
+                   "behaviour")
+# Kept with the launched stage (base_stage.json) and in a layer that holds the whole stage.
+BAKE_KEYS = ("bake_id", "bake_map", "bake_static", "bake_movers")
+
+
+def is_whole(layer, base):
+    """Whether the layer holds the launched stage's shapes and objects as well (the in-game editor edits baked
+    shapes: it writes the launch's bake_id and tags each baked shape with "baked": its index in base)."""
+    return bool(isinstance(layer, dict) and isinstance(base, dict) and base.get("bake_id")
+                and layer.get("bake_id") == base.get("bake_id"))
+
+
+def _untag(it):
+    if isinstance(it, dict) and "baked" in it:
+        it = {k: v for k, v in it.items() if k != "baked"}
+    return it
+
+
 def merge(base, layer):
     """The stage with the in-game layer added: base's settings, base's things, then the layer's new things.
-    With no base, the layer is the whole stage."""
+    With no base, the layer is the whole stage. A layer that holds the whole stage (is_whole) gives the shapes
+    and objects as they are now: baked shapes deleted or changed in the game are deleted or changed here."""
     if not base:
-        return dict(layer or {})
-    out = json.loads(json.dumps(base))
+        return {k: ([_untag(e) for e in v] if k in PLACED else v) for k, v in (layer or {}).items()
+                if k not in BAKE_KEYS}
+    out = {k: v for k, v in json.loads(json.dumps(base)).items() if k not in BAKE_KEYS}
+    if is_whole(layer, base):
+        shapes = []
+        bshapes = base.get("shapes") or []
+        for it in layer.get("shapes") or []:
+            b = it.get("baked") if isinstance(it, dict) else None
+            if isinstance(b, int) and 0 <= b < len(bshapes) and isinstance(bshapes[b], dict):
+                sh = {k: v for k, v in bshapes[b].items() if k not in GAME_SHAPE_KEYS}
+                sh.update({k: v for k, v in it.items() if k in GAME_SHAPE_KEYS})
+                shapes.append(sh)
+            else:
+                shapes.append(_untag(it))
+        out["shapes"] = shapes
+        out["objects"] = [_untag(o) for o in layer.get("objects") or []]
+        rest = ("props", "items")
+    else:
+        rest = PLACED
     add = new_in(layer, base)
-    for kind in PLACED:
+    for kind in rest:
         if add[kind]:
-            out[kind] = list(out.get(kind) or []) + add[kind]
+            out[kind] = list(out.get(kind) or []) + [_untag(e) for e in add[kind]]
     return out
 
 
@@ -150,9 +189,10 @@ def read_layer_settled(mu_dir, tries=3, wait=0.05):
 
 
 # The native module's feature list (native/stagebuilder/mu_gr_stagebuilder.c, sb_native_features), kept in the
-# game library as plain text. A library without it is from before live saving, ledges and Export.
+# game library as plain text. A library without it is from before live saving, ledges and Export; one without
+# "editbaked" cannot edit the shapes Bake & Launch baked.
 NATIVE_FEATURES = b"SB_NATIVE_FEATURES:"
-NATIVE_NEEDED = ("livesave", "ledges", "export")
+NATIVE_NEEDED = ("livesave", "ledges", "export", "editbaked")
 
 
 def game_dll_features(game_dll):
@@ -183,17 +223,89 @@ def drop_baked(mu_dir, doc):
         return 0
     keep = new_in(layer, doc)
     gone = sum(len(layer.get(k) or []) - len(keep[k]) for k in PLACED)
-    if gone:
+    whole = any(k in layer for k in BAKE_KEYS)
+    if gone or whole:
         for k in PLACED:
             if k in layer:
-                layer[k] = keep[k]
+                layer[k] = [_untag(e) for e in keep[k]]
+        for k in BAKE_KEYS:  # the new launch's stage is baked again: the game takes it from base_stage.json
+            layer.pop(k, None)
         write_json(p, layer)
     return gone
 
 
-def remember_launch(mu_dir, doc):
-    """Keeps the launched stage, for exports from the in-game editor, and takes it out of the layer."""
-    write_json(path(mu_dir, BASE), doc)
+def bake_info(doc, plan):
+    """What the in-game editor needs to edit the launched stage's shapes: where each one was baked (plan's
+    shape_map, stagebuilder/bake.py) and an id for this launch. None if the plan does not say."""
+    sm = (plan or {}).get("shape_map")
+    if not isinstance(sm, list) or len(sm) != len(doc.get("shapes") or []):
+        return None
+    import time
+    return {"bake_id": str(time.time_ns()), "bake_map": sm,
+            "bake_static": len(plan.get("static") or []), "bake_movers": len(plan.get("movers") or [])}
+
+
+def _name(v, names, default):
+    if isinstance(v, bool):
+        return default
+    if isinstance(v, (int, float)) and 0 <= int(v) < len(names):
+        return names[int(v)]
+    return v if isinstance(v, str) else default
+
+
+def explicit_shape(s):
+    """A shape as the in-game editor reads it (sb_editor_load_json takes names and has its own defaults): the
+    stage's defaults filled in, numbers turned into names. Every other key, and x, y and the corners, stay as
+    they are, so the shape still matches the browser's copy."""
+    import stagedoc
+    if not isinstance(s, dict):
+        return s
+    o = dict(s)
+    o["kind"] = _name(s.get("kind", "box"), stagedoc.KINDS, "box")
+    o["solidity"] = _name(s.get("solidity", "solid"), stagedoc.SOLIDITY, "solid")
+    o["texture"] = _name(s.get("texture", "white"), stagedoc.TEXTURES, "white")
+    o.setdefault("x", 0)
+    o.setdefault("y", 0)
+    if o["kind"] != "polygon":
+        o.setdefault("w", 10)
+        o.setdefault("h", 10)
+    if "rot16" in o:
+        o["rot"] = (int(o.pop("rot16")) & 0xFFFF) * 360.0 / 65536.0
+    o.setdefault("rot", 0)
+    b = s.get("behaviour")
+    if isinstance(b, (str, int)) and not isinstance(b, bool):
+        b = {"type": b}
+    if isinstance(b, dict) and "type" in b:
+        b = dict(b, type=_name(b["type"], stagedoc.BEHAVIOURS, "none"))
+        if b["type"] == "none":
+            o.pop("behaviour", None)
+        else:
+            o["behaviour"] = b
+    return o
+
+
+def explicit_object(o):
+    """A flipper or item spawner as the in-game editor reads it: names, not numbers."""
+    import stagedoc
+    if not isinstance(o, dict):
+        return o
+    o = dict(o)
+    o["kind"] = _name(o.get("kind", "flipper"), stagedoc.OBJ_KINDS, "flipper")
+    if "item" in o:
+        o["item"] = _name(o["item"], stagedoc.ITEMS, o["item"])
+    return o
+
+
+def remember_launch(mu_dir, doc, plan=None):
+    """Keeps the launched stage, for exports from the in-game editor and for the in-game editor to edit its
+    shapes, and takes it out of the layer."""
+    base = {k: v for k, v in doc.items() if k not in BAKE_KEYS}
+    info = bake_info(doc, plan)
+    if info:
+        base["shapes"] = [explicit_shape(sh) for sh in doc.get("shapes") or []]
+        base["objects"] = [explicit_object(ob) for ob in doc.get("objects") or []]
+        base.update(info)
+    write_json(path(mu_dir, BASE), base)
     return drop_baked(mu_dir, doc)
 
 

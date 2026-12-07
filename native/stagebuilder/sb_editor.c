@@ -852,8 +852,15 @@ int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
         if (s->behav_kind < SB_BH_CRUMBLE || s->behav_kind > SB_BH_BREAKABLE) continue;
         out[off + 0] = s->behav_kind;
         out[off + 1] = s->behav_cw ? 1u : 0u;
-        put_be16(out + off + 2, SB_ED_SHAPE_KEY(i)); /* group: the host maps pool slots to shapes */
-        put_be16(out + off + 4, SB_ED_SHAPE_KEY(i)); /* joint: the host hides or moves the shape's slots */
+        if (sb_editor_shape_pristine(ed, i)) {
+            /* still drawn by the baked stage: its effect works on the baked group and joint, as baked */
+            const int16_t* ref = ed->baked_ref[s->baked - 1u];
+            put_be16(out + off + 2, ref[0] >= 0 ? (uint16_t)ref[0] : SB_NO_INDEX);
+            put_be16(out + off + 4, ref[2] >= 0 ? (uint16_t)(1 + 2 * ref[2]) : SB_NO_INDEX);
+        } else {
+            put_be16(out + off + 2, SB_ED_SHAPE_KEY(i)); /* group: the host maps pool slots to shapes */
+            put_be16(out + off + 4, SB_ED_SHAPE_KEY(i)); /* joint: the host hides or moves the shape's slots */
+        }
         put_be16(out + off + 6, s->behav_period);
         put_bef32(out + off + 8, s->x);
         put_bef32(out + off + 12, s->y);
@@ -914,6 +921,8 @@ static int save_json_to(const SbEditor* ed, const char* path) {
     }
     fprintf(f, "],\n");
     fprintf(f, "  \"title_card\": %s,\n", d->title_card ? "true" : "false");
+    /* The launch whose baked shapes this file holds as well (stagebuilder/ingame.py is_whole). */
+    if (ed->baked_count && ed->bake_id[0]) fprintf(f, "  \"bake_id\": \"%s\",\n", ed->bake_id);
     if (d->has_cam_dist) {
         fprintf(f, "  \"camera_distance\": [%d, %d],\n", d->cam_dist[0], d->cam_dist[1]);
     }
@@ -950,6 +959,7 @@ static int save_json_to(const SbEditor* ed, const char* path) {
         }
         if (s->flags & SB_SHAPE_LEDGES) fprintf(f, ", \"ledges\": true");
         if (s->flags & SB_SHAPE_MIRROR) fprintf(f, ", \"mirror\": true");
+        if (s->baked && ed->baked_count) fprintf(f, ", \"baked\": %u", (unsigned)(s->baked - 1u));
         if (s->behav_kind > 0 && s->behav_kind < 7u) {
             fprintf(f, ", \"behaviour\": {\"type\": \"%s\"", k_behaviours[s->behav_kind]);
             if (s->behav_period) fprintf(f, ", \"period\": %u", s->behav_period);
@@ -1040,6 +1050,88 @@ static bool json_extract_bool(const char* obj, const char* key, bool* out) {
     return false;
 }
 
+/* One shape's JSON object into s. Returns false when s cannot hold it as written (an unknown name, more corners
+ * than SB_ED_MAX_POLY_PTS, an unknown effect): s then holds the nearest it can. */
+static bool parse_shape(const char* item, SbEdShape* s) {
+    char tmp[32];
+    int idx;
+    bool exact = true;
+    memset(s, 0, sizeof(*s));
+    s->solidity = 1; s->w = 40.0f; s->h = 20.0f;
+    if (json_extract_str(item, "kind", tmp, sizeof(tmp))) {
+        if ((idx = find_name_idx(tmp, k_kinds, 5)) >= 0) s->kind = (uint8_t)idx; else exact = false;
+    }
+    if (json_extract_str(item, "solidity", tmp, sizeof(tmp))) {
+        if ((idx = find_name_idx(tmp, k_solidity, 3)) >= 0) s->solidity = (uint8_t)idx; else exact = false;
+    }
+    if (json_extract_str(item, "texture", tmp, sizeof(tmp))) {
+        if ((idx = find_name_idx(tmp, k_textures, 16)) >= 0) s->texture = (uint8_t)idx; else exact = false;
+    }
+    json_extract_num(item, "x", &s->x);
+    json_extract_num(item, "y", &s->y);
+    json_extract_num(item, "w", &s->w);
+    json_extract_num(item, "h", &s->h);
+    json_extract_num(item, "rot", &s->rot_deg);
+    json_extract_num(item, "depth", &s->depth);
+    if (s->depth != 0.0f && s->depth < SB_ED_DEPTH_MIN) s->depth = SB_ED_DEPTH_MIN;
+    if (s->depth > SB_ED_DEPTH_MAX) s->depth = SB_ED_DEPTH_MAX;
+    bool bval = false;
+    if (json_extract_bool(item, "ledges", &bval) && bval) s->flags |= SB_SHAPE_LEDGES;
+    if (json_extract_bool(item, "mirror", &bval) && bval) s->flags |= SB_SHAPE_MIRROR;
+    if (s->kind == 4) {
+        const char* pts = strstr(item, "\"points\"");
+        if (pts) {
+            const char* q = strchr(pts, '[');
+            if (q) q++;
+            while (q && s->poly_count < SB_ED_MAX_POLY_PTS) {
+                const char* lp = strchr(q, '[');
+                if (!lp) break;
+                float px = 0.0f, py = 0.0f;
+                const char* ep = sb_parse_float(lp + 1, &px);
+                while (ep && (*ep == ' ' || *ep == '\t')) ep++;
+                if (ep && *ep == ',' && sb_parse_float(ep + 1, &py)) {
+                    s->poly_pts[s->poly_count][0] = px;
+                    s->poly_pts[s->poly_count][1] = py;
+                    s->poly_count++;
+                }
+                const char* rp = strchr(lp, ']');
+                if (!rp) break;
+                q = rp + 1;
+                while (*q == ' ' || *q == '\t') q++;
+                if (*q == ']') break;
+                if (s->poly_count == SB_ED_MAX_POLY_PTS) exact = false; /* more corners than a shape holds */
+            }
+        }
+        if (s->poly_count < 3u) exact = false;
+    }
+    const char* bh = strstr(item, "\"behaviour\"");
+    if (bh && json_extract_str(bh, "type", tmp, sizeof(tmp)) && find_name_idx(tmp, k_behaviours, 7) < 0) exact = false;
+    if (bh && json_extract_str(bh, "type", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_behaviours, 7)) >= 0) {
+        s->behav_kind = (uint8_t)idx;
+        float fv = 0.0f;
+        if (json_extract_num(bh, "period", &fv)) s->behav_period = (uint16_t)fv;
+        if (s->behav_kind == SB_BH_MOVE) { json_extract_num(bh, "dx", &s->behav_a); json_extract_num(bh, "dy", &s->behav_b); }
+        else if (s->behav_kind == SB_BH_SPIN) { if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? 1u : 0u; }
+        else if (s->behav_kind == SB_BH_BOUNCE) json_extract_num(bh, "power", &s->behav_a);
+        else if (s->behav_kind == SB_BH_CONVEYOR) json_extract_num(bh, "speed", &s->behav_a);
+    }
+    float bk = 0.0f;
+    if (json_extract_num(item, "baked", &bk) && bk >= 0.0f && bk < (float)SB_ED_MAX_SHAPES) s->baked = (uint8_t)(bk + 1.5f);
+    return exact;
+}
+
+static void parse_object(const char* item, SbEdObject* o) {
+    char tmp[32];
+    int idx;
+    memset(o, 0, sizeof(*o));
+    if (json_extract_str(item, "kind", tmp, sizeof(tmp)) && strcmp(tmp, "item") == 0) o->kind = SB_OBJ_ITEM;
+    if (json_extract_str(item, "item", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_items, SB_ED_MAX_ITEMS)) >= 0) o->item_kind = (uint8_t)idx;
+    float resp = 10.0f;
+    if (json_extract_num(item, "respawn", &resp)) o->period = (uint16_t)(resp * 60.0f + 0.5f);
+    json_extract_num(item, "x", &o->x);
+    json_extract_num(item, "y", &o->y);
+}
+
 int sb_editor_load_json(SbEditor* ed, const char* path) {
     if (!ed || !path) return -1;
     SB_FILE* f = sb_fopen(path, "rb");
@@ -1059,6 +1151,7 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
     if (json_extract_str(buf, "light", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_lights, 8)) >= 0) ed->doc.light = (uint8_t)idx;
     bool tc = true;
     if (json_extract_bool(buf, "title_card", &tc)) ed->doc.title_card = tc ? 1u : 0u;
+    json_extract_str(buf, "bake_id", ed->layer_bake_id, sizeof(ed->layer_bake_id));
 
     const char* shapes_sec = strstr(buf, "\"shapes\"");
     const char* props_sec = strstr(buf, "\"props\"");
@@ -1086,55 +1179,7 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
             item[ilen] = '\0';
 
             SbEdShape* s = &ed->doc.shapes[ed->doc.shape_count++];
-            memset(s, 0, sizeof(*s));
-            s->solidity = 1; s->w = 40.0f; s->h = 20.0f;
-            if (json_extract_str(item, "kind", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_kinds, 5)) >= 0) s->kind = (uint8_t)idx;
-            if (json_extract_str(item, "solidity", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_solidity, 3)) >= 0) s->solidity = (uint8_t)idx;
-            if (json_extract_str(item, "texture", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_textures, 16)) >= 0) s->texture = (uint8_t)idx;
-            json_extract_num(item, "x", &s->x);
-            json_extract_num(item, "y", &s->y);
-            json_extract_num(item, "w", &s->w);
-            json_extract_num(item, "h", &s->h);
-            json_extract_num(item, "rot", &s->rot_deg);
-            json_extract_num(item, "depth", &s->depth);
-            if (s->depth != 0.0f && s->depth < SB_ED_DEPTH_MIN) s->depth = SB_ED_DEPTH_MIN;
-            if (s->depth > SB_ED_DEPTH_MAX) s->depth = SB_ED_DEPTH_MAX;
-            bool bval = false;
-            if (json_extract_bool(item, "ledges", &bval) && bval) s->flags |= SB_SHAPE_LEDGES;
-            if (json_extract_bool(item, "mirror", &bval) && bval) s->flags |= SB_SHAPE_MIRROR;
-            if (s->kind == 4) {
-                const char* pts = strstr(item, "\"points\"");
-                if (pts) {
-                    const char* q = strchr(pts, '[');
-                    if (q) q++;
-                    while (q && s->poly_count < SB_ED_MAX_POLY_PTS) {
-                        const char* lp = strchr(q, '[');
-                        if (!lp) break;
-                        float px = 0.0f, py = 0.0f;
-                        const char* ep = sb_parse_float(lp + 1, &px);
-                        while (ep && (*ep == ' ' || *ep == '\t')) ep++;
-                        if (ep && *ep == ',' && sb_parse_float(ep + 1, &py)) {
-                            s->poly_pts[s->poly_count][0] = px;
-                            s->poly_pts[s->poly_count][1] = py;
-                            s->poly_count++;
-                        }
-                        const char* rp = strchr(lp, ']');
-                        if (!rp) break;
-                        q = rp + 1;
-                        if (*q == ']') break;
-                    }
-                }
-            }
-            const char* bh = strstr(item, "\"behaviour\"");
-            if (bh && json_extract_str(bh, "type", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_behaviours, 7)) >= 0) {
-                s->behav_kind = (uint8_t)idx;
-                float fv = 0.0f;
-                if (json_extract_num(bh, "period", &fv)) s->behav_period = (uint16_t)fv;
-                if (s->behav_kind == SB_BH_MOVE) { json_extract_num(bh, "dx", &s->behav_a); json_extract_num(bh, "dy", &s->behav_b); }
-                else if (s->behav_kind == SB_BH_SPIN) { if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? 1u : 0u; }
-                else if (s->behav_kind == SB_BH_BOUNCE) json_extract_num(bh, "power", &s->behav_a);
-                else if (s->behav_kind == SB_BH_CONVEYOR) json_extract_num(bh, "speed", &s->behav_a);
-            }
+            (void)parse_shape(item, s);
             cur = p + 1;
         }
     }
@@ -1181,14 +1226,7 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
             if (ilen >= sizeof(item)) ilen = sizeof(item) - 1;
             memcpy(item, ob, ilen);
             item[ilen] = '\0';
-            SbEdObject* o = &ed->doc.objects[ed->doc.obj_count++];
-            memset(o, 0, sizeof(*o));
-            if (json_extract_str(item, "kind", tmp, sizeof(tmp)) && strcmp(tmp, "item") == 0) o->kind = SB_OBJ_ITEM;
-            if (json_extract_str(item, "item", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_items, SB_ED_MAX_ITEMS)) >= 0) o->item_kind = (uint8_t)idx;
-            float resp = 10.0f;
-            if (json_extract_num(item, "respawn", &resp)) o->period = (uint16_t)(resp * 60.0f + 0.5f);
-            json_extract_num(item, "x", &o->x);
-            json_extract_num(item, "y", &o->y);
+            parse_object(item, &ed->doc.objects[ed->doc.obj_count++]);
             cur = cl + 1;
         }
     }
@@ -1208,6 +1246,185 @@ int sb_read_text_file(const char* path, char* buf, uint32_t cap) {
 
 int sb_remove_file(const char* path) {
     return path ? sb_remove(path) : -1;
+}
+
+/* ---- the baked stage's shapes ---- */
+
+static bool near2(float a, float b) { return fabsf(a - b) <= 0.011f; } /* the layer file keeps two decimals */
+
+static bool same_shape(const SbEdShape* a, const SbEdShape* b) {
+    if (a->kind != b->kind || a->solidity != b->solidity || a->texture != b->texture || a->flags != b->flags) return false;
+    if (a->behav_kind != b->behav_kind || a->behav_cw != b->behav_cw || a->behav_period != b->behav_period) return false;
+    if (!near2(a->x, b->x) || !near2(a->y, b->y) || !near2(a->depth, b->depth)) return false;
+    if (!near2(a->behav_a, b->behav_a) || !near2(a->behav_b, b->behav_b)) return false;
+    float t = fmodf(a->rot_deg - b->rot_deg, 360.0f);
+    if (t < 0.0f) t += 360.0f;
+    if (t > 0.011f && t < 359.989f) return false;
+    if (a->kind == 4u) {
+        if (a->poly_count != b->poly_count) return false;
+        for (uint8_t k = 0; k < a->poly_count && k < SB_ED_MAX_POLY_PTS; k++)
+            if (!near2(a->poly_pts[k][0], b->poly_pts[k][0]) || !near2(a->poly_pts[k][1], b->poly_pts[k][1])) return false;
+        return true;
+    }
+    return near2(a->w, b->w) && near2(a->h, b->h);
+}
+
+bool sb_editor_shape_pristine(const SbEditor* ed, uint16_t i) {
+    if (!ed || i >= ed->doc.shape_count) return false;
+    const SbEdShape* s = &ed->doc.shapes[i];
+    if (!s->baked || s->baked > ed->baked_count || !ed->baked_ok[s->baked - 1u]) return false;
+    /* the first shape carrying this tag is the baked one; a copy (pasted, mirrored) is a new shape */
+    for (uint16_t j = 0; j < i; j++) if (ed->doc.shapes[j].baked == s->baked) return false;
+    return same_shape(s, &ed->baked[s->baked - 1u]);
+}
+
+bool sb_editor_baked_shown(const SbEditor* ed, uint16_t b) {
+    if (!ed || b >= ed->baked_count) return false;
+    if (!ed->baked_ok[b]) return true; /* never in the editor: always as baked */
+    for (uint16_t i = 0; i < ed->doc.shape_count; i++)
+        if (ed->doc.shapes[i].baked == b + 1u) return sb_editor_shape_pristine(ed, i);
+    return false; /* deleted */
+}
+
+/* The n-th [a, b, c] triple of integers after key (bake_map), or false. */
+static bool json_int_triples(const char* buf, const char* key, int16_t (*out)[3], uint16_t cap, uint16_t* n) {
+    char pat[48];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char* p = strstr(buf, pat);
+    *n = 0;
+    if (!p) return false;
+    p = strchr(p + strlen(pat), '[');
+    if (!p) return false;
+    p++;
+    while (*n < cap) {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ',') p++;
+        if (*p != '[') break;
+        p++;
+        for (int k = 0; k < 3; k++) {
+            float v = 0.0f;
+            while (*p == ' ' || *p == ',') p++;
+            const char* e = sb_parse_float(p, &v);
+            if (!e) return false;
+            out[*n][k] = (int16_t)(v < 0.0f ? -1 : (int)(v + 0.5f));
+            p = e;
+        }
+        p = strchr(p, ']');
+        if (!p) return false;
+        p++;
+        (*n)++;
+    }
+    return true;
+}
+
+int sb_editor_load_baked(SbEditor* ed, const char* path) {
+    if (!ed || !path) return -1;
+    ed->baked_count = 0;
+    ed->bake_id[0] = '\0';
+    SB_FILE* f = sb_fopen(path, "rb");
+    if (!f) return -1;
+    static char buf[65536];
+    size_t nread = sb_fread(buf, 1, sizeof(buf) - 1, f);
+    sb_fclose(f);
+    buf[nread] = '\0';
+    if (nread >= sizeof(buf) - 1) return -1; /* too big to read whole */
+    char id[32] = "";
+    if (!json_extract_str(buf, "bake_id", id, sizeof(id)) || !id[0]) return -1;
+    float fv = 0.0f;
+    if (json_extract_num(buf, "bake_static", &fv)) ed->baked_static = (uint16_t)fv;
+    if (json_extract_num(buf, "bake_movers", &fv)) ed->baked_movers = (uint16_t)fv;
+    uint16_t nmap = 0;
+    if (!json_int_triples(buf, "bake_map", ed->baked_ref, SB_ED_MAX_SHAPES, &nmap)) return -1;
+    const char* sec = strstr(buf, "\"shapes\"");
+    if (!sec) return -1;
+    const char* cur = strchr(sec, '[');
+    uint16_t n = 0;
+    while (cur && *cur) {
+        const char* ob = cur + 1;
+        while (*ob == ' ' || *ob == '\t' || *ob == '\n' || *ob == '\r' || *ob == ',') ob++;
+        if (*ob != '{') break; /* the end of the list */
+        int depth = 0;
+        const char* p = ob;
+        while (*p) {
+            if (*p == '{') depth++;
+            else if (*p == '}') { if (--depth == 0) break; }
+            p++;
+        }
+        if (depth != 0) return -1;
+        if (n >= SB_ED_MAX_SHAPES) return -1; /* more than the editor holds: leave the baked stage alone */
+        char item[2048];
+        size_t ilen = (size_t)(p - ob + 1);
+        bool fits = ilen < sizeof(item);
+        if (!fits) ilen = sizeof(item) - 1;
+        memcpy(item, ob, ilen);
+        item[ilen] = '\0';
+        ed->baked_ok[n] = parse_shape(item, &ed->baked[n]) && fits;
+        ed->baked[n].baked = (uint8_t)(n + 1u);
+        n++;
+        cur = p;
+    }
+    if (n != nmap) return -1;
+    ed->baked_obj_count = 0;
+    const char* osec = strstr(buf, "\"objects\"");
+    const char* oc = osec ? strchr(osec, '[') : NULL;
+    while (oc && ed->baked_obj_count < SB_ED_MAX_OBJECTS) {
+        const char* ob = strchr(oc, '{');
+        const char* close = strchr(oc, ']');
+        if (!ob || (close && close < ob)) break;
+        const char* cl = strchr(ob, '}');
+        if (!cl) break;
+        char item[256];
+        size_t ilen = (size_t)(cl - ob + 1);
+        if (ilen >= sizeof(item)) ilen = sizeof(item) - 1;
+        memcpy(item, ob, ilen);
+        item[ilen] = '\0';
+        parse_object(item, &ed->baked_objects[ed->baked_obj_count++]);
+        oc = cl + 1;
+    }
+    memcpy(ed->bake_id, id, sizeof(ed->bake_id));
+    memset(ed->baked_name, 0, sizeof(ed->baked_name));
+    json_extract_str(buf, "name", ed->baked_name, sizeof(ed->baked_name));
+    bool tc = true;
+    json_extract_bool(buf, "title_card", &tc);
+    ed->baked_title_card = tc ? 1u : 0u;
+    ed->baked_count = n;
+    return n;
+}
+
+bool sb_editor_adopt_baked(SbEditor* ed) {
+    if (!ed || !ed->baked_count) return false;
+    SbEdDoc* d = &ed->doc;
+    if (strcmp(ed->layer_bake_id, ed->bake_id) == 0) {
+        /* written for this launch: it holds the baked shapes as they are now (edited, or deleted) */
+        for (uint16_t i = 0; i < d->shape_count; i++)
+            if (d->shapes[i].baked > ed->baked_count) d->shapes[i].baked = 0;
+        return true;
+    }
+    /* a fresh launch: the layer holds only what the game placed since (any tag is from an older launch) */
+    uint16_t nb = 0;
+    for (uint16_t b = 0; b < ed->baked_count; b++) nb += ed->baked_ok[b] ? 1u : 0u;
+    if ((uint32_t)nb + d->shape_count > SB_ED_MAX_SHAPES) {
+        ed->baked_count = 0; /* no room: the baked stage stays as it is */
+        for (uint16_t i = 0; i < d->shape_count; i++) d->shapes[i].baked = 0;
+        return false;
+    }
+    for (int i = (int)d->shape_count - 1; i >= 0; i--) {
+        d->shapes[i + nb] = d->shapes[i];
+        d->shapes[i + nb].baked = 0;
+    }
+    uint16_t k = 0;
+    for (uint16_t b = 0; b < ed->baked_count; b++) if (ed->baked_ok[b]) d->shapes[k++] = ed->baked[b];
+    d->shape_count = (uint16_t)(d->shape_count + nb);
+    /* its flippers and item spawners too, ahead of the game's own (as many as fit) */
+    uint16_t no = ed->baked_obj_count;
+    if ((uint32_t)no + d->obj_count > SB_ED_MAX_OBJECTS) no = (uint16_t)(SB_ED_MAX_OBJECTS - d->obj_count);
+    for (int i = (int)d->obj_count - 1; i >= 0; i--) d->objects[i + no] = d->objects[i];
+    for (uint16_t j = 0; j < no; j++) d->objects[j] = ed->baked_objects[j];
+    d->obj_count = (uint16_t)(d->obj_count + no);
+    /* the launched stage's name and title card (the editor's table carries them from now on) */
+    if (ed->baked_name[0]) memcpy(d->name, ed->baked_name, sizeof(d->name));
+    d->title_card = ed->baked_title_card;
+    memcpy(ed->layer_bake_id, ed->bake_id, sizeof(ed->layer_bake_id));
+    return true;
 }
 
 int sb_editor_save_slot(const SbEditor* ed, const char* dir, uint32_t slot) {

@@ -196,7 +196,7 @@ def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported
                     return
                 if mu_dir:
                     try:  # the in-game layer keeps only what this stage does not bake; exports start from it
-                        ingame.remember_launch(mu_dir, doc)
+                        ingame.remember_launch(mu_dir, doc, r.get("plan"))
                     except OSError as e:
                         r["warnings"].append(f"could not update the in-game editor's files: {e}")
                 mu_export.launch(melee_exe, iso_path, r["files"], r["plan"].get("host", "battlefield"),
