@@ -148,6 +148,49 @@ class CollisionLayout(unittest.TestCase):
                                         dict(kind="wedge", solidity="above", x=0, y=40, w=10, h=40, rot=180)]))
         self.assertEqual(warn, [])
 
+    def test_top_and_bottom(self):
+        """Solid top and bottom: floors and ceilings, no walls; a slab is a top line and an underside."""
+        plan, warn = bake.plan(doc(shapes=[dict(kind="box", solidity="topbottom", x=0, y=20, w=60, h=10),
+                                           dict(kind="slab", solidity="topbottom", x=0, y=50, w=40, h=4),
+                                           dict(kind="box", x=0, y=-10, w=100, h=20)]))
+        self.assertEqual(warn, [])
+        g, slab = plan["collision"]["groups"][:2]
+        self.assertEqual((g["top"][1], g["bottom"][1], g["right"][1], g["left"][1]), (1, 1, 0, 0))
+        self.assertEqual((slab["top"][1], slab["bottom"][1]), (1, 1))
+        self.check_layout(plan)
+
+    def test_ledges_on_one_way_shapes(self):
+        """Ledges go on platforms, from-above and top-and-bottom floors; a from-below shape gets a short
+        drop-through floor carrying the ledge at each end of its top."""
+        plan, warn = bake.plan(doc(shapes=[
+            dict(kind="box", x=0, y=-10, w=100, h=20),
+            dict(kind="box", solidity="platform", x=0, y=20, w=60, h=10, ledges=True),
+            dict(kind="slab", solidity="above", x=0, y=40, w=40, h=4, ledges=True),
+            dict(kind="box", solidity="topbottom", x=0, y=60, w=40, h=10, ledges=True),
+            dict(kind="box", solidity="below", x=0, y=90, w=40, h=10, ledges=True),
+            dict(kind="slab", solidity="below", x=80, y=90, w=40, h=4, ledges=True),
+            dict(kind="box", solidity="below", x=-80, y=90, w=40, h=10, ledges=True, behaviour=dict(type="spin")),
+            dict(kind="box", solidity="below", x=-80, y=40, w=40, h=10)]))
+        self.assertEqual(warn, [])
+        lines, groups, v = plan["collision"]["lines"], plan["collision"]["groups"], plan["collision"]["vertices"]
+        of = lambda g, sec: [lines[g[sec][0] + k] for k in range(g[sec][1])]
+        self.assertEqual([ln["prop"] for ln in of(groups[1], "top")], [bake.P_DROP | bake.P_LEDGE])
+        self.assertEqual([ln["prop"] for ln in of(groups[2], "top")], [bake.P_LEDGE])
+        self.assertEqual([ln["prop"] for ln in of(groups[3], "top")], [bake.P_LEDGE])
+        self.assertEqual([ln["prop"] for ln in of(groups[3], "bottom")], [bake.P_LEDGE])
+        for gi, top_y, xs in ((4, 95.0, (-20.0, 20.0)), (5, 92.0, (60.0, 100.0))):
+            g = groups[gi]
+            self.assertEqual(g["bottom"][1], 1)
+            stubs = of(g, "top")
+            self.assertEqual([ln["prop"] for ln in stubs], [bake.P_LEDGE | bake.P_DROP] * 2)
+            ends = sorted((v[ln["v1"]], v[ln["v2"]]) for ln in stubs)
+            self.assertEqual([(round(a[0], 4), round(b[0], 4)) for a, b in ends], [(xs[0], xs[0] + 1), (xs[1] - 1, xs[1])])
+            self.assertTrue(all(abs(p[1] - top_y) < 1e-4 for e in ends for p in e))
+        spin = groups[plan["movers"][0]["groups"][0]]
+        self.assertEqual(sorted(ln["phys"] for ln in of(spin, "dynamic")), [bake.TOP | bake.DYN] * 2 + [bake.BOTTOM | bake.DYN])
+        self.assertEqual(groups[7]["top"][1], 0)  # no ledges: no stubs
+        self.check_layout(plan)
+
     def test_one_way_round_trips(self):
         d = doc(shapes=[dict(kind="box", solidity="above", w=10, h=10), dict(kind="box", solidity="below", w=10, h=10)])
         back = stagedoc.unpack(stagedoc.pack(d))

@@ -73,9 +73,9 @@ typedef enum SbMenuPage {
 
 /* A shape's solidity (stagedoc SOLIDITY order). Platform and the two "from" kinds are one-way: a platform and
  * "from above" collide on their floor-facing edges only (a platform can be dropped through, "from above" can't),
- * "from below" on its ceiling-facing edges only. */
+ * "from below" on its ceiling-facing edges only. "Top and bottom" collides on both, never on its walls. */
 typedef enum SbSolidity {
-    SB_SOLID_DECO = 0, SB_SOLID_FULL = 1, SB_SOLID_PLATFORM = 2, SB_SOLID_ABOVE = 3, SB_SOLID_BELOW = 4,
+    SB_SOLID_DECO = 0, SB_SOLID_FULL = 1, SB_SOLID_PLATFORM = 2, SB_SOLID_ABOVE = 3, SB_SOLID_BELOW = 4, SB_SOLID_TOPBOTTOM = 5,
     SB_SOLIDITY_COUNT
 } SbSolidity;
 

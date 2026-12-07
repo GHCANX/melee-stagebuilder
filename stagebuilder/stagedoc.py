@@ -31,9 +31,10 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
                                   2 circle (16-gon), 3 slab (thin platform; collision on its top)
                  +01 solidity u8  0 decoration, 1 solid, 2 drop-through platform (top only), 3 solid from above (lands on
                                   top, passes through from below, no drop-through), 4 solid from below (blocks
-                                  from beneath, passes through from above)
+                                  from beneath, passes through from above), 5 solid top and bottom (floors and
+                                  ceilings, no walls)
                  +02 texture u8   0..15 (TEXTURES)
-                 +03 flags u8     bit0 ledges at exposed corners, bit1 mirror (wedge: ramp rises to the left)
+                 +03 flags u8     bit0 ledges at the ends of its floors (any solid type), bit1 mirror (wedge: ramp rises to the left)
                  +04 x, y         centre (f32)
                  +0C w, h         size (f32, > 0)
                  +14 rot s16      rotation, 1/65536 turn, counter-clockwise
@@ -101,7 +102,7 @@ POLY_OFF, POLY_SIZE, MAX_POLY, POLY_MAXV, POLY_UNIT = 0xAB0, 44, 8, 10, 16384
 END_USED = 0xCA0
 
 KINDS = ["box", "wedge", "circle", "slab", "polygon"]
-SOLIDITY = ["deco", "solid", "platform", "above", "below"]
+SOLIDITY = ["deco", "solid", "platform", "above", "below", "topbottom"]
 TEXTURES = ["grass", "dirt", "stone", "brick", "wood", "metal", "ice", "lava",
             "sand", "checker", "white", "water", "tile", "grate", "cloud", "space"]
 BACKGROUNDS = ["sky", "space", "sunset"]
@@ -456,7 +457,7 @@ def validate(b):
     """Warnings (list of str) for a packed doc that would still load, plus DocError if it would not."""
     d = normalize(unpack(b))
     warn = []
-    floors = [s for s in d["shapes"] if s["solidity"] in (1, 2, 3)]
+    floors = [s for s in d["shapes"] if s["solidity"] in (1, 2, 3, 5)]
     if not floors:
         warn.append("no solid or platform shape: fighters will fall")
     for i, p in enumerate(d["props"]):

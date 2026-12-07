@@ -113,7 +113,7 @@ static const char* sb_parse_float(const char* p, float* out) {
 }
 
 static const char* const k_kinds[] = { "box", "wedge", "circle", "slab", "polygon" };
-static const char* const k_solidity[] = { "deco", "solid", "platform", "above", "below" };
+static const char* const k_solidity[] = { "deco", "solid", "platform", "above", "below", "topbottom" };
 static const char* const k_textures[] = {
     "grass", "dirt", "stone", "brick", "wood", "metal", "ice", "lava",
     "sand", "checker", "white", "water", "tile", "grate", "cloud", "space"
@@ -1446,7 +1446,8 @@ static const char* const k_tool_names[] = {
     "Box", "Wedge", "Circle", "Slab", "Polygon", "Prop", "Flipper", "Item Spawner", "Item Point"
 };
 static const char* const k_kind_names[] = { "Box", "Wedge", "Circle", "Slab", "Polygon" };
-static const char* const k_solidity_names[] = { "Decoration", "Solid", "Platform", "Solid from above", "Solid from below" };
+static const char* const k_solidity_names[] = { "Decoration", "Solid", "Platform", "Solid from above", "Solid from below",
+                                                     "Top and bottom" };
 static const char* const k_texture_names[] = {
     "Grass", "Dirt", "Stone", "Brick", "Wood", "Metal", "Ice", "Lava",
     "Sand", "Checker", "White", "Water", "Tile", "Grate", "Cloud", "Space"
@@ -1542,13 +1543,13 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
         snprintf(h->title, sizeof(h->title), "P%u  %s %d: %.0f x %.0f, %.0f deep, turned %.0f", P,
                  k_kind_names[s->kind % 5u], pl->sel_index + 1, s->w, s->h,
                  s->depth > 0.0f ? s->depth : SB_ED_DEFAULT_DEPTH, s->rot_deg);
-        const char* ledges = !(s->flags & SB_SHAPE_LEDGES) ? "Off" : (s->solidity == 1u ? "On" : "On, needs Solid");
+        const char* ledges = !(s->flags & SB_SHAPE_LEDGES) ? "Off" : (s->solidity != SB_SOLID_DECO ? "On" : "On, no effect");
         if (pl->held & SB_BTN_DUP) {
             /* The D-Pad Up layer: what D-Pad Up and another button do to the shape. */
             hud_put(h, 0, 0, G(CSTICK), 0, 0, ANY, "Depth: %.0f", s->depth > 0.0f ? s->depth : SB_ED_DEFAULT_DEPTH);
             hud_put(h, 0, 1, G(X), 0, 0, ANY, "Ledges: %s", ledges);
             hud_put(h, 1, 0, 0, 0, 0, ANY, "  Ledges: grab the ends");
-            hud_put(h, 1, 1, 0, 0, 0, ANY, "  of a Solid shape's top");
+            hud_put(h, 1, 1, 0, 0, 0, ANY, "  of the shape's top");
             hud_put(h, 4, 0, G(DUP), 0, 0, ANY, "Let go: back");
             hud_put(h, 4, 1, G(L), G(R), G(DUP), HOLD, "Playtest");
             return true;

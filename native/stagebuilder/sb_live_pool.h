@@ -32,13 +32,14 @@ typedef struct SbLivePoolOps {
      * polygons use one while any is free, so their edges join as one linked loop; otherwise edge bars. */
     void (*set_outline)(void* ctx, uint8_t idx, const float* xy, uint8_t m, uint16_t shape, bool visible);
     /* Whether the lines of box slot idx (outline = false) or outline loop idx (outline = true) are ledges: true for
-     * the slots and loop of a Solid shape with ledges on (SB_SHAPE_LEDGES), false for everything else, unused
+     * the slots and loop of a solid shape of any type with ledges on (SB_SHAPE_LEDGES), and the ledge stubs of a
+     * "solid from below" one, false for everything else, unused
      * slots included. As baked (stagebuilder/bake.py), every line of the shape is marked; the game grabs at the
      * ends of the floors among them. */
     void (*set_ledges)(void* ctx, bool outline, uint16_t idx, bool ledges);
     /* Which of the lines of box slot idx (outline = false) or outline loop idx (outline = true) collide, as an
      * SbSolidity: SB_SOLID_FULL every line; SB_SOLID_PLATFORM the floors only, which can be dropped through;
-     * SB_SOLID_ABOVE the floors only, no drop-through; SB_SOLID_BELOW the ceilings only. Floor or ceiling is the
+     * SB_SOLID_ABOVE the floors only, no drop-through; SB_SOLID_BELOW the ceilings only; SB_SOLID_TOPBOTTOM floors and ceilings. Floor or ceiling is the
      * line's direction as the game sorts it (stagebuilder/bake.py line_kind), so it follows a turning slot.
      * Unused slots and loops get SB_SOLID_FULL. Set together with set_ledges. */
     void (*set_one_way)(void* ctx, bool outline, uint16_t idx, uint8_t solidity);

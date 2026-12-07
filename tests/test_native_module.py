@@ -908,8 +908,9 @@ class NativeModuleTests(unittest.TestCase):
             step(sy=1.0)
         step(pressed=SB_BTN_A)  # a box, selected
         self.assertNotIn("ledges", saved()["shapes"][1])
-        for _ in range(5):
-            step(pressed=SB_BTN_X)  # X alone cycles the type: platform, from above, from below, decoration, solid
+        for _ in range(6):
+            step(pressed=SB_BTN_X)  # X alone cycles the type: platform, from above, from below, top and bottom,
+            # decoration, solid
         self.assertNotIn("ledges", saved()["shapes"][1])
         self.assertIn("Depth, Ledges: Off", hud_labels())
         step(held=SB_BTN_DUP, pressed=SB_BTN_X)
@@ -1121,19 +1122,65 @@ class NativeModuleTests(unittest.TestCase):
         self.assertAlmostEqual(bars[slots(3)[0]][4] % math.pi, 0.0, places=4)
         self.assertEqual(modes[(False, slots(3)[0])], 4)
 
-        # X cycles through all five types
+        # X cycles through all six types
         def step(held=0, pressed=0):
             self.lib.sb_editor_step(ed, ctypes.byref(SbEditorInput(0.0, 0.0, 0.0, 0.0, held, pressed)))
         self.lib.sb_editor_init(ed, b"Cycle")
         step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
         step(pressed=SB_BTN_A)  # a box at the cursor, selected
         seen = []
-        for _ in range(5):
+        for _ in range(6):
             step(pressed=SB_BTN_X)
             self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode("utf-8")), 0)
             with open(out, encoding="utf-8") as f:
                 seen.append(json.load(f)["shapes"][-1]["solidity"])
-        self.assertEqual(seen, ["platform", "above", "below", "deco", "solid"])
+        self.assertEqual(seen, ["platform", "above", "below", "topbottom", "deco", "solid"])
+
+    def test_ledges_on_every_solid_type_in_game(self):
+        """Ledges work on platforms, from-above, from-below and top-and-bottom shapes: their slots are marked as
+        ledges, and a from-below shape (which has no floor) gets a short drop-through floor at each top corner
+        carrying the ledge. Top and bottom collides on floors and ceilings."""
+        layer = {"name": "Ledges", "shapes": [
+            {"kind": "box", "solidity": "platform", "texture": "wood", "x": 0.0, "y": 0.0, "w": 40.0, "h": 6.0, "ledges": True},
+            {"kind": "box", "solidity": "above", "texture": "wood", "x": 0.0, "y": 30.0, "w": 40.0, "h": 6.0, "ledges": True},
+            {"kind": "box", "solidity": "topbottom", "texture": "wood", "x": 0.0, "y": 60.0, "w": 40.0, "h": 6.0, "ledges": True},
+            {"kind": "box", "solidity": "below", "texture": "wood", "x": 0.0, "y": 90.0, "w": 40.0, "h": 6.0, "ledges": True},
+            {"kind": "box", "solidity": "below", "texture": "wood", "x": 80.0, "y": 90.0, "w": 40.0, "h": 6.0}]}
+        p = os.path.join(self.tmp, "ledges_all.json")
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(layer, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Ledges")
+        self.assertEqual(self.lib.sb_editor_load_json(ed, p.encode("utf-8")), 5)
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        owners, modes, ledges, boxes = {}, {}, {}, {}
+        F = SbLivePoolOps._fields_
+        ops = SbLivePoolOps(F[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, w, h, r)) if v else None),
+                            F[1][1](lambda *a: None), F[2][1](lambda *a: None),
+                            F[3][1](lambda *a: None), F[4][1](lambda *a: None),
+                            F[5][1](lambda c, i, shape: owners.__setitem__(i, shape)), F[6][1](lambda *a: None),
+                            F[7][1](lambda *a: None),
+                            F[8][1](lambda c, outline, i, on: ledges.__setitem__((bool(outline), i), bool(on))),
+                            F[9][1](lambda c, outline, i, m: modes.__setitem__((bool(outline), i), m)))
+        live = SbPoolLive()
+        live.outlines, live.outline_verts = 6, 16
+        nt = ctypes.c_uint16(0)
+        self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+        slots = lambda shape: sorted(i for i, o in owners.items() if o == shape)
+        for shape, mode in ((0, 2), (1, 3), (2, 5)):
+            self.assertEqual(len(slots(shape)), 1)
+            self.assertEqual((modes[(False, slots(shape)[0])], ledges[(False, slots(shape)[0])]), (mode, True))
+        body, *stubs = slots(3)
+        self.assertEqual((modes[(False, body)], len(stubs)), (4, 2))
+        for st, corner in zip(stubs, (-20.0, 20.0)):
+            x, y, w, h, r = boxes[st]
+            self.assertEqual((modes[(False, st)], ledges[(False, st)]), (2, True))  # drop-through, ledges
+            self.assertAlmostEqual(y + h / 2, 93.0, places=4)  # its top face on the shape's top
+            self.assertAlmostEqual(abs(x - corner), 0.5, places=4)  # 1 long, from the corner inward
+            self.assertAlmostEqual(w, 1.0, places=4)
+        self.assertEqual(len(slots(4)), 1)  # no ledges: no stubs
 
     def test_live_pool_drops_doubled_back_polygon_corners(self):
         """A polygon whose outline doubles back over itself (a zero-area spike) gets no overlapping edge bars."""
