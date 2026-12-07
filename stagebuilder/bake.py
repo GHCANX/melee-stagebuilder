@@ -180,8 +180,8 @@ class Collision:
         self.groups = []                                   # each: dict(verts=[(x, y)], lines=[(a, b, kind, prop, mat, next, prev)])
 
     def add_loop(self, pts, prop, mat, dynamic, only_floor=False, only_kind=None):
-        """A closed clockwise loop (or, with only_kind TOP or BOTTOM, the chains of its floor-facing or
-        ceiling-facing edges; only_floor is only_kind=TOP). A dynamic chain keeps the rest pose's edges."""
+        """A closed clockwise loop (or, with only_kind a mask of TOP and/or BOTTOM, the chains of its floor-facing
+        and/or ceiling-facing edges; only_floor is only_kind=TOP). A dynamic chain keeps the rest pose's edges."""
         if only_floor:
             only_kind = TOP
         clean = []
@@ -198,13 +198,13 @@ class Collision:
         kinds = [line_kind(pts[(i + 1) % n][0] - pts[i][0], pts[(i + 1) % n][1] - pts[i][1]) for i in range(n)]
         lines = []
         if only_kind is not None:
-            keep = [i for i in range(n) if kinds[i] == only_kind]
+            keep = [i for i in range(n) if kinds[i] & only_kind]
             if not keep:
                 return None
             for i in keep:
                 prv = (i - 1) % n if (i - 1) % n in keep else None
                 nxt = (i + 1) % n if (i + 1) % n in keep else None
-                lines.append([i, (i + 1) % n, only_kind | (DYN if dynamic else 0), prop, mat, prv, nxt])
+                lines.append([i, (i + 1) % n, kinds[i] | (DYN if dynamic else 0), prop, mat, prv, nxt])
             remap = {i: j for j, i in enumerate(keep)}
             for ln in lines:
                 ln[5] = remap.get(ln[5]) if ln[5] is not None else None
@@ -227,6 +227,14 @@ class Collision:
             lines.append([1, 0, kb | (DYN if dynamic else 0), prop_bottom, mat, 0, 0])
         self.groups.append(dict(verts=[a, b], lines=lines, dynamic=dynamic))
         return len(self.groups) - 1
+
+    def add_segments(self, group, segs, kind, prop, mat, dynamic):
+        """Unlinked lines a -> b added to an existing group (so they move with it)."""
+        g = self.groups[group]
+        for a, b in segs:
+            v = len(g["verts"])
+            g["verts"].extend([a, b])
+            g["lines"].append([v, v + 1, kind | (DYN if dynamic else 0), prop, mat, None, None])
 
     def line_count(self):
         return sum(len(g["lines"]) for g in self.groups)
@@ -349,39 +357,54 @@ def plan(doc, native=False):
                         f"run; baked as a static shape (pass --native to bake for the native Stage Builder module)")
             bty = "none"
         outline = world_outline(s)
-        solid = s["solidity"]                              # 0 deco, 1 solid, 2 platform, 3 from above, 4 from below
+        solid = s["solidity"]                  # 0 deco, 1 solid, 2 platform, 3 from above, 4 from below, 5 top and bottom
         mat = TEX_MATERIAL[s["texture"]]
         # Animated movers (move/spin) AND native crumble/breakable shapes get a joint pair under map gobj 6.
         needs_joint = bty in ("move", "spin") or (native and bty in NATIVE_JOINT_BEHAVIOURS)
         dynamic = needs_joint
-        prop = P_LEDGE if (solid == 1 and s["flags"] & stagedoc.FLAG_LEDGES) else 0
+        # Ledges on any solid type: the game grabs at the ends of a floor chain whose lines carry the ledge bit.
+        ledges = bool(solid and s["flags"] & stagedoc.FLAG_LEDGES)
+        prop = P_LEDGE if ledges else 0
         group = None
         if solid:
             if s["kind"] == 3:                             # slab: collision on its top edge
                 a, b = _slab_top(outline)
                 if solid == 2:
-                    group = coll.add_slab(a, b, P_DROP | (P_FLOOR_ONLY if dynamic else 0), None, mat, dynamic)
+                    group = coll.add_slab(a, b, prop | P_DROP | (P_FLOOR_ONLY if dynamic else 0), None, mat, dynamic)
                 elif solid == 3:                           # the top line alone, no drop-through
-                    group = coll.add_slab(a, b, 0, None, mat, dynamic)
+                    group = coll.add_slab(a, b, prop, None, mat, dynamic)
                 elif solid == 4:                           # the underside alone: a ceiling
                     group = coll.add_slab(b, a, 0, None, mat, dynamic)
-                else:
+                    if ledges:
+                        coll.add_segments(group, ledge_stubs([(a, b)]), TOP, P_LEDGE | P_DROP, mat, dynamic)
+                else:                                      # solid, or solid top and bottom: top line and underside
                     group = coll.add_slab(a, b, prop, 0, mat, dynamic)
             elif solid == 2:
                 if dynamic:                                # rotating/moving: whole loop, solid only while a floor
-                    group = coll.add_loop(outline, P_DROP | P_FLOOR_ONLY, mat, True)
+                    group = coll.add_loop(outline, prop | P_DROP | P_FLOOR_ONLY, mat, True)
                 else:
-                    group = coll.add_loop(outline, P_DROP, mat, False, only_floor=True)
+                    group = coll.add_loop(outline, prop | P_DROP, mat, False, only_floor=True)
                     if group is None:
                         warn.append(f"shapes[{i}]: platform has no floor-facing edge; no collision")
+            elif solid == 5:                               # solid top and bottom: floors and ceilings, no walls
+                group = coll.add_loop(outline, prop, mat, dynamic, only_kind=TOP | BOTTOM)
+                if group is None:
+                    warn.append(f"shapes[{i}]: no floor- or ceiling-facing edge; no collision")
             elif solid in (3, 4):
                 # One-way: only the floor-facing (from above) or ceiling-facing (from below) edges. Melee only
                 # lands on a floor when falling and only bumps a ceiling when rising, so each is passable from
                 # the other side. No drop-through flag (the game forces it on floor-only dynamic lines, so a
                 # mover keeps its rest pose's edges instead; on a spinning shape the one-way side turns with it).
-                group = coll.add_loop(outline, 0, mat, dynamic, only_kind=TOP if solid == 3 else BOTTOM)
+                group = coll.add_loop(outline, prop if solid == 3 else 0, mat, dynamic,
+                                      only_kind=TOP if solid == 3 else BOTTOM)
                 if group is None:
                     warn.append(f"shapes[{i}]: no {'floor' if solid == 3 else 'ceiling'}-facing edge; no collision")
+                elif solid == 4 and ledges:
+                    # A ledge is the end of a floor, and this shape has none: a short drop-through floor at each
+                    # end of its top (where its floors would be) carries the ledge.
+                    stubs = ledge_stubs(floor_chains(outline))
+                    if stubs:
+                        coll.add_segments(group, stubs, TOP, P_LEDGE | P_DROP, mat, dynamic)
             else:
                 group = coll.add_loop(outline, prop, mat, dynamic)
         b = s["behaviour"]
@@ -495,6 +518,44 @@ def plan(doc, native=False):
             title_card=bool(doc.get("title_card", True)),
         )
     return out, warn
+
+
+LEDGE_STUB = 1.0  # length of the ledge-only floor at each top corner of a "solid from below" shape
+
+
+def floor_chains(outline):
+    """A clockwise outline's runs of floor-facing edges -> [(left end, right end)] (first and last corner)."""
+    n = len(outline)
+    top = [line_kind(outline[(i + 1) % n][0] - outline[i][0], outline[(i + 1) % n][1] - outline[i][1]) == TOP
+           and math.hypot(outline[(i + 1) % n][0] - outline[i][0], outline[(i + 1) % n][1] - outline[i][1]) >= 1e-4
+           for i in range(n)]
+    if all(top) or not any(top):
+        return []
+    start = next(i for i in range(n) if top[i] and not top[i - 1])
+    chains = []
+    for k in range(n):
+        i = (start + k) % n
+        if top[i] and not top[i - 1]:
+            chains.append([i, i])
+        elif top[i]:
+            chains[-1][1] = i
+    return [(outline[a], outline[(b + 1) % n]) for a, b in chains]
+
+
+def ledge_stubs(chains):
+    """Ledge-only floor lines at both ends of each chain: from its left end inward, and inward to its right end.
+    Each runs along the chain's straight line from end to end, at most LEDGE_STUB long."""
+    segs = []
+    for a, b in chains:
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        d = math.hypot(dx, dy)
+        if d < 1e-3:
+            continue
+        L = min(LEDGE_STUB, d / 2)
+        ux, uy = dx / d * L, dy / d * L
+        segs.append((a, (a[0] + ux, a[1] + uy)))
+        segs.append(((b[0] - ux, b[1] - uy), b))
+    return segs
 
 
 def _slab_top(outline):

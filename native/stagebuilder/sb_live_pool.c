@@ -29,7 +29,7 @@ typedef struct PoolWriter {
     uint16_t owner;  /* shape index of the slots being written (SB_POOL_NO_OWNER: drafts, markers) */
     float z, depth;  /* the shape's depth offset and depth (towards / away from the camera) */
     uint8_t outline_cap, outline_used, outline_verts;
-    bool ledges;     /* the shape being written is Solid with ledges on */
+    bool ledges;     /* the shape being written is solid (any type) with ledges on */
     uint8_t solidity; /* SbSolidity of the shape being written (SB_SOLID_FULL for drafts and markers) */
 } PoolWriter;
 
@@ -49,6 +49,7 @@ static uint8_t edge_kind(float ax, float ay, float bx, float by) {
 static bool edge_collides(uint8_t solidity, uint8_t kind) {
     if (solidity == SB_SOLID_PLATFORM || solidity == SB_SOLID_ABOVE) return kind == 1u;
     if (solidity == SB_SOLID_BELOW) return kind == 2u;
+    if (solidity == SB_SOLID_TOPBOTTOM) return kind == 1u || kind == 2u;
     return true;
 }
 
@@ -273,6 +274,62 @@ static bool put_outline_loop(PoolWriter* pw, const float pts[][2], uint8_t n) {
     return true;
 }
 
+/* A "solid from below" shape has no floor, and a ledge is the end of a floor: as baked (bake.py ledge_stubs), a
+ * short drop-through floor at both ends of each run of floor-facing edges carries the ledge. Each is a thin box
+ * slot under the run's straight line, its top face on it, colliding as a platform with ledges. */
+#define SB_POOL_LEDGE_STUB 1.0f
+#define SB_POOL_LEDGE_STUB_THICK 1.0f
+
+static void put_stub(PoolWriter* pw, float ax, float ay, float bx, float by) {
+    float dx = bx - ax, dy = by - ay, len = sqrtf(dx * dx + dy * dy);
+    if (len < 1e-3f) return;
+    float t = SB_POOL_LEDGE_STUB_THICK, nx = -dy / len, ny = dx / len; /* up: left of a left-to-right floor */
+    put_block(pw, (ax + bx) * 0.5f - nx * t * 0.5f, (ay + by) * 0.5f - ny * t * 0.5f, len, t, atan2f(dy, dx), true);
+}
+
+static void put_ledge_stubs(PoolWriter* pw, const float pts[][2], uint8_t n) {
+    if (n < 3u || n > SB_ED_MAX_POLY_PTS) return;
+    float area = 0.0f;
+    for (uint8_t i = 0; i < n; i++) {
+        uint8_t j = (uint8_t)((i + 1u) % n);
+        area += pts[i][0] * pts[j][1] - pts[j][0] * pts[i][1];
+    }
+    float cw[SB_ED_MAX_POLY_PTS][2];
+    bool top[SB_ED_MAX_POLY_PTS];
+    for (uint8_t i = 0; i < n; i++) {
+        uint8_t k = area > 0.0f ? (uint8_t)(n - 1u - i) : i;
+        cw[i][0] = pts[k][0];
+        cw[i][1] = pts[k][1];
+    }
+    uint8_t ntop = 0;
+    for (uint8_t i = 0; i < n; i++) {
+        uint8_t j = (uint8_t)((i + 1u) % n);
+        float dx = cw[j][0] - cw[i][0], dy = cw[j][1] - cw[i][1];
+        top[i] = dx * dx + dy * dy >= 1e-8f && edge_kind(cw[i][0], cw[i][1], cw[j][0], cw[j][1]) == 1u;
+        ntop += top[i] ? 1u : 0u;
+    }
+    if (ntop == 0u || ntop == n) return;
+    uint8_t saved_sol = pw->solidity;
+    bool saved_ledges = pw->ledges;
+    pw->solidity = (uint8_t)SB_SOLID_PLATFORM;
+    pw->ledges = true;
+    for (uint8_t i = 0; i < n; i++) {
+        if (!top[i] || top[(i + n - 1u) % n]) continue; /* i starts a run */
+        uint8_t e = i;
+        while (top[(e + 1u) % n]) e = (uint8_t)((e + 1u) % n);
+        const float* a = cw[i];
+        const float* b = cw[(e + 1u) % n];
+        float dx = b[0] - a[0], dy = b[1] - a[1], d = sqrtf(dx * dx + dy * dy);
+        if (d < 1e-3f) continue;
+        float L = d * 0.5f < SB_POOL_LEDGE_STUB ? d * 0.5f : SB_POOL_LEDGE_STUB;
+        float ux = dx / d * L, uy = dy / d * L;
+        put_stub(pw, a[0], a[1], a[0] + ux, a[1] + uy);
+        put_stub(pw, b[0] - ux, b[1] - uy, b[0], b[1]);
+    }
+    pw->solidity = saved_sol;
+    pw->ledges = saved_ledges;
+}
+
 /* Where a move/spin shape is at this frame of playtest (bake.py / Bake.cs MoverAnim). */
 static void animate(const SbEdShape* s, uint32_t frame, float* x, float* y, float* rot) {
     if (s->behav_kind == SB_BH_MOVE) {
@@ -296,7 +353,7 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
     float c = cosf(rot), sn = sinf(rot);
     bool solid = s->solidity != SB_SOLID_DECO;
     bool coll = live && solid;
-    pw->ledges = s->solidity == SB_SOLID_FULL && (s->flags & SB_SHAPE_LEDGES) != 0u;
+    pw->ledges = solid && (s->flags & SB_SHAPE_LEDGES) != 0u;
     pw->solidity = s->solidity < SB_SOLIDITY_COUNT ? s->solidity : (uint8_t)SB_SOLID_FULL;
     float local[SB_ED_MAX_POLY_PTS][2];
     uint8_t n = 0;
@@ -322,6 +379,16 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
         n = 16;
     } else if (solid || pw->tri_cap == 0u) {
         put_block(pw, sx, sy, s->w, s->h, rot, coll);
+        if (coll && pw->solidity == SB_SOLID_BELOW && pw->ledges) {
+            float hw = s->w * 0.5f, hh = s->h * 0.5f;
+            float box[4][2] = { { -hw, hh }, { hw, hh }, { hw, -hh }, { -hw, -hh } }; /* clockwise */
+            float wb[4][2];
+            for (uint8_t i = 0; i < 4u; i++) {
+                wb[i][0] = sx + box[i][0] * c - box[i][1] * sn;
+                wb[i][1] = sy + box[i][0] * sn + box[i][1] * c;
+            }
+            put_ledge_stubs(pw, wb, 4u);
+        }
         return;
     } else { /* decoration box or slab: filled, no collision */
         float hw = s->w * 0.5f, hh = s->h * 0.5f;
@@ -337,8 +404,9 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
         world[i][1] = sy + local[i][0] * sn + local[i][1] * c;
     }
     put_fill(pw, world, n);
-    if (solid && pw->tri_cap > 0u && put_outline_loop(pw, world, n)) return;
-    if (solid || pw->tri_cap == 0u) put_outline_bars(pw, world, n, coll);
+    if (!(solid && pw->tri_cap > 0u && put_outline_loop(pw, world, n)) && (solid || pw->tri_cap == 0u))
+        put_outline_bars(pw, world, n, coll);
+    if (coll && pw->solidity == SB_SOLID_BELOW && pw->ledges) put_ledge_stubs(pw, world, n);
 }
 
 uint16_t sb_live_pool_sync2(const SbEditor* ed, uint16_t box_capacity, uint16_t tri_capacity,

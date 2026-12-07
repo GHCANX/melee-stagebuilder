@@ -119,7 +119,7 @@ typedef struct SbRuntimeCtx {
 
 /* What this module does, as plain text in the game library: stagebuilder/serve.py reads it (ingame.py,
  * game_dll_current) and warns when Bake & Launch would load a library from before these. */
-__attribute__((used)) const char sb_native_features[] = "SB_NATIVE_FEATURES:livesave,ledges,export,oneway,editbaked";
+__attribute__((used)) const char sb_native_features[] = "SB_NATIVE_FEATURES:livesave,ledges,export,oneway,editbaked,topbottom";
 
 /* FNV-1a over the stage the in-game editor holds: the layer is written again only when this changes. */
 static uint32_t sb_doc_hash(const SbEdDoc* d) {
@@ -759,7 +759,7 @@ static void pool_set_one_way(void* ctx, bool outline, uint16_t idx, uint8_t soli
     else rc->slot_solidity[idx] = solidity;
 }
 
-/* One-way pool lines (platform, solid from above, solid from below): every pool line is dynamic, so the game
+/* One-way pool lines (platform, solid from above, solid from below, solid top and bottom): every pool line is dynamic, so the game
  * sorts it into floor / wall / ceiling by its direction on each joint update (mpJointUpdateDynamics) and leaves
  * LINE_FLAG_ENABLED alone. Here, after the sync, each line is switched on or off by the kind it was given, and
  * the drop-through bit set for platforms. A line that turns from floor to wall is caught a frame later. (The
@@ -787,6 +787,7 @@ static void sb_apply_one_way(SbRuntimeCtx* rc) {
                 bool on = true;
                 if (mode == SB_SOLID_PLATFORM || mode == SB_SOLID_ABOVE) on = (kind & CollLine_Floor) != 0u;
                 else if (mode == SB_SOLID_BELOW) on = (kind & CollLine_Ceiling) != 0u;
+                else if (mode == SB_SOLID_TOPBOTTOM) on = (kind & (CollLine_Floor | CollLine_Ceiling)) != 0u;
                 u32 f = on ? (cl->flags | LINE_FLAG_ENABLED) : (cl->flags & ~(u32)LINE_FLAG_ENABLED);
                 if (f != cl->flags) cl->flags = f;
                 bool drop = mode == SB_SOLID_PLATFORM;
