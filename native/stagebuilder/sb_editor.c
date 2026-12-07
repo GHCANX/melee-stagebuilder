@@ -113,7 +113,7 @@ static const char* sb_parse_float(const char* p, float* out) {
 }
 
 static const char* const k_kinds[] = { "box", "wedge", "circle", "slab", "polygon" };
-static const char* const k_solidity[] = { "deco", "solid", "platform" };
+static const char* const k_solidity[] = { "deco", "solid", "platform", "above", "below" };
 static const char* const k_textures[] = {
     "grass", "dirt", "stone", "brick", "wood", "metal", "ice", "lava",
     "sand", "checker", "white", "water", "tile", "grate", "cloud", "space"
@@ -793,7 +793,7 @@ static void step_one_player(SbEditor* ed, uint8_t port, const SbEditorInput* in)
         if (in->pressed & SB_BTN_R) s->rot_deg -= 15.0f;
         /* X cycles the type; with D-Pad Up held it turns the ledges on or off instead. */
         if ((in->pressed & SB_BTN_X) && (in->held & SB_BTN_DUP)) s->flags ^= SB_SHAPE_LEDGES;
-        else if (in->pressed & SB_BTN_X) s->solidity = (uint8_t)((s->solidity + 1u) % 3u);
+        else if (in->pressed & SB_BTN_X) s->solidity = (uint8_t)((s->solidity + 1u) % SB_SOLIDITY_COUNT);
         if (in->pressed & SB_BTN_DDOWN) s->texture = (uint8_t)((s->texture + 1u) % 16u);
         if (in->pressed & SB_BTN_Y) {
             s->behav_kind = (uint8_t)((s->behav_kind + 1u) % 7u);
@@ -932,7 +932,7 @@ static int save_json_to(const SbEditor* ed, const char* path) {
     for (uint16_t i = 0; i < d->shape_count; i++) {
         const SbEdShape* s = &d->shapes[i];
         fprintf(f, "    {\"kind\": \"%s\", \"solidity\": \"%s\", \"texture\": \"%s\", \"x\": %.2f, \"y\": %.2f",
-                k_kinds[s->kind % 5u], k_solidity[s->solidity % 3u], k_textures[s->texture % 16u], s->x, s->y);
+                k_kinds[s->kind % 5u], k_solidity[s->solidity % SB_SOLIDITY_COUNT], k_textures[s->texture % 16u], s->x, s->y);
         if (s->kind == 4) {
             fprintf(f, ", \"points\": [");
             for (uint8_t j = 0; j < s->poly_count; j++) {
@@ -1089,7 +1089,7 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
             memset(s, 0, sizeof(*s));
             s->solidity = 1; s->w = 40.0f; s->h = 20.0f;
             if (json_extract_str(item, "kind", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_kinds, 5)) >= 0) s->kind = (uint8_t)idx;
-            if (json_extract_str(item, "solidity", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_solidity, 3)) >= 0) s->solidity = (uint8_t)idx;
+            if (json_extract_str(item, "solidity", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_solidity, SB_SOLIDITY_COUNT)) >= 0) s->solidity = (uint8_t)idx;
             if (json_extract_str(item, "texture", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_textures, 16)) >= 0) s->texture = (uint8_t)idx;
             json_extract_num(item, "x", &s->x);
             json_extract_num(item, "y", &s->y);
@@ -1229,7 +1229,7 @@ static const char* const k_tool_names[] = {
     "Box", "Wedge", "Circle", "Slab", "Polygon", "Prop", "Flipper", "Item Spawner", "Item Point"
 };
 static const char* const k_kind_names[] = { "Box", "Wedge", "Circle", "Slab", "Polygon" };
-static const char* const k_solidity_names[] = { "Decoration", "Solid", "Platform" };
+static const char* const k_solidity_names[] = { "Decoration", "Solid", "Platform", "Solid from above", "Solid from below" };
 static const char* const k_texture_names[] = {
     "Grass", "Dirt", "Stone", "Brick", "Wood", "Metal", "Ice", "Lava",
     "Sand", "Checker", "White", "Water", "Tile", "Grate", "Cloud", "Space"
@@ -1341,7 +1341,7 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
         if (s->kind == 4) hud_put(h, 1, 0, G(A), 0, 0, ANY, "Corner: drag it");
         else hud_put(h, 1, 0, G(CSTICK), 0, 0, ANY, "Resize");
         hud_put(h, 1, 1, G(L), G(R), 0, ANY, "Turn");
-        hud_put(h, 2, 0, G(X), 0, 0, ANY, "Type: %s", k_solidity_names[s->solidity % 3u]);
+        hud_put(h, 2, 0, G(X), 0, 0, ANY, "Type: %s", k_solidity_names[s->solidity % SB_SOLIDITY_COUNT]);
         hud_put(h, 2, 1, G(DDOWN), 0, 0, ANY, "Texture: %s", k_texture_names[s->texture % 16u]);
         hud_put(h, 3, 0, G(Y), 0, 0, ANY, "Effect: %s", k_effect_names[s->behav_kind % 7u]);
         hud_put(h, 3, 1, G(L), G(X), 0, HOLD, "Mirror");

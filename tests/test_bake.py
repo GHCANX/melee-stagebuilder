@@ -104,6 +104,55 @@ class CollisionLayout(unittest.TestCase):
         top = plan["collision"]["lines"][g["top"][0]]
         self.assertEqual(top["prop"], bake.P_DROP)
 
+    def test_one_way_solidity(self):
+        """Solid from above: floor-facing edges only, no drop-through. Solid from below: ceiling-facing edges only."""
+        plan, warn = bake.plan(doc(shapes=[dict(kind="box", solidity="above", x=0, y=20, w=60, h=10),
+                                           dict(kind="circle", solidity="below", x=0, y=60, w=40, h=20),
+                                           dict(kind="box", x=0, y=-10, w=100, h=20)]))
+        self.assertEqual(warn, [])
+        lines, groups = plan["collision"]["lines"], plan["collision"]["groups"]
+        above, below = groups[0], groups[1]
+        self.assertEqual(above["top"][1], 1)
+        self.assertEqual(sum(above[n][1] for n in ("bottom", "right", "left", "dynamic")), 0)
+        self.assertEqual(lines[above["top"][0]]["prop"], 0)
+        self.assertGreater(below["bottom"][1], 0)
+        self.assertEqual(sum(below[n][1] for n in ("top", "right", "left", "dynamic")), 0)
+        self.assertTrue(all(lines[below["bottom"][0] + k]["prop"] == 0 for k in range(below["bottom"][1])))
+        self.check_layout(plan)
+
+    def test_one_way_slabs_and_movers(self):
+        plan, warn = bake.plan(doc(shapes=[
+            dict(kind="box", x=0, y=-10, w=100, h=20),
+            dict(kind="slab", solidity="above", x=0, y=30, w=40, h=4),
+            dict(kind="slab", solidity="below", x=0, y=60, w=40, h=4),
+            dict(kind="box", solidity="above", x=50, y=40, w=30, h=6, behaviour=dict(type="move", dy=10)),
+            dict(kind="wedge", solidity="below", x=-50, y=40, w=30, h=10, behaviour=dict(type="spin"))]))
+        self.assertEqual(warn, [])
+        lines, groups = plan["collision"]["lines"], plan["collision"]["groups"]
+        self.assertEqual((groups[1]["top"][1], groups[1]["bottom"][1]), (1, 0))
+        self.assertEqual(lines[groups[1]["top"][0]]["prop"], 0)
+        self.assertEqual((groups[2]["top"][1], groups[2]["bottom"][1]), (0, 1))
+        for mv, kind in zip(plan["movers"], (bake.TOP, bake.BOTTOM)):
+            g = groups[mv["groups"][0]]
+            dyn = [lines[g["dynamic"][0] + k] for k in range(g["dynamic"][1])]
+            self.assertEqual([ln["phys"] for ln in dyn], [kind | bake.DYN])
+            self.assertEqual(dyn[0]["prop"], 0)  # no drop-through, and not floor-only (the game would force drop)
+        self.check_layout(plan)
+
+    def test_one_way_without_a_matching_edge_warns(self):
+        # a tall wedge turned upside down: a flat top and two walls, no ceiling
+        _, warn = bake.plan(doc(shapes=[dict(kind="box", x=0, y=-10, w=100, h=20),
+                                        dict(kind="wedge", solidity="below", x=0, y=40, w=10, h=40, rot=180)]))
+        self.assertEqual(warn, ["shapes[1]: no ceiling-facing edge; no collision"])
+        _, warn = bake.plan(doc(shapes=[dict(kind="box", x=0, y=-10, w=100, h=20),
+                                        dict(kind="wedge", solidity="above", x=0, y=40, w=10, h=40, rot=180)]))
+        self.assertEqual(warn, [])
+
+    def test_one_way_round_trips(self):
+        d = doc(shapes=[dict(kind="box", solidity="above", w=10, h=10), dict(kind="box", solidity="below", w=10, h=10)])
+        back = stagedoc.unpack(stagedoc.pack(d))
+        self.assertEqual([s["solidity"] for s in back["shapes"]], ["above", "below"])
+
     def test_slab(self):
         plan, _ = bake.plan(doc(shapes=[dict(kind="slab", solidity="solid", x=0, y=0, w=40, h=4, rot=20),
                                         dict(kind="slab", solidity="platform", x=0, y=40, w=40, h=4)]))

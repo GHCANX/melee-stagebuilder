@@ -152,7 +152,7 @@ def read_layer_settled(mu_dir, tries=3, wait=0.05):
 # The native module's feature list (native/stagebuilder/mu_gr_stagebuilder.c, sb_native_features), kept in the
 # game library as plain text. A library without it is from before live saving, ledges and Export.
 NATIVE_FEATURES = b"SB_NATIVE_FEATURES:"
-NATIVE_NEEDED = ("livesave", "ledges", "export")
+NATIVE_NEEDED = ("livesave", "ledges", "export", "oneway")
 
 
 def game_dll_features(game_dll):

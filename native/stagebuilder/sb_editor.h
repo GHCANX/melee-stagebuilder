@@ -71,12 +71,20 @@ typedef enum SbMenuPage {
     SB_MENU_COUNT = 4,
 } SbMenuPage;
 
+/* A shape's solidity (stagedoc SOLIDITY order). Platform and the two "from" kinds are one-way: a platform and
+ * "from above" collide on their floor-facing edges only (a platform can be dropped through, "from above" can't),
+ * "from below" on its ceiling-facing edges only. */
+typedef enum SbSolidity {
+    SB_SOLID_DECO = 0, SB_SOLID_FULL = 1, SB_SOLID_PLATFORM = 2, SB_SOLID_ABOVE = 3, SB_SOLID_BELOW = 4,
+    SB_SOLIDITY_COUNT
+} SbSolidity;
+
 #define SB_SHAPE_LEDGES 1u  /* solid shapes: ledges can be grabbed at the floor's ends (stagedoc FLAG_LEDGES) */
 #define SB_SHAPE_MIRROR 2u  /* wedge: the ramp rises to the left */
 
 typedef struct SbEdShape {
     uint8_t  kind;       /* 0 box, 1 wedge, 2 circle, 3 slab, 4 polygon */
-    uint8_t  solidity;   /* 0 deco, 1 solid, 2 platform */
+    uint8_t  solidity;   /* SbSolidity */
     uint8_t  texture;    /* 0..15 */
     uint8_t  flags;      /* SB_SHAPE_LEDGES, SB_SHAPE_MIRROR */
     float    x, y, w, h;
