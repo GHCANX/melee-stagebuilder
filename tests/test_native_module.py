@@ -924,11 +924,21 @@ class NativeModuleTests(unittest.TestCase):
         self.assertTrue(ledges[(False, slot)])
         self.assertTrue(ledges[(True, 0)])
         self.assertFalse(ledges[(True, 1)])  # parked loops are not ledges
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "ledges.json.tmp")))  # written aside, then renamed
         self.assertFalse(ledges[(False, 63)])  # nor unused slots
         pts = loops[0]
         floors = [i for i in range(16) if pts[(i + 1) % 16][0] - pts[i][0] > 0
                   and abs(pts[(i + 1) % 16][1] - pts[i][1]) <= 1.7320508 * (pts[(i + 1) % 16][0] - pts[i][0])]
         self.assertEqual(len(floors), 1)  # the ramp is one floor line, ending at the wedge's corners
+        # and off again: D-Pad Up and X on the selected wedge takes its ledges away
+        toggle()
+        step(held=SB_BTN_DUP, pressed=SB_BTN_X)
+        self.assertNotIn("ledges", saved()["shapes"][2])
+        self.assertTrue(saved()["shapes"][1]["ledges"])  # the box keeps its own
+        toggle()
+        sync()
+        self.assertFalse(ledges[(True, 0)])
+        self.assertTrue(ledges[(False, next(i for i, o in owners.items() if o == 1))])
         # the stage menu: Export is its sixth row
         toggle()
         step(held=SB_BTN_Z, pressed=SB_BTN_DUP)

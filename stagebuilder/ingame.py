@@ -3,9 +3,11 @@
 
 The native in-game editor (native/stagebuilder/) keeps its own layer of shapes on top of the baked stage. It
 writes it, as StageDoc JSON, to Mods/StageBuilder/ingame_stage.json in the Melee Unlocked folder (the game's
-working folder) whenever edit mode closes, and reads it again at the next match. This module:
+working folder) while edit mode is open, whenever the stage changes, and reads it again at the next match. This
+module:
 
-  - reads that layer, so the browser editor can show it and add it to the stage (serve.py /api/ingame);
+  - reads that layer, so the browser editor can mirror it into the stage (serve.py /api/ingame);
+  - tells whether a game library has the native features this editor relies on (game_dll_current);
   - after Bake & Launch, takes out of the layer what the launched stage now bakes, so nothing is drawn and
     collided with twice (drop_baked);
   - remembers the launched stage (Mods/StageBuilder/base_stage.json), and bakes it together with the layer
@@ -132,6 +134,45 @@ def merge(base, layer):
 
 def read_layer(mu_dir):
     return read_json(path(mu_dir, INGAME)) if mu_dir else None
+
+
+def read_layer_settled(mu_dir, tries=3, wait=0.05):
+    """read_layer, tried again if the file does not parse: older game libraries write it in place, so a read can
+    land half way through. None if it still does not parse."""
+    import time
+    for i in range(tries):
+        layer = read_layer(mu_dir)
+        if isinstance(layer, dict):
+            return layer
+        if i + 1 < tries:
+            time.sleep(wait)
+    return None
+
+
+# The native module's feature list (native/stagebuilder/mu_gr_stagebuilder.c, sb_native_features), kept in the
+# game library as plain text. A library without it is from before live saving, ledges and Export.
+NATIVE_FEATURES = b"SB_NATIVE_FEATURES:"
+NATIVE_NEEDED = ("livesave", "ledges", "export")
+
+
+def game_dll_features(game_dll):
+    """The feature names a game library's native Stage Builder module lists, [] if none, None if unreadable."""
+    try:
+        with open(game_dll, "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    i = raw.find(NATIVE_FEATURES)
+    if i < 0:
+        return []
+    end = raw.find(b"\0", i)
+    return raw[i + len(NATIVE_FEATURES):end if end > 0 else i + 256].decode("ascii", "replace").split(",")
+
+
+def game_dll_current(game_dll):
+    """Whether a game library has every feature this editor uses (True when it cannot be read: no false alarm)."""
+    feats = game_dll_features(game_dll)
+    return feats is None or all(n in feats for n in NATIVE_NEEDED)
 
 
 def drop_baked(mu_dir, doc):

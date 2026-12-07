@@ -77,6 +77,7 @@ class IngameWatch:
 def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported", boot=True, game_dll=None,
                  watch=None):
     mu_dir = ingame.mu_dir_of(melee_exe)
+    dll_info = {"path": game_dll, "outdated": not ingame.game_dll_current(game_dll)} if game_dll else None
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -111,16 +112,21 @@ def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported
                 })
                 return
             if parsed.path == "/api/ingame":
-                layer = ingame.read_layer(mu_dir)
                 p = ingame.path(mu_dir, ingame.INGAME) if mu_dir else None
+                exists = bool(p and os.path.isfile(p))
+                layer = ingame.read_layer_settled(mu_dir) if exists else None
                 self._send_json(200, {
                     "ok": True,
                     "available": bool(mu_dir),
                     "path": p,
-                    "exists": layer is not None,
-                    "mtime": os.path.getmtime(p) if p and os.path.isfile(p) else None,
-                    "layer": {k: (layer or {}).get(k) or [] for k in ingame.PLACED},
+                    "exists": exists,
+                    # false while the game is half way through writing it: the browser keeps what it has
+                    "readable": layer is not None or not exists,
+                    "mtime": os.path.getmtime(p) if exists else None,
+                    "layer": {k: (layer or {}).get(k) or [] for k in ingame.PLACED} if layer is not None or not exists
+                    else None,
                     "export": watch.last if watch else None,
+                    "game_dll": dll_info,
                 })
                 return
             if parsed.path == "/api/stages":
@@ -244,6 +250,9 @@ def main(argv=None):
             print("note:", n)
         if game_dll:
             print(f"In-game editor: {game_dll}")
+            if not ingame.game_dll_current(game_dll):
+                print("warning: that game library is older than this editor (no live sync, ledges or Export in "
+                      "the game); rebuild it: python3 scripts/install_native_module.py <Melee Unlocked source> --build")
         elif not a.no_ingame_editor and mu_export.bundled_game_dll_versions() and \
                 sys.platform.startswith("linux"):
             print("note: the in-game editor library in game-library/ is for Melee Unlocked "

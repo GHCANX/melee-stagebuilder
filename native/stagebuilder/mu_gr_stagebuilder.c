@@ -108,8 +108,31 @@ typedef struct SbRuntimeCtx {
     uint32_t     export_wait;      /* frames since this machine sent an export (0: none pending) */
     uint32_t     export_msg_age;   /* frames the export message has shown (0: none) */
     char         export_msg[48];   /* replaces the HUD title while it shows */
+    uint32_t     save_tick;        /* frames since the in-game layer was last checked for changes, while editing */
+    uint32_t     saved_hash;       /* sb_doc_hash of the layer as last written to SB_INGAME_STAGE */
     SbEditor     editor;       /* in-game controller stage editor (L+R+D-Pad Up to toggle) */
 } SbRuntimeCtx;
+
+/* What this module does, as plain text in the game library: stagebuilder/serve.py reads it (ingame.py,
+ * game_dll_current) and warns when Bake & Launch would load a library from before these. */
+__attribute__((used)) const char sb_native_features[] = "SB_NATIVE_FEATURES:livesave,ledges,export";
+
+/* FNV-1a over the stage the in-game editor holds: the layer is written again only when this changes. */
+static uint32_t sb_doc_hash(const SbEdDoc* d) {
+    const uint8_t* p = (const uint8_t*)d;
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < sizeof(*d); i++) h = (h ^ p[i]) * 16777619u;
+    return h;
+}
+
+#define SB_LIVE_SAVE_FRAMES 20u /* a third of a second: the browser editor polls every two */
+
+/* Writes the in-game layer if it changed since it was last written. */
+static void sb_save_layer(SbRuntimeCtx* rc) {
+    uint32_t h = sb_doc_hash(&rc->editor.doc);
+    if (h == rc->saved_hash) return;
+    if (sb_editor_save_json(&rc->editor, SB_INGAME_STAGE) == 0) rc->saved_hash = h;
+}
 
 static HSD_JObj* sb_get_joint(HSD_GObj* gobj, uint16_t idx) {
     if (!gobj || idx == SB_NO_INDEX) return NULL;
@@ -951,6 +974,12 @@ static void sb_proc(HSD_GObj* gobj) {
         sb_live_reset(rc); /* every shape back in place while editing */
         sb_pool_sync(rc);
         host_update_cursor_3d(rc, cx, cy, true);
+        /* The browser editor mirrors the layer (serve.py /api/ingame): keep the file up to date while editing,
+         * not only when edit mode closes. */
+        if (++rc->save_tick >= SB_LIVE_SAVE_FRAMES) {
+            rc->save_tick = 0u;
+            sb_save_layer(rc);
+        }
         return;
     }
     if (was_active && !rc->editor.active) {
@@ -960,7 +989,8 @@ static void sb_proc(HSD_GObj* gobj) {
         host_update_cursor_3d(rc, 0.0f, 0.0f, false);
         host_update_title_card(rc, "", 0, false);
         sb_pool_sync(rc);
-        sb_editor_save_json(&rc->editor, SB_INGAME_STAGE);
+        rc->saved_hash = 0u; /* always written when edit mode closes */
+        sb_save_layer(rc);
         uint8_t sbb_buf[4096];
         int n = sb_editor_build_sbb2(&rc->editor, sbb_buf, sizeof(sbb_buf));
         if (n > 0) {
@@ -1026,6 +1056,7 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
     if (sb_editor_load_json(&rc->editor, SB_INGAME_STAGE) < 0) {
         sb_editor_init(&rc->editor, "Stage Builder");
     }
+    rc->saved_hash = sb_doc_hash(&rc->editor.doc); /* as loaded: nothing to write until it changes */
 
     /* Locate the mover map gobj (6 on Battlefield, 3 on Final Destination).
      * Ground_GetStageGObj creates stage GObjs on p_link 5 (NOT 3). */

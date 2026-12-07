@@ -203,16 +203,24 @@ Checked against Melee Unlocked 1.0.62 (December 2026; first written against 1.0.
   active `CmSubject`, so the editor widens the bounds and turns the fighters' subjects off while editing.
 
   **Between the two editors.** The in-game editor's shapes are a layer over the baked stage, kept in
-  `Mods/StageBuilder/ingame_stage.json` in the game folder (saved when edit mode closes). The bridge server
-  (`serve.py --melee`, `stagebuilder/ingame.py`) reads it: the browser editor polls `/api/ingame` every 2 s and
-  draws what the game placed that the stage does not have yet, dashed in cyan, boxes, wedges, circles, slabs,
-  polygons, props, flippers, item spawners and item points alike. *Add to stage* copies them in as ordinary
-  shapes. Things match when kind, position, size or corners and turn agree to two decimals (what the game
-  writes); type, texture and effects may differ, so a shape added and then edited still counts as the same.
+  `Mods/StageBuilder/ingame_stage.json` in the game folder. While edit mode is open the game writes it whenever
+  the stage changes (checked every 20 frames, written to `ingame_stage.json.tmp` and renamed, so it is never
+  read half written), and again when edit mode closes. The bridge server (`serve.py --melee`,
+  `stagebuilder/ingame.py`) reads it, and the browser editor polls `/api/ingame` every 2 s and mirrors it into
+  the stage: what the game placed is added, what it deleted is taken out, a shape it moved is replaced, and a
+  change to anything else (ledges, type, texture, effects) is copied onto the browser's copy, key by key, so a
+  change made in the browser to another key stays. It compares against the layer it last brought in (kept in
+  the browser's local storage), so a shape deleted in the browser is not brought back until the game changes
+  it; such shapes show dashed in cyan with *Add back*. Things match when kind, position, size or corners and
+  turn agree to two decimals (what the game writes). The game library carries
+  `SB_NATIVE_FEATURES:livesave,ledges,export`; the bridge looks for it in the `--game-dll` it launches and
+  warns, in its console and the browser's *In-game editor* panel, when a feature is missing.
   Bake & Launch keeps the launched stage as `Mods/StageBuilder/base_stage.json` and takes everything it bakes
   off the in-game layer, so nothing is drawn or collided with twice. Close the game before launching again:
   a game still open writes its whole layer back when edit mode next closes.
-  **Ledges in a match.** Holding D-Pad Up and pressing X turns a shape's ledges on or off. The ledge search
+  **Ledges in a match.** Holding D-Pad Up and pressing X turns the selected shape's ledges on or off (select it
+  with A, A again to let go of the grab, keep the cursor on it). Only shapes on the in-game layer can be selected:
+  a shape already baked by Bake & Launch gets its ledges from the browser's Ledges box. The ledge search
   (`mplib.c`, around line 3474) reads `LINE_FLAG_LEDGE` (bit 9) from each floor line's `MapLine.lo_flags`, dynamic
   lines included, which is where the baked `CollProperty` ledge bit lands, so the native module sets and
   clears that bit on every line of the shape's pool group (the game's own `mpLib_80054D68` writes the same
@@ -287,9 +295,10 @@ Done here, with no game data:
 - `tests/test_ingame.py`: the in-game layer's shapes (boxes included) as the browser sees them, with the
   browser's matching checked against `ingame.py` in node; merging into the stage; a launch taking baked shapes
   off the layer; the layer file staying readable by the in-game editor; export requests baked and answered;
-  the server's `/api/ingame` and launch routes. `tests/test_prereqs.py`: the .NET check and download choice,
-  archive path checks, and the bundled game library lookup. `tests/test_native_module.py` covers ledges (D-Pad Up and X,
-  the HUD layer, ledge bits on the pool's slots and loops, floors kept whole) and the stage menu's Export row.
+  the server's `/api/ingame` and launch routes (and a half-written layer); the browser mirroring what the game adds,
+  moves, deletes and changes, and a launch deleting nothing; the game library's feature check. `tests/test_prereqs.py`: the .NET check and download choice,
+  archive path checks, and the bundled game library lookup. `tests/test_native_module.py` covers ledges (D-Pad Up and X turning them on
+  and off again, the HUD layer, ledge bits on the pool's slots and loops, floors kept whole) and the stage menu's Export row.
 - The editor was driven headless in Chromium: shapes and a polygon added, play mode, save. There were no
   console errors, and the saved JSON baked.
 
