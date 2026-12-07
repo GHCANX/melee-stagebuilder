@@ -153,6 +153,13 @@ class IngameTests(unittest.TestCase):
             d = get("/api/ingame")
             self.assertTrue(d["available"])
             self.assertFalse(d["exists"])
+            self.assertEqual(d["layer"]["shapes"], [])
+            p = ingame.path(self.mu, ingame.INGAME)
+            os.makedirs(os.path.dirname(p))
+            with open(p, "w") as f:
+                f.write('{"shapes": [')  # the game half way through writing it
+            d = get("/api/ingame")
+            self.assertEqual((d["exists"], d["readable"], d["layer"]), (True, False, None))
             self.write_layer()
             d = get("/api/ingame")
             self.assertTrue(d["exists"])
@@ -196,6 +203,77 @@ process.stdout.write(JSON.stringify(f(doc, ingame)));
                               json.dumps(LAYER)], capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(json.loads(res.stdout), ingame.new_in(LAYER, BASE))
+
+    def test_browser_mirrors_the_game_layer(self):
+        """The browser editor brings in what the game adds, moves, deletes and changes (ledges included), leaves
+        alone what was changed in the browser, and a launch taking shapes off the layer deletes nothing."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        probe = r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[1], "utf8").match(/<script>([\s\S]*?)<\/script>/)[1];
+const start = src.indexOf("const PLACED"), end = src.indexOf("// Dashed and cyan");
+const store = {}, localStorage = {getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; }};
+const clone = o => JSON.parse(JSON.stringify(o));
+let doc = JSON.parse(process.argv[2]), commits = 0;
+const api = new Function("localStorage", "clone", "getDoc", "setDoc", "onCommit",
+  "let sel = null; const multiSel = new Set(); const persist = () => {}; const commit = onCommit;\n" +
+  src.slice(start, end).replace("let ingame = null,", "let ").replace(/\bdoc\b/g, "D()") +
+  "\nfunction D() { return getDoc(); }\nreturn {syncIngame, ingameLaunched};");
+// doc is reassigned inside (doc[k] = doc[k].concat(...)): route it through getDoc
+const f = api(localStorage, clone, () => doc, d => { doc = d; }, () => { commits++; });
+const steps = JSON.parse(process.argv[3]), out = [];
+for (const st of steps) {
+  if (st.launch) f.ingameLaunched();
+  else out.push([f.syncIngame(st.layer), clone(doc)]);
+}
+process.stdout.write(JSON.stringify(out));
+"""
+        box = {"kind": "box", "solidity": "solid", "texture": "stone", "x": -120.0, "y": 55.0, "w": 40.0, "h": 20.0,
+               "rot": 0.0}
+        moved = dict(box, x=-100.0)
+        ledged = dict(moved, ledges=True)
+        wedge = {"kind": "wedge", "solidity": "solid", "texture": "stone", "x": 10.0, "y": 5.0, "w": 40.0, "h": 20.0,
+                 "rot": 0.0}
+        lay = lambda *shapes, items=(): {"shapes": list(shapes), "props": [], "objects": [], "items": list(items)}
+        steps = [
+            {"layer": lay(box, items=[[1.0, 2.0]])},  # placed in the game: added
+            {"layer": lay(box, items=[[1.0, 2.0]])},  # nothing new
+            {"layer": lay(moved)},                    # moved in the game, item point deleted
+            {"layer": lay(ledged)},                   # ledges turned on in the game
+            {"layer": lay(ledged, wedge)},            # a wedge placed
+            {"launch": True},                         # Bake & Launch: the server takes both off the layer
+            {"layer": lay()},
+        ]
+        res = subprocess.run([node, "-e", probe, os.path.join(REPO, "editor", "index.html"), json.dumps(BASE),
+                              json.dumps(steps)], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        out = json.loads(res.stdout)
+        shapes = lambda i: out[i][1]["shapes"][1:]  # after the starter floor
+        self.assertEqual((out[0][0], shapes(0), out[0][1]["items"]), (True, [box], [[0, 20], [1.0, 2.0]]))
+        self.assertFalse(out[1][0])
+        self.assertEqual((shapes(2), out[2][1]["items"]), ([moved], [[0, 20]]))
+        self.assertEqual(shapes(3), [ledged])
+        self.assertEqual(shapes(4), [ledged, wedge])
+        self.assertEqual((out[5][0], shapes(5)), (False, [ledged, wedge]))  # nothing deleted after the launch
+
+    def test_layer_half_written_and_old_game_library(self):
+        p = ingame.path(self.mu, ingame.INGAME)
+        os.makedirs(os.path.dirname(p))
+        with open(p, "w") as f:
+            f.write('{\n  "name": "Stage", "shapes": [\n')
+        self.assertIsNone(ingame.read_layer_settled(self.mu, wait=0))
+        old = os.path.join(self.mu, "old.so")
+        with open(old, "wb") as f:
+            f.write(b"\x7fELF...Mods/StageBuilder/ingame_stage.json\0")
+        new = os.path.join(self.mu, "new.so")
+        with open(new, "wb") as f:
+            f.write(b"\x7fELF...SB_NATIVE_FEATURES:livesave,ledges,export\0more")
+        self.assertFalse(ingame.game_dll_current(old))
+        self.assertTrue(ingame.game_dll_current(new))
+        self.assertEqual(ingame.game_dll_features(new), ["livesave", "ledges", "export"])
+        self.assertTrue(ingame.game_dll_current(os.path.join(self.mu, "missing.so")))
 
 
 if __name__ == "__main__":

@@ -772,13 +772,62 @@ function addIngame() {
   for (const k of PLACED) if (n[k].length) doc[k] = (doc[k] || []).concat(clone(n[k]));
   sel = null; multiSel.clear(); changed();
 }
+// The layer as it was last brought into this stage: what the game adds, moves or deletes since then is
+// mirrored here, and anything changed in this editor is left alone (it no longer matches the game's copy).
+let ingameLast = (() => { try { return JSON.parse(localStorage.getItem("sb-mu-ingame-last")) || null; } catch (e) { return null; } })();
+function saveIngameLast() { try { localStorage.setItem("sb-mu-ingame-last", JSON.stringify(ingameLast)); } catch (e) {} }
+// Bring the game's changes into the stage. Returns whether the stage changed.
+function syncIngame(layer) {
+  const last = ingameLast || {}, add = {}, drop = {}, edit = {};
+  let n = 0;
+  for (const k of PLACED) {
+    const now = layer[k] || [], was = last[k] || [];
+    // still there, with something else changed in the game (ledges, solidity, texture, behaviour...)
+    edit[k] = k === "items" ? [] : was.map(o => [o, now.find(it => sameItem(k, it, o))])
+      .filter(([o, it]) => it && JSON.stringify(o) !== JSON.stringify(it) && (doc[k] || []).some(hv => sameItem(k, o, hv)));
+    n += edit[k].length;
+    // gone from the game (deleted, or moved: the moved one comes back as new below)
+    drop[k] = was.filter(it => !now.some(o => sameItem(k, o, it)));
+    // new in the game, and not in this stage already
+    add[k] = now.filter(it => !was.some(o => sameItem(k, it, o)) && !(doc[k] || []).some(hv => sameItem(k, it, hv)));
+    n += add[k].length + drop[k].filter(it => (doc[k] || []).some(hv => sameItem(k, it, hv))).length;
+  }
+  ingameLast = clone(layer); saveIngameLast();
+  if (!n) return false;
+  commit();
+  for (const k of PLACED) {
+    doc[k] = doc[k] || [];
+    for (const [o, it] of edit[k]) {
+      // only what the game changed: what was changed here stays
+      const hv = doc[k].find(hv => sameItem(k, o, hv));
+      for (const key of new Set([...Object.keys(o), ...Object.keys(it)])) {
+        if (JSON.stringify(o[key]) === JSON.stringify(it[key])) continue;
+        if (it[key] === undefined) delete hv[key]; else hv[key] = clone(it[key]);
+      }
+    }
+    for (const it of drop[k]) { const i = doc[k].findIndex(hv => sameItem(k, it, hv)); if (i >= 0) doc[k].splice(i, 1); }
+    if (add[k].length) doc[k] = doc[k].concat(clone(add[k]));
+  }
+  sel = null; multiSel.clear(); persist();
+  return true;
+}
+// After Bake & Launch the server takes what the stage bakes off the layer: that is not the game deleting it.
+function ingameLaunched() {
+  if (!ingameLast) return;
+  for (const k of PLACED) ingameLast[k] = (ingameLast[k] || []).filter(it => !(doc[k] || []).some(hv => sameItem(k, it, hv)));
+  saveIngameLast();
+}
 async function pollIngame() {
   try {
     const r = await fetch("/api/ingame");
     const d = r.ok ? await r.json() : null;
     if (!d || !d.available) return;
-    const key = JSON.stringify([d.mtime, d.layer, d.export && d.export.id]);
-    if (key !== ingameKey) { ingameKey = key; ingame = d; renderSide(); draw(); }
+    const key = JSON.stringify([d.mtime, d.layer, d.export && d.export.id, d.game_dll]);
+    if (key !== ingameKey) {
+      ingameKey = key; ingame = d;
+      if (d.layer && d.readable !== false) syncIngame(d.layer);
+      renderSide(); draw();
+    }
   } catch (e) {}
 }
 // Dashed and cyan: shapes and points the game placed that this stage does not have yet.
@@ -806,16 +855,19 @@ function drawIngame() {
 function ingamePanel() {
   if (!ingame || !ingame.available) return [];
   const out = [h("h2", {textContent: "In-game editor"})], n = ingameNew(), c = ingameCount(n);
+  if (ingame.game_dll && ingame.game_dll.outdated) {
+    out.push(h("div", {className: "warn", textContent: `The game library Bake & Launch loads (${ingame.game_dll.path}) is older than this editor: shapes placed in the game reach this page only when edit mode closes, if at all, and ledges and Export may be missing. Rebuild it: python3 scripts/install_native_module.py <Melee Unlocked source> --build`}));
+  }
   if (!ingame.exists) {
-    out.push(h("div", {className: "note", textContent: "Nothing placed in the game yet. Shapes you place there (L + R + D-Pad Up) show here when you leave edit mode."}));
+    out.push(h("div", {className: "note", textContent: "Nothing placed in the game yet. Shapes you place there (L + R + D-Pad Up) are added to this stage as you place them."}));
   } else if (!c) {
     out.push(h("div", {className: "note", textContent: "Everything placed in the game is in this stage."}));
   } else {
     const noun = {shapes: ["shape", "shapes"], props: ["prop", "props"], objects: ["object", "objects"], items: ["item point", "item points"]};
     const parts = PLACED.filter(k => n[k].length).map(k => `${n[k].length} ${noun[k][n[k].length === 1 ? 0 : 1]}`);
-    out.push(h("div", {className: "note", textContent: `Placed in the game, not in this stage yet (dashed): ${parts.join(", ")}.`}),
+    out.push(h("div", {className: "note", textContent: `Placed in the game, taken out of this stage here (dashed): ${parts.join(", ")}. The game keeps drawing them until they are deleted there.`}),
       h("div", {className: "pair"},
-        h("button", {className: "on", textContent: "Add to stage", title: "Add them as ordinary shapes; the next Bake & Launch bakes them and takes them off the in-game layer", onclick: addIngame}),
+        h("button", {className: "on", textContent: "Add back", title: "Put them back in this stage; the next Bake & Launch bakes them and takes them off the in-game layer", onclick: addIngame}),
         h("button", {textContent: showIngame ? "Hide" : "Show", onclick: () => { showIngame = !showIngame; renderSide(); draw(); }})));
   }
   const ex = ingame.export;
@@ -870,6 +922,7 @@ function reorder(dir) {
 }
 async function runBridge(endpoint, btn, statusEl) {
   btn.disabled = true; statusEl.textContent = "Baking...";
+  if (endpoint === "/api/launch") ingameLaunched();  // before the server changes the layer, so a poll cannot race it
   try {
     const res = await fetch(endpoint, {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({doc, native: needsNative()})});

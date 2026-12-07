@@ -22,6 +22,7 @@ size_t sb_crt_fwrite(const void* buf, size_t size, size_t n, void* f) __asm__("f
 size_t sb_crt_fread(void* buf, size_t size, size_t n, void* f) __asm__("fread");
 int sb_crt_fclose(void* f) __asm__("fclose");
 int sb_crt_remove(const char* path) __asm__("remove");
+int sb_crt_rename(const char* from, const char* to) __asm__("rename");
 #ifdef _WIN32
 int sb_crt_mkdir(const char* path) __asm__("_mkdir");
 #define SB_MKDIR(p) sb_crt_mkdir(p)
@@ -52,6 +53,7 @@ static const char* sb_strstr(const char* hay, const char* needle) {
 #define sb_fread sb_crt_fread
 #define sb_fclose sb_crt_fclose
 #define sb_remove sb_crt_remove
+#define sb_rename sb_crt_rename
 #define fprintf sb_crt_fprintf
 #else
 #define SB_FILE FILE
@@ -59,6 +61,7 @@ static const char* sb_strstr(const char* hay, const char* needle) {
 #define sb_fread fread
 #define sb_fclose fclose
 #define sb_remove remove
+#define sb_rename rename
 #ifdef _WIN32
 #include <direct.h>
 #define SB_MKDIR(p) _mkdir(p)
@@ -875,9 +878,27 @@ int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
     return (int)need;
 }
 
+static int save_json_to(const SbEditor* ed, const char* path);
+
+/* Written to <path>.tmp and renamed over path, so the browser editor's server, which reads the file while the
+ * game edits, never sees half of it. */
 int sb_editor_save_json(const SbEditor* ed, const char* path) {
     if (!ed || !path) return -1;
+    char tmp[512];
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp)) return -1;
     sb_make_parent_dirs(path);
+    if (save_json_to(ed, tmp) != 0) return -1;
+#ifdef _WIN32
+    (void)sb_remove(path); /* Windows' rename does not replace */
+#endif
+    if (sb_rename(tmp, path) != 0) {
+        (void)sb_remove(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+static int save_json_to(const SbEditor* ed, const char* path) {
     SB_FILE* f = sb_fopen(path, "wb");
     if (!f) return -1;
     const SbEdDoc* d = &ed->doc;
