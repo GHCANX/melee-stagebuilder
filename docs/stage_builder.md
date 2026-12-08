@@ -259,7 +259,9 @@ Checked against Melee Unlocked 1.0.64 (December 2026; first written against 1.0.
   collide on every side; they now match the baked ones. A one-way wedge or polygon drawn with edge bars (no free
   outline loop) only gets bars for its colliding edges. The browser marks a one-way shape's colliding edges in
   yellow (floors) or blue (ceilings), with ticks on the side that blocks, and ledge corners in green.
-  **Export from the game.** The stage menu's Export row writes `Mods/StageBuilder/export_request.json`; the
+  **Export from the game.** The stage menu's Export row first writes `Mods/StageBuilder/exports/<slug>.sbstage`
+  itself, with no editor server (see *Shareable stages* below), and the HUD title says `Exported <slug>.sbstage`.
+  It also writes `Mods/StageBuilder/export_request.json`; the
   bridge merges it into `base_stage.json` (the stage's settings and shapes, then the game's new ones), bakes it
   with `--native` into `exported/<name>/`, and writes `ok <zip>` or `error <message>` to `export_status.txt`,
   which the game shows on its HUD title. Without a launched stage, the game's layer is the whole stage.
@@ -269,6 +271,23 @@ Checked against Melee Unlocked 1.0.64 (December 2026; first written against 1.0.
   plays with no code at all. A row that needs its own code plays only if Melee Unlocked carries a native C
   port of that code (`MuGrStage` descriptors under `sourceport/game/mexstages/`). Otherwise the row stays
   locked.
+
+## Shareable stages (.sbstage)
+
+A baked `GrNBa.dat` (and the zip and files pack that carry it) is Battlefield's file from your own disc rebuilt
+with your stage, so it keeps Nintendo's data and is for your own install only. To share a stage, share a
+`.sbstage`: a zip with `stage.json` (the StageDoc) and `meta.json` (`"format": "sbstage"`, `format_version`, `name`,
+`host`, `needs_native`, and optionally `author` and `description`), plus an optional `preview.png` (at most
+1280 x 720). It holds no game data; whoever gets it bakes it from their own disc (`mu_export.py stage.sbstage --iso
+…` takes it like a stage JSON).
+
+- **From the game:** the stage menu's Export row writes `Mods/StageBuilder/exports/<slug>.sbstage` by itself
+  (`sb_editor_export_sbstage`, a stored zip), so it works without the editor server.
+- **From the command line:** `stagebuilder/sbstage.py pack stage.json -o stage.sbstage [--author …]`, and
+  `sbstage.py check stage.sbstage` to validate one.
+- **Checks on read** (`sbstage.read`): only `stage.json`, `meta.json` and `preview.png`; no absolute or `..` paths,
+  links or game or program files (`.dat`, `.iso`, `.gci`, `.xdelta`, …); at most 64 entries and 8 MB unpacked; a
+  `format_version` newer than this Stage Builder is refused; `stage.json` must bake (`bake.plan`).
 
 ## m-ex findings
 

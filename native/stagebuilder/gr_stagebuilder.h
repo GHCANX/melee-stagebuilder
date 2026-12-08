@@ -1,6 +1,11 @@
 #ifndef GR_STAGEBUILDER_H
 #define GR_STAGEBUILDER_H
 
+/* MinGW's <stdint.h> pulls in corecrt.h, whose 64-bit ssize_t clashes with the decomp's (Runtime/platform.h,
+ * signed int) in Melee Unlocked's Windows build. Keep the decomp's. */
+#if defined(MU_NATIVE) && defined(_WIN32) && !defined(_SSIZE_T_DEFINED)
+#define _SSIZE_T_DEFINED
+#endif
 #include <stdint.h>
 #include <stdbool.h>
 

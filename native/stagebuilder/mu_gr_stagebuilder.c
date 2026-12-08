@@ -110,6 +110,7 @@ typedef struct SbRuntimeCtx {
     uint32_t     export_wait;      /* frames since this machine sent an export (0: none pending) */
     uint32_t     export_msg_age;   /* frames the export message has shown (0: none) */
     char         export_msg[48];   /* replaces the HUD title while it shows */
+    char         export_shared[64]; /* the .sbstage the last export wrote (file name) */
     uint32_t     save_tick;        /* frames since the in-game layer was last checked for changes, while editing */
     uint32_t     saved_hash;       /* sb_doc_hash of the layer as last written to SB_INGAME_STAGE */
     HSD_DObj*    baked_dobj[SB_ED_MAX_SHAPES]; /* static shape k's DObj on map gobj 0's layout joint */
@@ -970,14 +971,26 @@ static void sb_export_step(SbRuntimeCtx* rc) {
         uint8_t port = (uint8_t)(rc->editor.export_request - 1u);
         rc->editor.export_request = 0;
         if (port == s_local_port) {
+            char shared[512];
+            const char* file = NULL;
             (void)sb_remove_file(SB_EXPORT_STATUS);
             sb_editor_save_json(&rc->editor, SB_INGAME_STAGE);
+            /* The shareable .sbstage needs nothing outside the game; the editor server, when it runs, also bakes
+             * a zip for Mods > Import from the same stage. */
+            rc->export_shared[0] = '\0';
+            if (sb_editor_export_sbstage(&rc->editor, SB_EXPORT_DIR, shared, sizeof(shared)) == 0) {
+                file = shared;
+                for (const char* c = shared; *c; c++) if (*c == '/' || *c == '\\') file = c + 1;
+                snprintf(rc->export_shared, sizeof(rc->export_shared), "%s", file);
+            }
             if (sb_editor_save_json(&rc->editor, SB_EXPORT_REQUEST) == 0) {
                 rc->export_wait = 1u;
-                sb_export_message(rc, "Exporting: baking in the editor", NULL);
+                if (file) sb_export_message(rc, "Exported %s, baking", file);
+                else sb_export_message(rc, "Exporting: baking in the editor", NULL);
             } else {
                 rc->export_wait = 0u;
-                sb_export_message(rc, "Export failed: cannot write Mods", NULL);
+                if (file) sb_export_message(rc, "Exported %s", file);
+                else sb_export_message(rc, "Export failed: cannot write Mods", NULL);
             }
         }
     }
@@ -996,7 +1009,8 @@ static void sb_export_step(SbRuntimeCtx* rc) {
                 }
                 rc->export_wait = 0u;
             } else if (rc->export_wait >= SB_EXPORT_TIMEOUT) {
-                sb_export_message(rc, "Saved: run the editor to bake it", NULL);
+                if (rc->export_shared[0]) sb_export_message(rc, "Exported %s", rc->export_shared);
+                else sb_export_message(rc, "Saved: run the editor to bake it", NULL);
                 rc->export_wait = 0u;
             }
         }

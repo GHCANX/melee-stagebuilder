@@ -3,7 +3,8 @@
 
   mu_export.py STAGE.json --iso melee.iso [-o exported/] [--mex] [--install MU_DIR] [--launch MU_EXE]
 
-STAGE is a StageDoc in JSON (what the editor saves) or a binary .stagedoc from the console edition. The ISO is
+STAGE is a StageDoc in JSON (what the editor saves), a shared .sbstage (sbstage.py; the in-game editor's Export
+writes one) or a binary .stagedoc from the console edition. The ISO is
 your own Melee NTSC 1.02 disc: the host stage file (Battlefield's GrNBa.dat) is read from it and rebuilt with
 your stage. Nothing from the disc is written anywhere but the output folder.
 
@@ -101,6 +102,9 @@ def load_doc(path):
         raw = f.read()
     if raw[:4] == stagedoc.MAGIC:
         return stagedoc.unpack(raw)
+    if raw[:4] == b"PK\x03\x04":  # a shared .sbstage (sbstage.py): validated, then its stage.json
+        import sbstage
+        return sbstage.read(raw)[0]
     return json.loads(raw.decode("utf-8"))
 
 
