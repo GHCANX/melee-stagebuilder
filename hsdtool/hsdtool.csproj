@@ -2,7 +2,9 @@
   <!-- Builds Stage Builder / Canvas stage .dat files from the vanilla ones (run by build.py). -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- .NET 10 is the LTS release (supported to November 2028). A newer major runtime runs it too. -->
+    <RollForward>Major</RollForward>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Optimize>true</Optimize>
@@ -12,7 +14,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
-    <!-- HSDRaw from HSDLib (https://github.com/Ploaj/HSDLib), prebuilt for net8.0. -->
+    <!-- HSDRaw from HSDLib (https://github.com/Ploaj/HSDLib), prebuilt for net8.0; runs on net10.0. -->
     <Reference Include="HSDRaw">
       <HintPath>lib/HSDRaw.dll</HintPath>
     </Reference>

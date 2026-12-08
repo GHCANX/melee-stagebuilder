@@ -2,7 +2,7 @@
 # Melee Stage Builder launcher for Linux and macOS.
 #
 # Finds Python 3.10+ (and offers to install it with your package manager), then runs stagebuilder/prereqs.py,
-# which checks Pillow and .NET 8 and offers to install them, then starts stagebuilder/serve.py with all your
+# which checks Pillow and .NET 10 and offers to install them, then starts stagebuilder/serve.py with all your
 # arguments. Set STAGEBUILDER_YES=1 to install without asking.
 set -eu
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"

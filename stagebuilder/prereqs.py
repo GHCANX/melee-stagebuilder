@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check, and with your OK install, what Stage Builder needs besides Python: Pillow and .NET 8.
+"""Check, and with your OK install, what Stage Builder needs besides Python: Pillow and .NET 10.
 
 stagebuilder.sh and stagebuilder.bat run this before the editor server (they find or install Python 3.10+
 themselves). It can also be run on its own:
@@ -8,8 +8,8 @@ themselves). It can also be run on its own:
   python3 stagebuilder/prereqs.py --yes    install what is missing without asking (STAGEBUILDER_YES=1 does the same)
   python3 stagebuilder/prereqs.py --check  only report; exit 1 if something is missing
 
-.NET is needed to run hsdtool. A release download ships hsdtool prebuilt and needs the .NET 8 runtime; a git
-checkout builds it, which needs the .NET 8 SDK. When neither is found, the newest .NET 8 build is downloaded
+.NET is needed to run hsdtool. A release download ships hsdtool prebuilt and needs the .NET 10 runtime; a git
+checkout builds it, which needs the .NET 10 SDK. When neither is found, the newest .NET 10 build is downloaded
 from Microsoft (builds.dotnet.microsoft.com, checked against the SHA-512 in Microsoft's release list) and
 unpacked into ~/.dotnet: no administrator rights, nothing outside that folder changes. Pillow is installed
 with pip (--user), or from the system's package manager where pip refuses (PEP 668).
@@ -29,8 +29,8 @@ import zipfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HSDTOOL_DIR = os.path.join(REPO, "hsdtool")
-HSDTOOL_DLL = os.path.join(HSDTOOL_DIR, "bin", "Release", "net8.0", "hsdtool.dll")
-DOTNET_CHANNEL = "8.0"
+HSDTOOL_DLL = os.path.join(HSDTOOL_DIR, "bin", "Release", "net10.0", "hsdtool.dll")
+DOTNET_CHANNEL = "10.0"
 RELEASES_URL = f"https://builds.dotnet.microsoft.com/dotnet/release-metadata/{DOTNET_CHANNEL}/releases.json"
 USER_DOTNET_DIR = os.path.join(os.path.expanduser("~"), ".dotnet")
 EXE = ".exe" if os.name == "nt" else ""
@@ -69,15 +69,23 @@ def dotnet_candidates():
     return out
 
 
+def _major(version):
+    try:
+        return int(version.split(".")[0])
+    except ValueError:
+        return 0
+
+
 def has_major(listing, name, major=DOTNET_CHANNEL.split(".")[0]):
-    """Whether `dotnet --list-runtimes` / `--list-sdks` output holds a `major`.x entry (name = the runtime
-    name, or None for SDK lines, which start with the version)."""
+    """Whether `dotnet --list-runtimes` / `--list-sdks` output holds a `major`.x or newer entry (name = the
+    runtime name, or None for SDK lines, which start with the version). hsdtool rolls forward to a newer major
+    runtime (RollForward=Major), and a newer SDK builds net10.0."""
     for line in listing.splitlines():
         parts = line.split()
         if name:
-            if len(parts) >= 2 and parts[0] == name and parts[1].split(".")[0] == major:
+            if len(parts) >= 2 and parts[0] == name and _major(parts[1]) >= int(major):
                 return True
-        elif parts and parts[0].split(".")[0] == major:
+        elif parts and _major(parts[0]) >= int(major):
             return True
     return False
 
@@ -93,7 +101,7 @@ _found = {}
 
 
 def find_dotnet(need_sdk=None):
-    """Path of a dotnet that has .NET 8 (the SDK when hsdtool must be built), or None."""
+    """Path of a dotnet that has .NET 10 (the SDK when hsdtool must be built), or None."""
     if need_sdk is None:
         need_sdk = hsdtool_needs_build()
     if need_sdk in _found and os.path.isfile(_found[need_sdk]):
@@ -115,8 +123,8 @@ def dotnet_rid():
     arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64", "armv7l": "arm",
             "x86": "x86", "i686": "x86", "i386": "x86"}.get(machine)
     if not arch:
-        raise SystemExit(f"error: no .NET build for this CPU ({machine}); install .NET 8 yourself: "
-                         "https://dotnet.microsoft.com/download/dotnet/8.0")
+        raise SystemExit(f"error: no .NET build for this CPU ({machine}); install .NET 10 yourself: "
+                         "https://dotnet.microsoft.com/download/dotnet/10.0")
     if sys.platform.startswith("win"):
         return f"win-{arch}"
     if sys.platform == "darwin":
@@ -126,7 +134,7 @@ def dotnet_rid():
 
 
 def pick_download(releases, kind, rid):
-    """(version, url, sha512) of the newest .NET 8 `kind` ("runtime" or "sdk") archive for `rid`."""
+    """(version, url, sha512) of the newest .NET 10 `kind` ("runtime" or "sdk") archive for `rid`."""
     want = f"dotnet-{kind}-{rid}." + ("zip" if rid.startswith("win") else "tar.gz")
     for rel in releases["releases"]:
         block = rel.get(kind)
@@ -135,8 +143,8 @@ def pick_download(releases, kind, rid):
         for f in block.get("files", []):
             if f.get("name") == want:
                 return block["version"], f["url"], f["hash"].lower()
-    raise SystemExit(f"error: Microsoft's .NET {DOTNET_CHANNEL} list has no {want}; install .NET 8 yourself: "
-                     "https://dotnet.microsoft.com/download/dotnet/8.0")
+    raise SystemExit(f"error: Microsoft's .NET {DOTNET_CHANNEL} list has no {want}; install .NET 10 yourself: "
+                     "https://dotnet.microsoft.com/download/dotnet/10.0")
 
 
 def _safe_extract(archive, dest):
@@ -163,7 +171,7 @@ def _safe_extract(archive, dest):
 
 
 def install_dotnet(kind, dest=USER_DOTNET_DIR):
-    """Download and unpack the newest .NET 8 runtime or SDK into `dest`; returns the dotnet path."""
+    """Download and unpack the newest .NET 10 runtime or SDK into `dest`; returns the dotnet path."""
     rid = dotnet_rid()
     with urllib.request.urlopen(RELEASES_URL, timeout=60) as r:
         releases = json.load(r)
@@ -236,7 +244,7 @@ def ask(question, yes):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Check and install Stage Builder's prerequisites (Pillow, .NET 8)")
+    ap = argparse.ArgumentParser(description="Check and install Stage Builder's prerequisites (Pillow, .NET 10)")
     ap.add_argument("--yes", action="store_true", default=os.environ.get("STAGEBUILDER_YES") == "1",
                     help="install what is missing without asking")
     ap.add_argument("--check", action="store_true", help="only report what is missing")
@@ -251,11 +259,11 @@ def main(argv=None):
 
     need_sdk = hsdtool_needs_build()
     kind = "sdk" if need_sdk else "runtime"
-    label = ".NET 8 SDK (this is a git checkout, so hsdtool is built here)" if need_sdk else ".NET 8 runtime"
+    label = ".NET 10 SDK (this is a git checkout, so hsdtool is built here)" if need_sdk else ".NET 10 runtime"
     if not find_dotnet(need_sdk):
         if a.check or not ask(f"The {label} is missing. Download it from Microsoft into {USER_DOTNET_DIR}?",
                               a.yes):
-            missing.append(f"{label}: https://dotnet.microsoft.com/download/dotnet/8.0")
+            missing.append(f"{label}: https://dotnet.microsoft.com/download/dotnet/10.0")
         else:
             install_dotnet(kind)
             if not find_dotnet(need_sdk):

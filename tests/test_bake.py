@@ -3,7 +3,7 @@
 
   python3 -m unittest discover -s tests          (or: python3 tests/test_bake.py)
 
-The C# side has its own round trip on a synthetic host file: tests/test_hsdtool.py (needs the .NET 8 SDK)."""
+The C# side has its own round trip on a synthetic host file: tests/test_hsdtool.py (needs the .NET 10 SDK)."""
 import glob
 import json
 import os
