@@ -1155,7 +1155,7 @@ static void sb_proc(HSD_GObj* gobj) {
 /* ---- Stage Builder sessions ----
  * The Melee Unlocked Stage Builder fork adds a Stage Builder row to VS Mode (its mnmain.c patch): picking it starts a
  * session, the character select then goes straight to the session stage (no stage select, through
- * mu_test_vs_stage), the match is a 99-stock one with no clock (gm_80167BC8), and the editor opens as it starts.
+ * mu_test_vs_stage), the match is a time match with no clock, which one player can start (gm_80167BC8, mncharsel.c), and the editor opens as it starts.
  * Going back to the menus ends the session. The session stage is a stage installed in another slot when
  * SB_SESSION_STAGE names one (mu_export.py --install --slot), else the host of the stage the editor saved
  * (SB_INGAME_STAGE: Battlefield 31, Final Destination 32), so the Host row and a loaded stage take effect on the next
