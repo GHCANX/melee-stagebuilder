@@ -17,9 +17,9 @@ import mu_export  # noqa: E402
 import sbstage  # noqa: E402
 
 
-def _zip(entries):
+def _zip(entries, method=zipfile.ZIP_STORED):
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as z:
+    with zipfile.ZipFile(buf, "w", method) as z:
         for name, data in entries.items():
             z.writestr(name, data)
     return buf.getvalue()
@@ -78,6 +78,12 @@ class InGameExport(unittest.TestCase):
         cls.lib.sb_editor_load_preset.argtypes = [ctypes.c_void_p, ctypes.c_uint8]
         cls.lib.sb_editor_export_sbstage.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
         cls.lib.sb_editor_export_sbstage.restype = ctypes.c_int
+        cls.lib.sb_editor_import_sbstage.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+        cls.lib.sb_editor_import_sbstage.restype = ctypes.c_int
+        cls.lib.sb_list_sbstage.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint32]
+        cls.lib.sb_list_sbstage.restype = ctypes.c_uint32
+        cls.lib.sb_editor_save_json.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+        cls.lib.sb_editor_save_json.restype = ctypes.c_int
 
     @classmethod
     def tearDownClass(cls):
@@ -101,6 +107,104 @@ class InGameExport(unittest.TestCase):
         with zipfile.ZipFile(path.value.decode()) as z:
             self.assertEqual(sorted(z.namelist()), ["meta.json", "stage.json"])
             self.assertIsNone(z.testzip())
+
+
+    def _import(self, ed, path):
+        err = ctypes.create_string_buffer(64)
+        cwd = os.getcwd()
+        os.chdir(self.tmp)  # the import writes beside Mods/StageBuilder/ingame_stage.json, relative to the game folder
+        try:
+            r = self.lib.sb_editor_import_sbstage(ed, path.encode(), err, 64)
+        finally:
+            os.chdir(cwd)
+        return r, err.value.decode()
+
+    def _saved(self, ed, name):
+        out = os.path.join(self.tmp, name)
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out) as f:
+            return json.load(f)
+
+    def test_import_round_trip(self):
+        """A stage exported in the game, and one packed by sbstage.py, load back into the editor (Load stage)."""
+        src = ctypes.create_string_buffer(self.size)
+        self.lib.sb_editor_init(src, b"Round Trip")
+        self.lib.sb_editor_load_preset(src, 2)
+        out_dir = os.path.join(self.tmp, "rt")
+        path = ctypes.create_string_buffer(512)
+        self.assertEqual(self.lib.sb_editor_export_sbstage(src, out_dir.encode(), path, 512), 0)
+        want = self._saved(src, "want.json")
+
+        ed = ctypes.create_string_buffer(self.size)
+        self.lib.sb_editor_init(ed, b"Mine")
+        self.assertEqual(self._import(ed, path.value.decode()), (0, ""))
+        got = self._saved(ed, "got.json")
+        self.assertEqual(got["name"], "Round Trip")
+        self.assertEqual(got["shapes"], want["shapes"])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "Mods", "StageBuilder", "ingame_stage.json.import")))
+
+        packed = os.path.join(self.tmp, "packed.sbstage")
+        sbstage.pack(sbstage.read(path.value.decode())[0], packed, author="someone")
+        with zipfile.ZipFile(packed) as z:  # the game reads stored zips only
+            self.assertTrue(all(i.compress_type == zipfile.ZIP_STORED for i in z.infolist()))
+        self.assertEqual(self._import(ed, packed)[0], 0)
+        self.assertEqual(self._saved(ed, "got2.json")["shapes"], want["shapes"])
+
+    def test_import_refuses_bad_files(self):
+        ed = ctypes.create_string_buffer(self.size)
+        self.lib.sb_editor_init(ed, b"Mine")
+        stage = json.dumps({"name": "x", "host": "battlefield", "shapes": []})
+        cases = {
+            "deflated": (_zip({"stage.json": stage, "meta.json": META}, zipfile.ZIP_DEFLATED), "compressed"),
+            "extra": (_zip({"stage.json": stage, "meta.json": META, "GrNBa.dat": "x"}), "unexpected"),
+            "nometa": (_zip({"stage.json": stage}), "not a .sbstage"),
+            "newer": (_zip({"stage.json": stage, "meta.json": json.dumps({"format": "sbstage", "format_version": 99})}),
+                      "newer"),
+            "junk": (b"PK\x03\x04 nothing else here at all, really", "damaged"),
+        }
+        for name, (data, why) in cases.items():
+            with self.subTest(name):
+                p = os.path.join(self.tmp, name + ".sbstage")
+                with open(p, "wb") as f:
+                    f.write(data)
+                r, err = self._import(ed, p)
+                self.assertEqual(r, -1)
+                self.assertIn(why, err)
+
+    def test_load_stage_page(self):
+        """Stage menu, D-Pad Right twice: the Load stage page asks the host for the list; A on a row asks it to load
+        that file (SbEditor: active, export_request, import_refresh, import_request, ...; import_count near the end)."""
+        from test_native_module import SbEditorInput, SB_BTN_L, SB_BTN_R, SB_BTN_DUP, SB_BTN_DRIGHT, SB_BTN_A, SB_BTN_Z
+        ed = ctypes.create_string_buffer(self.size)
+        self.lib.sb_editor_init(ed, b"Mine")
+
+        def step(held=0, pressed=0):
+            self.lib.sb_editor_step(ed, ctypes.byref(SbEditorInput(0.0, 0.0, 0.0, 0.0, held, pressed)))
+
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)  # edit mode
+        step(held=SB_BTN_Z, pressed=SB_BTN_DUP)              # stage menu (Z + D-Pad Up)
+        step(pressed=SB_BTN_DRIGHT)                          # templates
+        self.assertEqual(ed.raw[2], 0)
+        step(pressed=SB_BTN_DRIGHT)                          # load stage
+        self.assertEqual(ed.raw[2], 1)                       # port 1 asked for the list
+        ed[2] = 0
+        step(pressed=SB_BTN_A)                               # empty list: nothing to load
+        self.assertEqual(ed.raw[3], 0)
+        self.lib.sb_editor_size.restype = ctypes.c_uint32
+        count_at = self.lib.sb_editor_size() - 32 * 40 - 4   # import_count, before the pad and the names
+        ed[count_at] = 2                                     # the host found two
+        step(pressed=SB_BTN_A)
+        self.assertEqual(ed.raw[3], 1)                       # load the first
+
+    def test_list_sbstage(self):
+        d = os.path.join(self.tmp, "imports")
+        os.makedirs(d)
+        for n in ["b.sbstage", "A.SBSTAGE", "notes.txt", ".hidden.sbstage", "x" * 45 + ".sbstage"]:
+            open(os.path.join(d, n), "w").close()
+        names = (ctypes.c_char * 40 * 32)()
+        n = self.lib.sb_list_sbstage(d.encode(), names, 32)
+        self.assertEqual([names[i].value.decode() for i in range(n)], ["A.SBSTAGE", "b.sbstage"])
+        self.assertEqual(self.lib.sb_list_sbstage(os.path.join(self.tmp, "missing").encode(), names, 32), 0)
 
 
 if __name__ == "__main__":

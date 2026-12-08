@@ -284,8 +284,17 @@ the menus ends the session.
   (Battlefield) or 32 (Final Destination) for the stage's host, or the slot's stage (`ingame.remember_launch`).
   `mu_export.py --install` does the same, and writes `base_stage.json`, so a session opens the installed stage with
   its shapes editable and the stage menu's Export writes that stage. With no file, it is Battlefield.
-- The editor needs the live pool baked into the stage file. On a stage the Stage Builder did not bake, the HUD says
-  `No editor pool: Bake & Launch once`.
+- **The editor's base stage.** The editor needs the live pool baked into the stage file. So that nobody bakes
+  anything, the fork makes a *base stage* the first time a session starts: the host's file from the player's own
+  disc with only the live pool added (`stagebuilder/base_plan.py` writes the plans). The game copies the retail
+  `GrNBa.dat` (or `GrNLa.dat`) into `Mods/StageBuilder/base/`, runs the self-contained `hsdtool` from the
+  release's `StageBuilder/` folder on it (no .NET or Python needed), and keeps the result, stamped with
+  `StageBuilder/VERSION` so a new release makes it again. During a session the fork's disc layer serves that file
+  in place of the host's, from memory (`shim/mu_dvd.c`, `sb_dvd_override` in `mexstages/stagebuilder_fork/sb_base.c`):
+  no Mods/Files overlay, no restart, and normal or online matches keep the retail file. A Stage Builder stage
+  already installed in the host's slot is played as it is. The first session starts with the Starter template.
+  When the base stage cannot be made, `Mods/StageBuilder/base/status.txt` says why and the HUD says
+  `No editor pool: see Mods/StageBuilder/base`.
 - In the module: `sb_session_begin`, `sb_session_end`, `sb_session_active` and `sb_session_stage`
   (`mu_gr_stagebuilder.c`). In the fork: the row and its label (`mexstages/stagebuilder_menu/`), the menu tables
   and the session rules (`sourceport/patches/stagebuilder-native.patch`), and `mu_test_vs_stage` returning the
@@ -326,6 +335,12 @@ with your stage, so it keeps Nintendo's data and is for your own install only. T
 
 - **From the game:** the stage menu's Export row writes `Mods/StageBuilder/exports/<slug>.sbstage` by itself
   (`sb_editor_export_sbstage`, a stored zip), so it works without the editor server.
+- **Into the game:** put `.sbstage` files in `Mods/StageBuilder/imports/`. The stage menu's third page, *Load
+  stage* (`Z + D-Pad Up`, then `D-Pad Right` twice), lists them and the game's own exports; `A` loads one into the
+  editor in place of your stage, drawn by the live pool, with nothing baked (`sb_list_sbstage`,
+  `sb_editor_import_sbstage`). The game reads stored zips only (what Export and `sbstage.py pack` write), checks
+  the same things as `sbstage.read` that it can (file names, sizes, CRCs, `format_version`), and keeps stage.json to
+  32,000 bytes. Online the page stays empty: only one player has the files.
 - **From the command line:** `stagebuilder/sbstage.py pack stage.json -o stage.sbstage [--author …]`, and
   `sbstage.py check stage.sbstage` to validate one.
 - **Checks on read** (`sbstage.read`): only `stage.json`, `meta.json` and `preview.png`; no absolute or `..` paths,

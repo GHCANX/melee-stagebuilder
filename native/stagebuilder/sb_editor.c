@@ -260,6 +260,8 @@ void sb_editor_load_preset(SbEditor* ed, uint8_t preset) {
     clear_all_selections(ed);
 }
 
+uint32_t sb_editor_size(void) { return (uint32_t)sizeof(SbEditor); }
+
 void sb_editor_init(SbEditor* ed, const char* name) {
     memset(ed, 0, sizeof(*ed));
     ed->active = false;
@@ -568,18 +570,31 @@ static void place_active_tool_player(SbEditor* ed, SbPlayerState* pl) {
 #define SB_STAGE_ROWS 6u /* host, music, light, sky, title card, export */
 #define SB_STAGE_ROW_EXPORT 5u
 
+/* The menu's pages, in D-Pad Left / Right order. */
+static uint8_t next_menu_page(uint8_t page, bool back) {
+    static const uint8_t order[3] = { SB_MENU_STAGE, SB_MENU_PRESET, SB_MENU_IMPORT };
+    unsigned i = 0;
+    while (i < 3u && order[i] != page) i++;
+    if (i >= 3u) return SB_MENU_STAGE;
+    return order[back ? (i + 2u) % 3u : (i + 1u) % 3u];
+}
+
 static void step_private_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInput* in) {
     if (in->pressed & SB_BTN_DUP) {
         if (pl->menu_row > 0) pl->menu_row--;
     }
-    uint8_t last_row = (pl->menu_page == SB_MENU_PRESET) ? (uint8_t)(SB_PRESET_COUNT - 1u) : (uint8_t)(SB_STAGE_ROWS - 1u);
+    uint8_t last_row = (pl->menu_page == SB_MENU_PRESET) ? (uint8_t)(SB_PRESET_COUNT - 1u)
+                     : (pl->menu_page == SB_MENU_IMPORT) ? (uint8_t)(ed->import_count ? ed->import_count - 1u : 0u)
+                     : (uint8_t)(SB_STAGE_ROWS - 1u);
     if (in->pressed & SB_BTN_DDOWN) {
         if (pl->menu_row < last_row) pl->menu_row++;
     }
-    /* D-Pad Left / Right flips between the two pages: stage settings and templates. */
+    /* D-Pad Left / Right goes through the pages: stage settings, templates, load stage. */
     if (in->pressed & (SB_BTN_DRIGHT | SB_BTN_DLEFT)) {
-        pl->menu_page = (pl->menu_page == SB_MENU_PRESET) ? SB_MENU_STAGE : SB_MENU_PRESET;
+        pl->menu_page = next_menu_page(pl->menu_page, (in->pressed & SB_BTN_DLEFT) != 0u);
         pl->menu_row = 0;
+        if (pl->menu_page == SB_MENU_IMPORT) ed->import_refresh = (uint8_t)(1u + (uint8_t)(pl - ed->players));
+        return;
     }
     if (in->pressed & SB_BTN_B) {
         pl->menu_page = SB_MENU_NONE;
@@ -597,6 +612,9 @@ static void step_private_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInp
             else if (pl->menu_row == 4) ed->doc.title_card = ed->doc.title_card ? 0u : 1u;
         } else if (pl->menu_page == SB_MENU_PRESET) {
             sb_editor_load_preset(ed, pl->menu_row);
+            pl->menu_page = SB_MENU_NONE;
+        } else if (pl->menu_page == SB_MENU_IMPORT && pl->menu_row < ed->import_count) {
+            ed->import_request = (uint8_t)(1u + pl->menu_row); /* the host loads the file */
             pl->menu_page = SB_MENU_NONE;
         }
     }
@@ -1403,6 +1421,187 @@ int sb_editor_export_sbstage(const SbEditor* ed, const char* dir, char* out_path
     return 0;
 }
 
+/* ---- import (.sbstage) ---- */
+
+/* Directory listing. Native builds reach the C runtime by symbol name (the decomp's MSL has no dirent): the fork
+ * builds the game library for x86-64 Linux (glibc) and 64-bit Windows only, so the two layouts are fixed. */
+#if defined(MU_NATIVE) && defined(_WIN32)
+typedef struct { uint32_t attrs; uint32_t times[6]; uint32_t size_hi, size_lo, r0, r1; char name[260]; char alt[14];
+                 uint32_t pad[3]; } SbFindData; /* WIN32_FIND_DATAA */
+void* __stdcall FindFirstFileA(const char* pattern, SbFindData* data);
+int __stdcall FindNextFileA(void* h, SbFindData* data);
+int __stdcall FindClose(void* h);
+#define SB_INVALID_HANDLE ((void*)(intptr_t)-1)
+#elif defined(MU_NATIVE)
+typedef struct { uint64_t ino; int64_t off; uint16_t reclen; uint8_t type; char name[256]; } SbDirent; /* glibc x86-64 */
+void* sb_crt_opendir(const char* path) __asm__("opendir");
+SbDirent* sb_crt_readdir(void* d) __asm__("readdir");
+int sb_crt_closedir(void* d) __asm__("closedir");
+#elif defined(_WIN32)
+#include <windows.h>
+#else
+#include <dirent.h>
+#endif
+
+static bool sb_is_sbstage_name(const char* n) {
+    size_t len = strlen(n);
+    if (len <= 8u || n[0] == '.') return false;
+    const char* e = n + len - 8u;
+    const char* want = ".sbstage";
+    for (unsigned i = 0; i < 8u; i++) {
+        char c = e[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != want[i]) return false;
+    }
+    return true;
+}
+
+static void sb_add_name(char (*names)[SB_IMPORT_NAME], uint32_t* n, uint32_t max, const char* name) {
+    if (*n >= max || !sb_is_sbstage_name(name) || strlen(name) >= SB_IMPORT_NAME) return; /* too long to name back */
+    uint32_t at = *n;
+    while (at > 0u && strcmp(names[at - 1u], name) > 0) { /* sorted insert */
+        memcpy(names[at], names[at - 1u], SB_IMPORT_NAME);
+        at--;
+    }
+    snprintf(names[at], SB_IMPORT_NAME, "%s", name);
+    (*n)++;
+}
+
+uint32_t sb_list_sbstage(const char* dir, char (*names)[SB_IMPORT_NAME], uint32_t max) {
+    uint32_t n = 0;
+    if (!dir || !names || !max) return 0;
+#if defined(_WIN32)
+    char pattern[512];
+    if (snprintf(pattern, sizeof(pattern), "%s/*.sbstage", dir) >= (int)sizeof(pattern)) return 0;
+#if defined(MU_NATIVE)
+    SbFindData fd;
+    void* h = FindFirstFileA(pattern, &fd);
+    if (h == SB_INVALID_HANDLE) return 0;
+    do {
+        if (!(fd.attrs & 0x10u)) sb_add_name(names, &n, max, fd.name);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#else
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) sb_add_name(names, &n, max, fd.cFileName);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+#endif
+#elif defined(MU_NATIVE)
+    void* d = sb_crt_opendir(dir);
+    if (!d) return 0;
+    for (SbDirent* e; (e = sb_crt_readdir(d)) != NULL;) sb_add_name(names, &n, max, e->name);
+    sb_crt_closedir(d);
+#else
+    DIR* d = opendir(dir);
+    if (!d) return 0;
+    for (struct dirent* e; (e = readdir(d)) != NULL;) sb_add_name(names, &n, max, e->d_name);
+    closedir(d);
+#endif
+    return n;
+}
+
+static uint32_t sb_rd16(const uint8_t* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8); }
+static uint32_t sb_rd32(const uint8_t* p) { return sb_rd16(p) | (sb_rd16(p + 2) << 16); }
+
+#define SB_IMPORT_MAX_FILE (2u * 1024u * 1024u) /* preview.png included; sbstage.py allows 8 MB, the game reads 2 */
+static uint8_t s_import_buf[SB_IMPORT_MAX_FILE];
+
+static int import_fail(char* err, uint32_t cap, const char* why) {
+    if (err && cap) snprintf(err, cap, "%s", why);
+    return -1;
+}
+
+int sb_editor_import_sbstage(SbEditor* ed, const char* path, char* err, uint32_t cap) {
+    if (err && cap) err[0] = '\0';
+    if (!ed || !path) return import_fail(err, cap, "no file");
+    SB_FILE* f = sb_fopen(path, "rb");
+    if (!f) return import_fail(err, cap, "cannot open it");
+    size_t n = sb_fread(s_import_buf, 1, SB_IMPORT_MAX_FILE, f);
+    sb_fclose(f);
+    if (n < 22u || n >= SB_IMPORT_MAX_FILE) return import_fail(err, cap, n < 22u ? "not a .sbstage" : "too big");
+    const uint8_t* b = s_import_buf;
+    if (sb_rd32(b) != 0x04034b50u) return import_fail(err, cap, "not a .sbstage");
+
+    /* End of central directory: the last 22 bytes (the export writes no comment), else search back a little. */
+    size_t eocd = n - 22u, stop = n > 22u + 1024u ? n - 22u - 1024u : 0u;
+    while (sb_rd32(b + eocd) != 0x06054b50u) {
+        if (eocd == stop) return import_fail(err, cap, "damaged file");
+        eocd--;
+    }
+    uint32_t count = sb_rd16(b + eocd + 10), cd_size = sb_rd32(b + eocd + 12), cd_off = sb_rd32(b + eocd + 16);
+    if (count == 0u || count > 3u || (size_t)cd_off + cd_size > eocd) return import_fail(err, cap, "damaged file");
+
+    const uint8_t* json = NULL;
+    uint32_t json_len = 0;
+    const uint8_t* meta = NULL;
+    uint32_t meta_len = 0;
+    size_t at = cd_off;
+    for (uint32_t i = 0; i < count; i++) {
+        if (at + 46u > eocd || sb_rd32(b + at) != 0x02014b50u) return import_fail(err, cap, "damaged file");
+        uint32_t method = sb_rd16(b + at + 10), flags = sb_rd16(b + at + 8), crc = sb_rd32(b + at + 16);
+        uint32_t csize = sb_rd32(b + at + 20), usize = sb_rd32(b + at + 24);
+        uint32_t nlen = sb_rd16(b + at + 28), xlen = sb_rd16(b + at + 30), clen = sb_rd16(b + at + 32);
+        uint32_t loff = sb_rd32(b + at + 42);
+        if (at + 46u + nlen > eocd || nlen == 0u || nlen > 32u) return import_fail(err, cap, "damaged file");
+        char name[33];
+        memcpy(name, b + at + 46u, nlen);
+        name[nlen] = '\0';
+        bool is_json = strcmp(name, "stage.json") == 0, is_meta = strcmp(name, "meta.json") == 0;
+        if (!is_json && !is_meta && strcmp(name, "preview.png") != 0) return import_fail(err, cap, "unexpected file in it");
+        if (flags & 1u) return import_fail(err, cap, "encrypted");
+        if (method != 0u || csize != usize) return import_fail(err, cap, "compressed: re-save it");
+        if ((size_t)loff + 30u > cd_off || sb_rd32(b + loff) != 0x04034b50u) return import_fail(err, cap, "damaged file");
+        size_t data = loff + 30u + sb_rd16(b + loff + 26) + sb_rd16(b + loff + 28);
+        if (data + usize > cd_off) return import_fail(err, cap, "damaged file");
+        if ((is_json || is_meta) && sb_crc32(b + data, usize) != crc) return import_fail(err, cap, "damaged file");
+        if (is_json) { json = b + data; json_len = usize; }
+        if (is_meta) { meta = b + data; meta_len = usize; }
+        at += 46u + nlen + xlen + clen;
+    }
+    if (!json || !meta) return import_fail(err, cap, "not a .sbstage");
+    if (json_len == 0u || json_len > SB_IMPORT_MAX_JSON) return import_fail(err, cap, "stage too big");
+
+    char mbuf[1024];
+    uint32_t ml = meta_len < sizeof(mbuf) - 1u ? meta_len : (uint32_t)sizeof(mbuf) - 1u;
+    memcpy(mbuf, meta, ml);
+    mbuf[ml] = '\0';
+    char fmt[16];
+    float ver = 0.0f;
+    if (!json_extract_str(mbuf, "format", fmt, sizeof(fmt)) || strcmp(fmt, "sbstage") != 0)
+        return import_fail(err, cap, "not a .sbstage");
+    if (!json_extract_num(mbuf, "format_version", &ver) || ver < 1.0f) return import_fail(err, cap, "not a .sbstage");
+    if (ver > (float)SB_SBSTAGE_FORMAT_VERSION + 0.5f) return import_fail(err, cap, "made by a newer version");
+
+    /* sb_editor_load_json reads a file: write stage.json beside the editor's own, then load it. */
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s.import", SB_INGAME_STAGE);
+    sb_make_parent_dirs(tmp);
+    SB_FILE* o = sb_fopen(tmp, "wb");
+    if (!o) return import_fail(err, cap, "cannot write Mods");
+    size_t w = sb_fwrite(json, 1, json_len, o);
+    sb_fclose(o);
+    if (w != json_len) { (void)sb_remove(tmp); return import_fail(err, cap, "cannot write Mods"); }
+
+    /* Keep who is editing where; the stage, undo history and baked-shape state start over, as on load. */
+    SbPlayerState players[SB_ED_MAX_PLAYERS];
+    memcpy(players, ed->players, sizeof(players));
+    bool active = ed->active;
+    int r = sb_editor_load_json(ed, tmp);
+    (void)sb_remove(tmp);
+    memcpy(ed->players, players, sizeof(players));
+    ed->active = active;
+    clear_all_selections(ed);
+    for (uint8_t p = 0; p < SB_ED_MAX_PLAYERS; p++) ed->players[p].menu_page = SB_MENU_NONE;
+    if (r < 0) return import_fail(err, cap, "unreadable stage");
+    ed->layer_bake_id[0] = '\0';
+    for (uint16_t i = 0; i < ed->doc.shape_count; i++) ed->doc.shapes[i].baked = 0; /* nothing of it is baked */
+    return 0;
+}
+
 /* ---- the baked stage's shapes ---- */
 
 static bool near2(float a, float b) { return fabsf(a - b) <= 0.011f; } /* the layer file keeps two decimals */
@@ -1665,7 +1864,25 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
         }
         hud_put(h, 0, 1, G(DUPDOWN), 0, 0, ANY, "Pick setting");
         hud_put(h, 1, 1, G(A), 0, 0, ANY, pl->menu_row == SB_STAGE_ROW_EXPORT ? "Export the stage" : "Change it");
-        hud_put(h, 2, 1, G(DLEFTRIGHT), 0, 0, ANY, "Templates page");
+        hud_put(h, 2, 1, G(DLEFTRIGHT), 0, 0, ANY, "Other pages");
+        hud_put(h, 3, 1, G(B), 0, 0, ANY, "Close menu");
+        return true;
+    }
+    if (pl->menu_page == SB_MENU_IMPORT) {
+        snprintf(h->title, sizeof(h->title), "P%u  Load stage (replaces yours)", P);
+        if (!ed->import_count) {
+            hud_put(h, 0, 0, 0, 0, 0, ANY, "  No .sbstage files yet");
+            hud_put(h, 1, 0, 0, 0, 0, ANY, "  Put them in Mods/");
+            hud_put(h, 2, 0, 0, 0, 0, ANY, "  StageBuilder/imports");
+        }
+        unsigned first = (pl->menu_row >= SB_HUD_ROWS) ? (unsigned)(pl->menu_row - SB_HUD_ROWS + 1u) : 0u;
+        for (unsigned r = 0; r < SB_HUD_ROWS && first + r < ed->import_count; r++) {
+            hud_put(h, (int)r, 0, 0, 0, 0, ANY, "%s %s", (pl->menu_row == first + r) ? ">" : " ",
+                    ed->import_names[first + r]);
+        }
+        hud_put(h, 0, 1, G(DUPDOWN), 0, 0, ANY, "Pick stage");
+        if (ed->import_count) hud_put(h, 1, 1, G(A), 0, 0, ANY, "Load it");
+        hud_put(h, 2, 1, G(DLEFTRIGHT), 0, 0, ANY, "Other pages");
         hud_put(h, 3, 1, G(B), 0, 0, ANY, "Close menu");
         return true;
     }
@@ -1677,7 +1894,7 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
         }
         hud_put(h, 0, 1, G(DUPDOWN), 0, 0, ANY, "Pick template");
         hud_put(h, 1, 1, G(A), 0, 0, ANY, "Load it");
-        hud_put(h, 2, 1, G(DLEFTRIGHT), 0, 0, ANY, "Settings page");
+        hud_put(h, 2, 1, G(DLEFTRIGHT), 0, 0, ANY, "Other pages");
         hud_put(h, 3, 1, G(B), 0, 0, ANY, "Close menu");
         return true;
     }

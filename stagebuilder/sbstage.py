@@ -128,7 +128,8 @@ def pack(doc, out, author=None, description=None, preview=None, needs_native=Non
         meta["author"] = author
     if description:
         meta["description"] = description
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    # Stored, not deflated: the game reads it itself (sb_editor_import_sbstage has no inflate), and it is small.
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
         z.writestr("stage.json", json.dumps(doc, indent=1))
         z.writestr("meta.json", json.dumps(meta, indent=1))
         if preview:
