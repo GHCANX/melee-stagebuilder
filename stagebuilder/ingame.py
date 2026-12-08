@@ -29,6 +29,9 @@ INGAME = "ingame_stage.json"
 BASE = "base_stage.json"
 REQUEST = "export_request.json"
 STATUS = "export_status.txt"
+# The stage a Stage Builder session plays on (the fork's VS Mode > Stage Builder row): an external stage id.
+SESSION = "session_stage.txt"
+SESSION_STAGE = {"battlefield": 31, "finaldestination": 32}
 # What the in-game editor places, and so what moves between the layer and the stage.
 PLACED = ("shapes", "props", "objects", "items")
 TOL = 0.011  # the in-game editor writes two decimals
@@ -298,7 +301,8 @@ def explicit_object(o):
 
 def remember_launch(mu_dir, doc, plan=None):
     """Keeps the launched stage, for exports from the in-game editor and for the in-game editor to edit its
-    shapes, and takes it out of the layer."""
+    shapes, and takes it out of the layer. Also points Stage Builder sessions (the fork's VS Mode row) at its
+    host's slot."""
     base = {k: v for k, v in doc.items() if k not in BAKE_KEYS}
     info = bake_info(doc, plan)
     if info:
@@ -306,6 +310,8 @@ def remember_launch(mu_dir, doc, plan=None):
         base["objects"] = [explicit_object(ob) for ob in doc.get("objects") or []]
         base.update(info)
     write_json(path(mu_dir, BASE), base)
+    with open(path(mu_dir, SESSION), "w", encoding="utf-8") as f:
+        f.write(f"{SESSION_STAGE.get(doc.get('host', 'battlefield'), 31)}\n")
     return drop_baked(mu_dir, doc)
 
 

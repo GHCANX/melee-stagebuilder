@@ -272,6 +272,24 @@ Checked against Melee Unlocked 1.0.64 (December 2026; first written against 1.0.
   port of that code (`MuGrStage` descriptors under `sourceport/game/mexstages/`). Otherwise the row stays
   locked.
 
+## Stage Builder in Melee Unlocked's menus (the fork)
+
+[GHCANX/melee-unlocked-stagebuilder](https://github.com/GHCANX/melee-unlocked-stagebuilder) is Melee Unlocked with
+the native module built in. It adds a **Stage Builder** row at the bottom of VS Mode. Picking it starts a session:
+the character select works as usual, then Start goes straight into a match on the session stage with no stage
+select, a 99-stock match with no clock that can be paused, and the editor open from the first frame. Going back to
+the menus ends the session.
+
+- The session stage is the external stage id in `Mods/StageBuilder/session_stage.txt`: Bake & Launch writes 31
+  (Battlefield) or 32 (Final Destination) for the stage's host (`ingame.remember_launch`). With no file, it is
+  Battlefield.
+- The editor needs the live pool baked into the stage file. On a stage the Stage Builder did not bake, the HUD says
+  `No editor pool: Bake & Launch once`.
+- In the module: `sb_session_begin`, `sb_session_end`, `sb_session_active` and `sb_session_stage`
+  (`mu_gr_stagebuilder.c`). In the fork: the row and its label (`mexstages/stagebuilder_menu/`), the menu tables
+  and the session rules (`sourceport/patches/stagebuilder-native.patch`), and `mu_test_vs_stage` returning the
+  session stage.
+
 ## Shareable stages (.sbstage)
 
 A baked `GrNBa.dat` (and the zip and files pack that carry it) is Battlefield's file from your own disc rebuilt

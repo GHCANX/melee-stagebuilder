@@ -89,6 +89,8 @@ class IngameTests(unittest.TestCase):
         self.assertEqual(layer["shapes"], [])
         self.assertEqual(layer["name"], "Stage Builder")
         self.assertEqual(ingame.read_json(ingame.path(self.mu, ingame.BASE))["name"], "My Stage")
+        with open(ingame.path(self.mu, ingame.SESSION), encoding="utf-8") as f:  # sessions play on its host's slot
+            self.assertEqual(f.read().strip(), "32" if merged.get("host") == "finaldestination" else "31")
         # a launch of a stage without them leaves the layer alone
         self.write_layer()
         self.assertEqual(ingame.drop_baked(self.mu, BASE), 1)

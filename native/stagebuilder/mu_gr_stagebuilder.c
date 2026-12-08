@@ -1131,10 +1131,34 @@ static void sb_proc(HSD_GObj* gobj) {
     sb_step_frame(&rc->state, snaps, nf, &k_host_ops, rc);
 }
 
+/* ---- Stage Builder sessions ----
+ * The Melee Unlocked Stage Builder fork adds a Stage Builder row to VS Mode (its mnmain.c patch): picking it starts a
+ * session, the character select then goes straight to the session stage (no stage select, through
+ * mu_test_vs_stage), the match is a 99-stock one with no clock (gm_80167BC8), and the editor opens as it starts.
+ * Going back to the menus ends the session. The session stage is the external stage id in SB_SESSION_STAGE (Bake &
+ * Launch and the installer write it), Battlefield (31) when that file is missing. */
+#define SB_SESSION_STAGE "Mods/StageBuilder/session_stage.txt"
+#define SB_SESSION_DEFAULT_STAGE 31
+static int s_session;
+
+void sb_session_begin(void) { s_session = 1; }
+void sb_session_end(void) { s_session = 0; }
+int sb_session_active(void) { return s_session; }
+
+int sb_session_stage(void) {
+    char buf[16];
+    int n = 0, digits = 0;
+    if (sb_read_text_file(SB_SESSION_STAGE, buf, sizeof(buf)) > 0) {
+        for (const char* c = buf; *c >= '0' && *c <= '9' && n <= 1023; c++, digits++) n = n * 10 + (*c - '0');
+        if (digits && n <= 1023) return n;
+    }
+    return SB_SESSION_DEFAULT_STAGE;
+}
+
 static void sb_attach_common(int mover_map_id, bool always_attach) {
     HSD_Archive* archive = grDatFiles_801C6330(0)->unk0;
     const uint8_t* sbb = archive ? (const uint8_t*)HSD_ArchiveGetPublicAddress(archive, "sb_behaviours") : NULL;
-    if (!always_attach && !sbb) {
+    if (!always_attach && !sbb && !s_session) {
         int stage = -1, kind[6], cpu[6], level[6], costume[6];
         extern int mu_match_request(int* stage, int* kind, int* cpu, int* level, int* costume, int count);
         if (!mu_match_request(&stage, kind, cpu, level, costume, 6)) return;
@@ -1260,6 +1284,12 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
         sb_load_table(&rc->state, sbb_buf, (uint32_t)nsbb);
     } else if (sbb) {
         sb_load_table(&rc->state, sbb, 0x10000u);
+    }
+    if (s_session) {
+        /* A Stage Builder session starts in the editor. With no live pool (a stage the Stage Builder did not bake)
+         * shapes cannot be drawn here: say how to get one. */
+        rc->editor.active = true;
+        if (!rc->box_slots) sb_export_message(rc, "No editor pool: Bake & Launch once", NULL);
     }
     GObj_InitUserData(ctrl, 0, HSD_Free, rc);
     HSD_GObj_SetupProc(ctrl, sb_proc, 4);
