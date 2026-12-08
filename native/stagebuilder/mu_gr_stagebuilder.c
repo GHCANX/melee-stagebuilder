@@ -114,6 +114,7 @@ typedef struct SbRuntimeCtx {
     uint32_t     saved_hash;       /* sb_doc_hash of the layer as last written to SB_INGAME_STAGE */
     uint8_t      run_host;         /* the host this match runs on: 0 Battlefield, 1 Final Destination */
     bool         host_note;        /* the "host changes next session" message has shown for this change */
+    bool         play;             /* a custom stage picked on stage select (sb_play_begin): no editing, VS rules */
     HSD_DObj*    baked_dobj[SB_ED_MAX_SHAPES]; /* static shape k's DObj on map gobj 0's layout joint */
     uint64_t     baked_hidden;     /* bit b: baked shape b is hidden (edited or deleted in the editor) */
     SbEditor     editor;       /* in-game controller stage editor (L+R+D-Pad Up to toggle) */
@@ -124,6 +125,13 @@ typedef struct SbRuntimeCtx {
 __attribute__((used)) const char sb_native_features[] = "SB_NATIVE_FEATURES:livesave,ledges,export,oneway,editbaked,topbottom";
 
 static int s_session; /* a Stage Builder session is on (sb_session_begin, below) */
+/* A custom stage picked on stage select (the fork's Custom stage tile): the .sbstage to play, "" for none. The match
+ * keeps its own VS rules; the editor stays shut and nothing is saved. */
+static char s_play_path[160];
+
+void sb_play_begin(const char* path) { snprintf(s_play_path, sizeof(s_play_path), "%s", path ? path : ""); }
+void sb_play_end(void) { s_play_path[0] = '\0'; }
+int sb_play_active(void) { return s_play_path[0] != '\0'; }
 
 /* FNV-1a over the stage the in-game editor holds: the layer is written again only when this changes. */
 static uint32_t sb_doc_hash(const SbEdDoc* d) {
@@ -137,6 +145,7 @@ static uint32_t sb_doc_hash(const SbEdDoc* d) {
 
 /* Writes the in-game layer if it changed since it was last written. */
 static void sb_save_layer(SbRuntimeCtx* rc) {
+    if (rc->play) return; /* a played custom stage is not the player's own editor stage */
     uint32_t h = sb_doc_hash(&rc->editor.doc);
     if (h == rc->saved_hash) return;
     if (sb_editor_save_json(&rc->editor, SB_INGAME_STAGE) == 0) rc->saved_hash = h;
@@ -1031,9 +1040,9 @@ static void sb_proc(HSD_GObj* gobj) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)gobj->user_data;
     if (!rc) return;
     if (!rc->pool_synced) sb_pool_sync(rc); /* shapes loaded from ingame_stage.json show from the first frame */
-    {
+    if (!rc->play) {
         /* Stage testing has no use for the match clock, and it sits over the editor's menu: keep it hidden
-         * (NULL-safe, and ifTime_UpdateTimers does not clear the flag again). */
+         * (NULL-safe, and ifTime_UpdateTimers does not clear the flag again). A played custom stage keeps it. */
         extern void ifTime_HideTimers(void);
         ifTime_HideTimers();
     }
@@ -1050,7 +1059,11 @@ static void sb_proc(HSD_GObj* gobj) {
         inputs[p].pressed  = pad->trigger;
     }
     bool was_active = rc->editor.active;
+    if (rc->play) memset(inputs, 0, sizeof(inputs)); /* a played custom stage cannot be edited */
     sb_editor_step_multi(&rc->editor, inputs, SB_ED_MAX_PLAYERS);
+    /* Played: it was attached in edit mode so that this first frame leaves it like a playtest does (behaviours
+     * table, objects, pool), then it stays shut. */
+    if (rc->play) rc->editor.active = false;
     sb_export_step(rc);
     sb_import_step(rc);
     /* The Host row (or a loaded stage) picked the other host: the stage file cannot change under a running match,
@@ -1164,7 +1177,7 @@ static void sb_proc(HSD_GObj* gobj) {
 #define SB_SESSION_DEFAULT_STAGE 31
 
 void sb_session_begin(void) { s_session = 1; }
-void sb_session_end(void) { s_session = 0; }
+void sb_session_end(void) { s_session = 0; s_play_path[0] = '\0'; } /* back in the menus: no custom stage either */
 int sb_session_active(void) { return s_session; }
 
 /* The saved stage's host as an external stage id, or -1. "host" is written near the top (sb_editor_save_json). */
@@ -1205,7 +1218,7 @@ int sb_session_stage(void) {
 static void sb_attach_common(int mover_map_id, bool always_attach) {
     HSD_Archive* archive = grDatFiles_801C6330(0)->unk0;
     const uint8_t* sbb = archive ? (const uint8_t*)HSD_ArchiveGetPublicAddress(archive, "sb_behaviours") : NULL;
-    if (!always_attach && !sbb && !s_session) {
+    if (!always_attach && !sbb && !s_session && !s_play_path[0]) {
         int stage = -1, kind[6], cpu[6], level[6], costume[6];
         extern int mu_match_request(int* stage, int* kind, int* cpu, int* level, int* costume, int count);
         if (!mu_match_request(&stage, kind, cpu, level, costume, 6)) return;
@@ -1224,13 +1237,22 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
     rc->pool_group_base = SB_NO_INDEX;
     for (uint16_t i = 0; i < SB_POOL_MAX_SLOTS; i++) rc->slot_owner[i] = SB_POOL_NO_OWNER;
     for (uint16_t i = 0; i < SB_POOL_MAX_OUTLINES; i++) rc->outline_owner[i] = SB_POOL_NO_OWNER;
-    if (sb_editor_load_json(&rc->editor, SB_INGAME_STAGE) < 0) {
+    if (s_play_path[0]) {
+        char err[48];
+        rc->play = true;
+        sb_editor_init(&rc->editor, "Custom stage");
+        if (sb_editor_import_sbstage(&rc->editor, s_play_path, err, sizeof(err)) != 0) {
+            OSReport("sb_attach: custom stage %s not loaded: %s\n", s_play_path, err);
+            sb_editor_init(&rc->editor, "Custom stage");
+            sb_editor_load_preset(&rc->editor, SB_PRESET_STARTER); /* ground to stand on */
+        }
+    } else if (sb_editor_load_json(&rc->editor, SB_INGAME_STAGE) < 0) {
         sb_editor_init(&rc->editor, "Stage Builder");
         /* A first session on the editor's base stage (no shapes of its own): start from the starter template so
          * there is ground under the spawn points. */
         if (s_session) sb_editor_load_preset(&rc->editor, SB_PRESET_STARTER);
     }
-    bool baked_loaded = sb_editor_load_baked(&rc->editor, SB_BASE_STAGE) > 0;
+    bool baked_loaded = !rc->play && sb_editor_load_baked(&rc->editor, SB_BASE_STAGE) > 0;
     rc->run_host = mover_map_id == 3 ? 1u : 0u;
 
     /* Locate the mover map gobj (6 on Battlefield, 3 on Final Destination).
@@ -1339,6 +1361,7 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
     } else if (sbb) {
         sb_load_table(&rc->state, sbb, 0x10000u);
     }
+    if (rc->play) rc->editor.active = true; /* left on the first frame (sb_proc) */
     if (s_session) {
         /* A Stage Builder session starts in the editor. With no live pool (a stage the Stage Builder did not bake)
          * shapes cannot be drawn here: say how to get one. */
