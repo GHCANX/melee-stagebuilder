@@ -85,7 +85,7 @@ jobs:
   test-debian:
     runs-on: ubuntu-latest
     container:
-      image: mcr.microsoft.com/dotnet/sdk:10.0-bookworm-slim
+      image: mcr.microsoft.com/dotnet/sdk:10.0  # Debian 13 (trixie): .NET 10 has no Bookworm image; launcher-bare-debian still covers Bookworm
     steps:
       - name: Install Debian toolchain (Python, Pillow, gcc, Node.js, git)
         run: |
@@ -99,5 +99,5 @@ jobs:
       - name: Build hsdtool
         run: dotnet build -c Release hsdtool
 
-      - name: Run test suite on Debian Bookworm
+      - name: Run test suite on Debian 13
         run: python3 -m unittest discover -s tests -v
