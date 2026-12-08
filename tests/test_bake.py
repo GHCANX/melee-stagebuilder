@@ -64,6 +64,11 @@ class CollisionLayout(unittest.TestCase):
                     self.assertTrue(v0 <= lines[li]["v1"] < v0 + vn, "a group's lines use its own vertices")
         self.assertEqual(sorted(owned), list(range(len(lines))), "every line belongs to exactly one group")
 
+    def test_slot_map_parts_cover_slots(self):
+        """Every stage slot has its retail map part count, which a slot bake is padded to (mu_export.export)."""
+        self.assertEqual(set(bake.SLOT_MAP_PARTS), set(bake.SLOTS))
+        self.assertEqual((bake.SLOT_MAP_PARTS["GrNBa"], bake.SLOT_MAP_PARTS["GrNLa"]), (7, 10))
+
     def test_examples(self):
         for path in sorted(glob.glob(os.path.join(REPO, "examples", "*.json"))):
             with self.subTest(path=os.path.basename(path)):

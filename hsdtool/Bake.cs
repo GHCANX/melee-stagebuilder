@@ -78,6 +78,8 @@ static class Bake
             WriteNativeBehaviours(file, plan.GetProperty("name").GetString() ?? "Stage", nat, objJoints);
 
         WriteStageMarker(file, host);
+        if (plan.TryGetProperty("map_parts", out var mp) && mp.ValueKind == JsonValueKind.Number)
+            PadMapParts(mh, mp.GetInt32());
 
         gen.SaveChanges();
         file.Save(outPath);
@@ -433,6 +435,25 @@ static class Bake
         string name = "sb_stage_" + host;
         file.Roots.RemoveAll(r => r.Name.StartsWith("sb_stage_"));
         file.Roots.Add(new HSDRootNode { Name = name, Data = new HSDAccessor { _s = new HSDStruct(buf) } });
+    }
+
+    // A stage installed in another slot (mu_export.py --slot) must have at least as many map parts as that slot's own
+    // file: Melee Unlocked keeps the game's stage when a replacement lacks one (source_host.cpp, stage_map_parts:
+    // that stage's code makes an object per part by number). The host's code (Battlefield's 7, Final Destination's
+    // 10) only makes its own, so the extra parts are empty hidden joints that nothing reads.
+    static void PadMapParts(SBM_Map_Head mh, int parts)
+    {
+        var mgs = mh.ModelGroups.Array.ToList();
+        if (parts <= mgs.Count) return;
+        while (mgs.Count < parts)
+        {
+            var root = Kit.MakeJOBJ(0, 0, 0);
+            root.Flags |= JOBJ_FLAG.HIDDEN;
+            mgs.Add(new SBM_Map_GOBJ { RootNode = root });
+        }
+        mh.ModelGroups.Array = mgs.ToArray();
+        mh._s.SetInt32(0x0C, mgs.Count);   // map_head's part count (HSDRaw has no property for it)
+        Console.WriteLine($"map parts padded to {parts} for the stage slot");
     }
 
     static void WriteBE16(byte[] buf, int off, int val)

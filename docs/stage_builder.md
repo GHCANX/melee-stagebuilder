@@ -281,8 +281,9 @@ select, a 99-stock match with no clock that can be paused, and the editor open f
 the menus ends the session.
 
 - The session stage is the external stage id in `Mods/StageBuilder/session_stage.txt`: Bake & Launch writes 31
-  (Battlefield) or 32 (Final Destination) for the stage's host (`ingame.remember_launch`). With no file, it is
-  Battlefield.
+  (Battlefield) or 32 (Final Destination) for the stage's host, or the slot's stage (`ingame.remember_launch`).
+  `mu_export.py --install` does the same, and writes `base_stage.json`, so a session opens the installed stage with
+  its shapes editable and the stage menu's Export writes that stage. With no file, it is Battlefield.
 - The editor needs the live pool baked into the stage file. On a stage the Stage Builder did not bake, the HUD says
   `No editor pool: Bake & Launch once`.
 - In the module: `sb_session_begin`, `sb_session_end`, `sb_session_active` and `sb_session_stage`
@@ -304,6 +305,12 @@ plain Melee Unlocked plays it only in that stage's own slot. The fork plays it i
 - At a match, the fork's stage table (`ground.c` `mu_stage_data`, `mexstages/stagebuilder_fork/sb_slots.c`) reads
   the slot file's public roots once per run. A marked file gets the host's row (callbacks, map gobjs) with the slot's
   file name, so it plays as built and the in-game editor attaches. Unmarked files keep the slot's own row.
+  Lookups keyed by stage id (the ground params' item rates and music) use the host's id, 31 or 32
+  (`sb_slot_param_stkind`): the slot's id has no row in the host's file.
+- Melee Unlocked keeps the game's own stage when a replacement file has fewer map parts (map_head entries) than the
+  retail file (`mods: … lacks 1 of the 8 map parts`). So with a slot, `mu_export.py` adds the slot's count to the
+  plan (`bake.SLOT_MAP_PARTS`, read from the 1.02 disc) and `hsdtool` pads the map_head with hidden empty parts
+  (`PadMapParts`). The host's code creates only the parts it knows, so the padding is never drawn.
 - Offline only: online, opponents play the slot's own code on the clean file (Melee Unlocked's online forms), so the
   fork leaves online matches alone. A few engine behaviours tied to a slot rather than its stage code may still
   show on some slots; that is untested.
@@ -397,6 +404,15 @@ Done here, with no game data:
 **In game:** exported stages have been launched in Melee Unlocked on Linux with `--mod-dir`, and the native
 in-game editor (`--game-dll`) was checked in matches on 1.0.57. A full in-game pass on 1.0.62 is still pending,
 and the checks below have not all been confirmed:
+
+**In game, fork, 1.0.64 on Linux (2026-12-08):** with `MELEE_GAME_DLL` pointing at the fork's library, these passed:
+the VS Mode row (seven rows, readable); a session (character select, then straight into the editor on the session
+stage, 99 stocks, no clock, pause; normal Melee still shows stage select afterwards); a stage baked with
+`--slot GrOp` played in Dream Land's slot in normal VS and in a session; Export in the stage menu, and
+`sbstage.py check` on the file; the baked shapes editable in a session (10 of 10). Four bugs found on the way are
+fixed: the row overlapping MeleeVS, a crash (`event queue full`) and a hang (`panicMissingStageParam`) on other
+slots, the map part count (above), and the editor reading the wrong joint for the baked shapes. The checks below
+were not repeated.
 
 1. `mu_export.py examples/mu_showcase.json --iso melee.iso --launch …/melee_source.exe`, then Battlefield in
    Training: the stage draws; the fighters spawn on the spawn points and stand, drop through platforms and
