@@ -68,7 +68,8 @@ typedef enum SbMenuPage {
     SB_MENU_SHAPE = 1,
     SB_MENU_STAGE = 2,
     SB_MENU_PRESET = 3,
-    SB_MENU_COUNT = 4,
+    SB_MENU_IMPORT = 4,   /* "Load stage": the .sbstage files in SB_IMPORT_DIR and SB_EXPORT_DIR */
+    SB_MENU_COUNT = 5,
 } SbMenuPage;
 
 /* A shape's solidity (stagedoc SOLIDITY order). Platform and the two "from" kinds are one-way: a platform and
@@ -220,10 +221,16 @@ typedef struct SbHud {
     SbHudEntry entries[SB_HUD_ROWS][SB_HUD_COLS];
 } SbHud;
 
+/* "Load stage" page: the host lists the .sbstage files it finds (sb_list_sbstage) into import_names when a player
+ * opens the page (import_refresh), and loads the one picked (import_request, sb_editor_import_sbstage). */
+#define SB_IMPORT_MAX  32
+#define SB_IMPORT_NAME 40
+
 typedef struct SbEditor {
     bool          active;        /* true = in-game edit mode, false = live match/playtest */
     uint8_t       export_request; /* 1 + the port that picked Export in the stage menu; the host exports and clears it */
-    uint8_t       pad[2];
+    uint8_t       import_refresh; /* 1 + the port that opened the Load stage page: the host fills import_names */
+    uint8_t       import_request; /* 1 + the index in import_names picked; the host loads it and clears this */
     SbPlayerState players[SB_ED_MAX_PLAYERS];
     SbEdDoc       doc;
     uint32_t      undo_count;
@@ -248,7 +255,14 @@ typedef struct SbEditor {
     uint16_t      baked_title_card;            /* the launched stage's title card setting and name */
     char          baked_name[24];
     SbEdObject    baked_objects[SB_ED_MAX_OBJECTS];
+    /* Load stage page (at the end, so the fields above keep their offsets) */
+    uint8_t       import_count;
+    uint8_t       import_pad[3];
+    char          import_names[SB_IMPORT_MAX][SB_IMPORT_NAME];
 } SbEditor;
+
+/* sizeof(SbEditor), for tests that reach the fields at its end. */
+SB_API uint32_t sb_editor_size(void);
 
 SB_API void sb_editor_init(SbEditor* ed, const char* name);
 SB_API void sb_editor_load_preset(SbEditor* ed, uint8_t preset);
@@ -296,6 +310,20 @@ SB_API int  sb_remove_file(const char* path);
 #define SB_EXPORT_DIR "Mods/StageBuilder/exports"
 #define SB_SBSTAGE_FORMAT_VERSION 1
 SB_API int  sb_editor_export_sbstage(const SbEditor* ed, const char* dir, char* out_path, uint32_t cap);
+
+/* Import, the other way: the .sbstage files (anyone's, shared) a player drops into SB_IMPORT_DIR, and the game's own
+ * exports, are listed on the stage menu's Load stage page; picking one replaces the stage in the editor, which draws
+ * it with the live pool (no bake). The file is checked as stagebuilder/sbstage.py does: a stored (uncompressed) zip
+ * of stage.json and meta.json (and an optional preview.png), nothing else, a format_version the game knows, and a
+ * stage.json of at most SB_IMPORT_MAX_JSON bytes. */
+#define SB_IMPORT_DIR "Mods/StageBuilder/imports"
+#define SB_IMPORT_MAX_JSON 32000
+/* The .sbstage files in dir, sorted by name, up to max: their file names into names (SB_IMPORT_NAME each, the
+ * extension dropped when it would not fit). Returns how many, 0 when the folder is missing. */
+SB_API uint32_t sb_list_sbstage(const char* dir, char (*names)[SB_IMPORT_NAME], uint32_t max);
+/* Load path into the editor, keeping the players' cursors and edit mode. 0 on success; otherwise -1 with a short
+ * reason for the HUD in err (cap bytes). */
+SB_API int  sb_editor_import_sbstage(SbEditor* ed, const char* path, char* err, uint32_t cap);
 
 SB_API int  sb_editor_save_slot(const SbEditor* ed, const char* dir, uint32_t slot);
 SB_API int  sb_editor_load_slot(SbEditor* ed, const char* dir, uint32_t slot);

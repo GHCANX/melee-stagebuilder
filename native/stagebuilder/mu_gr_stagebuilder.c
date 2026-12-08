@@ -111,6 +111,7 @@ typedef struct SbRuntimeCtx {
     uint32_t     export_msg_age;   /* frames the export message has shown (0: none) */
     char         export_msg[48];   /* replaces the HUD title while it shows */
     char         export_shared[64]; /* the .sbstage the last export wrote (file name) */
+    char         import_paths[SB_IMPORT_MAX][96]; /* the Load stage page's files, as import_names lists them */
     uint32_t     save_tick;        /* frames since the in-game layer was last checked for changes, while editing */
     uint32_t     saved_hash;       /* sb_doc_hash of the layer as last written to SB_INGAME_STAGE */
     HSD_DObj*    baked_dobj[SB_ED_MAX_SHAPES]; /* static shape k's DObj on map gobj 0's layout joint */
@@ -964,6 +965,46 @@ static void sb_export_message(SbRuntimeCtx* rc, const char* fmt, const char* arg
     rc->export_msg_age = 1u;
 }
 
+/* Load stage page: list the shared stages players dropped into SB_IMPORT_DIR, then the game's own exports, when a
+ * player opens it; load the one picked. Online, both machines step the same editor but only one has the files, so
+ * the page stays empty there. */
+int mu_online_active(void);           /* shim/mu_online.c */
+int mu_online_pending(void);
+int mu_console_rollback_active(void);
+
+static void sb_import_step(SbRuntimeCtx* rc) {
+    SbEditor* ed = &rc->editor;
+    bool online = mu_online_active() || mu_online_pending() || mu_console_rollback_active();
+    if (ed->import_refresh) {
+        ed->import_refresh = 0;
+        ed->import_count = 0;
+        if (!online) {
+            static const char* const dirs[2] = { SB_IMPORT_DIR, SB_EXPORT_DIR };
+            for (unsigned d = 0; d < 2u && ed->import_count < SB_IMPORT_MAX; d++) {
+                uint32_t k = sb_list_sbstage(dirs[d], &ed->import_names[ed->import_count],
+                                             (uint32_t)(SB_IMPORT_MAX - ed->import_count));
+                for (uint32_t i = 0; i < k; i++)
+                    snprintf(rc->import_paths[ed->import_count + i], sizeof(rc->import_paths[0]), "%s/%s", dirs[d],
+                             ed->import_names[ed->import_count + i]);
+                ed->import_count = (uint8_t)(ed->import_count + k);
+            }
+        }
+    }
+    if (ed->import_request) {
+        uint8_t i = (uint8_t)(ed->import_request - 1u);
+        ed->import_request = 0;
+        if (online || i >= ed->import_count) return;
+        char err[48];
+        if (sb_editor_import_sbstage(ed, rc->import_paths[i], err, sizeof(err)) == 0) {
+            rc->editor.baked_count = 0; /* the stage in the editor is all its own now */
+            rc->pool_synced = false;    /* draw it */
+            sb_export_message(rc, "Loaded %s", ed->import_names[i]);
+        } else {
+            sb_export_message(rc, "Can't load it: %s", err);
+        }
+    }
+}
+
 /* Export picked in the stage menu: write the stage for the editor server to bake, then follow its status file.
  * Only the machine of the player who picked it writes (online, both run the same editor step). */
 static void sb_export_step(SbRuntimeCtx* rc) {
@@ -1043,6 +1084,7 @@ static void sb_proc(HSD_GObj* gobj) {
     bool was_active = rc->editor.active;
     sb_editor_step_multi(&rc->editor, inputs, SB_ED_MAX_PLAYERS);
     sb_export_step(rc);
+    sb_import_step(rc);
     if (rc->editor.active) {
         /* Freeze fighters safely at their saved positions while editing so controller inputs
          * never walk them off stage or make them fall/SD during editing. */
@@ -1179,6 +1221,9 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
     for (uint16_t i = 0; i < SB_POOL_MAX_OUTLINES; i++) rc->outline_owner[i] = SB_POOL_NO_OWNER;
     if (sb_editor_load_json(&rc->editor, SB_INGAME_STAGE) < 0) {
         sb_editor_init(&rc->editor, "Stage Builder");
+        /* A first session on the editor's base stage (no shapes of its own): start from the starter template so
+         * there is ground under the spawn points. */
+        if (s_session) sb_editor_load_preset(&rc->editor, SB_PRESET_STARTER);
     }
     bool baked_loaded = sb_editor_load_baked(&rc->editor, SB_BASE_STAGE) > 0;
 
@@ -1292,7 +1337,7 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
         /* A Stage Builder session starts in the editor. With no live pool (a stage the Stage Builder did not bake)
          * shapes cannot be drawn here: say how to get one. */
         rc->editor.active = true;
-        if (!rc->box_slots) sb_export_message(rc, "No editor pool: Bake & Launch once", NULL);
+        if (!rc->box_slots) sb_export_message(rc, "No editor pool: see Mods/StageBuilder/base", NULL);
     }
     GObj_InitUserData(ctrl, 0, HSD_Free, rc);
     HSD_GObj_SetupProc(ctrl, sb_proc, 4);
