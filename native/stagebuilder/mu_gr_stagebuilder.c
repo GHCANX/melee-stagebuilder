@@ -107,13 +107,13 @@ typedef struct SbRuntimeCtx {
     bool         has_saved_pos[SB_MAX_FIGHTERS];
     Vec3         saved_pos[SB_MAX_FIGHTERS];
     SbStageState state;
-    uint32_t     export_wait;      /* frames since this machine sent an export (0: none pending) */
     uint32_t     export_msg_age;   /* frames the export message has shown (0: none) */
     char         export_msg[48];   /* replaces the HUD title while it shows */
-    char         export_shared[64]; /* the .sbstage the last export wrote (file name) */
     char         import_paths[SB_IMPORT_MAX][96]; /* the Load stage page's files, as import_names lists them */
     uint32_t     save_tick;        /* frames since the in-game layer was last checked for changes, while editing */
     uint32_t     saved_hash;       /* sb_doc_hash of the layer as last written to SB_INGAME_STAGE */
+    uint8_t      run_host;         /* the host this match runs on: 0 Battlefield, 1 Final Destination */
+    bool         host_note;        /* the "host changes next session" message has shown for this change */
     HSD_DObj*    baked_dobj[SB_ED_MAX_SHAPES]; /* static shape k's DObj on map gobj 0's layout joint */
     uint64_t     baked_hidden;     /* bit b: baked shape b is hidden (edited or deleted in the editor) */
     SbEditor     editor;       /* in-game controller stage editor (L+R+D-Pad Up to toggle) */
@@ -122,6 +122,8 @@ typedef struct SbRuntimeCtx {
 /* What this module does, as plain text in the game library: stagebuilder/serve.py reads it (ingame.py,
  * game_dll_current) and warns when Bake & Launch would load a library from before these. */
 __attribute__((used)) const char sb_native_features[] = "SB_NATIVE_FEATURES:livesave,ledges,export,oneway,editbaked,topbottom";
+
+static int s_session; /* a Stage Builder session is on (sb_session_begin, below) */
 
 /* FNV-1a over the stage the in-game editor holds: the layer is written again only when this changes. */
 static uint32_t sb_doc_hash(const SbEdDoc* d) {
@@ -954,8 +956,6 @@ static void sb_pool_sync(SbRuntimeCtx* rc) {
     rc->pool_synced = true;
 }
 
-#define SB_EXPORT_POLL 30u        /* frames between looks at the status file */
-#define SB_EXPORT_TIMEOUT 900u    /* 15 s: no editor server is running */
 #define SB_EXPORT_MSG_FRAMES 360u
 
 /* fmt takes one %s (arg), or is the whole message when arg is NULL. */
@@ -1005,58 +1005,26 @@ static void sb_import_step(SbRuntimeCtx* rc) {
     }
 }
 
-/* Export picked in the stage menu: write the stage for the editor server to bake, then follow its status file.
- * Only the machine of the player who picked it writes (online, both run the same editor step). */
+/* Export picked in the stage menu: save the stage and write a shareable .sbstage to SB_EXPORT_DIR, all in the game
+ * (no editor server, no bake). Only the machine of the player who picked it writes (online, both run the same
+ * editor step). */
 static void sb_export_step(SbRuntimeCtx* rc) {
     if (rc->editor.export_request) {
         uint8_t port = (uint8_t)(rc->editor.export_request - 1u);
         rc->editor.export_request = 0;
         if (port == s_local_port) {
             char shared[512];
-            const char* file = NULL;
-            (void)sb_remove_file(SB_EXPORT_STATUS);
             sb_editor_save_json(&rc->editor, SB_INGAME_STAGE);
-            /* The shareable .sbstage needs nothing outside the game; the editor server, when it runs, also bakes
-             * a zip for Mods > Import from the same stage. */
-            rc->export_shared[0] = '\0';
             if (sb_editor_export_sbstage(&rc->editor, SB_EXPORT_DIR, shared, sizeof(shared)) == 0) {
-                file = shared;
+                const char* file = shared;
                 for (const char* c = shared; *c; c++) if (*c == '/' || *c == '\\') file = c + 1;
-                snprintf(rc->export_shared, sizeof(rc->export_shared), "%s", file);
-            }
-            if (sb_editor_save_json(&rc->editor, SB_EXPORT_REQUEST) == 0) {
-                rc->export_wait = 1u;
-                if (file) sb_export_message(rc, "Exported %s, baking", file);
-                else sb_export_message(rc, "Exporting: baking in the editor", NULL);
+                sb_export_message(rc, "Exported %s", file);
             } else {
-                rc->export_wait = 0u;
-                if (file) sb_export_message(rc, "Exported %s", file);
-                else sb_export_message(rc, "Export failed: cannot write Mods", NULL);
+                sb_export_message(rc, "Export failed: cannot write Mods", NULL);
             }
         }
     }
-    if (rc->export_wait) {
-        rc->export_wait++;
-        if (rc->export_wait % SB_EXPORT_POLL == 0u) {
-            char st[160];
-            if (sb_read_text_file(SB_EXPORT_STATUS, st, sizeof(st)) > 0) {
-                for (char* c = st; *c; c++) if (*c == '\n' || *c == '\r') { *c = '\0'; break; }
-                if (strncmp(st, "ok ", 3) == 0) {
-                    const char* name = st + 3; /* the zip's file name, after the last slash */
-                    for (const char* c = st + 3; *c; c++) if (*c == '/' || *c == '\\') name = c + 1;
-                    sb_export_message(rc, "Exported %s", name);
-                } else {
-                    sb_export_message(rc, "Export failed: %s", strncmp(st, "error ", 6) == 0 ? st + 6 : st);
-                }
-                rc->export_wait = 0u;
-            } else if (rc->export_wait >= SB_EXPORT_TIMEOUT) {
-                if (rc->export_shared[0]) sb_export_message(rc, "Exported %s", rc->export_shared);
-                else sb_export_message(rc, "Saved: run the editor to bake it", NULL);
-                rc->export_wait = 0u;
-            }
-        }
-    }
-    if (rc->export_msg_age && !rc->export_wait && ++rc->export_msg_age > SB_EXPORT_MSG_FRAMES) rc->export_msg_age = 0u;
+    if (rc->export_msg_age && ++rc->export_msg_age > SB_EXPORT_MSG_FRAMES) rc->export_msg_age = 0u;
 }
 
 static void sb_proc(HSD_GObj* gobj) {
@@ -1085,6 +1053,17 @@ static void sb_proc(HSD_GObj* gobj) {
     sb_editor_step_multi(&rc->editor, inputs, SB_ED_MAX_PLAYERS);
     sb_export_step(rc);
     sb_import_step(rc);
+    /* The Host row (or a loaded stage) picked the other host: the stage file cannot change under a running match,
+     * so the next session starts on it (sb_session_stage reads the saved stage). Say so once per change. */
+    if (s_session && rc->editor.doc.host != rc->run_host) {
+        if (!rc->host_note) {
+            sb_save_layer(rc);
+            sb_export_message(rc, "Host changes when you restart the session", NULL);
+            rc->host_note = true;
+        }
+    } else {
+        rc->host_note = false;
+    }
     if (rc->editor.active) {
         /* Freeze fighters safely at their saved positions while editing so controller inputs
          * never walk them off stage or make them fall/SD during editing. */
@@ -1177,24 +1156,50 @@ static void sb_proc(HSD_GObj* gobj) {
  * The Melee Unlocked Stage Builder fork adds a Stage Builder row to VS Mode (its mnmain.c patch): picking it starts a
  * session, the character select then goes straight to the session stage (no stage select, through
  * mu_test_vs_stage), the match is a 99-stock one with no clock (gm_80167BC8), and the editor opens as it starts.
- * Going back to the menus ends the session. The session stage is the external stage id in SB_SESSION_STAGE (Bake &
- * Launch and the installer write it), Battlefield (31) when that file is missing. */
+ * Going back to the menus ends the session. The session stage is a stage installed in another slot when
+ * SB_SESSION_STAGE names one (mu_export.py --install --slot), else the host of the stage the editor saved
+ * (SB_INGAME_STAGE: Battlefield 31, Final Destination 32), so the Host row and a loaded stage take effect on the next
+ * session; else the id in SB_SESSION_STAGE, else Battlefield. */
 #define SB_SESSION_STAGE "Mods/StageBuilder/session_stage.txt"
 #define SB_SESSION_DEFAULT_STAGE 31
-static int s_session;
 
 void sb_session_begin(void) { s_session = 1; }
 void sb_session_end(void) { s_session = 0; }
 int sb_session_active(void) { return s_session; }
 
+/* The saved stage's host as an external stage id, or -1. "host" is written near the top (sb_editor_save_json). */
+static int sb_saved_stage_host(void) {
+    char buf[1024];
+    static const char key[] = "\"host\"";
+    if (sb_read_text_file(SB_INGAME_STAGE, buf, sizeof(buf)) <= 0) return -1;
+    for (const char* c = buf; *c; c++) {
+        size_t k = 0;
+        while (key[k] && c[k] == key[k]) k++;
+        if (key[k]) continue;
+        c += k;
+        while (*c == ' ' || *c == ':' || *c == '\t' || *c == '\n' || *c == '\r') c++;
+        if (*c != '"') return -1;
+        c++;
+        if (strncmp(c, "finaldestination\"", 17) == 0) return 32;
+        if (strncmp(c, "battlefield\"", 12) == 0) return 31;
+        return -1;
+    }
+    return -1;
+}
+
 int sb_session_stage(void) {
     char buf[16];
     int n = 0, digits = 0;
+    int installed = -1, saved = sb_saved_stage_host();
     if (sb_read_text_file(SB_SESSION_STAGE, buf, sizeof(buf)) > 0) {
         for (const char* c = buf; *c >= '0' && *c <= '9' && n <= 1023; c++, digits++) n = n * 10 + (*c - '0');
-        if (digits && n <= 1023) return n;
+        if (digits && n <= 1023) installed = n;
     }
-    return SB_SESSION_DEFAULT_STAGE;
+    /* A stage installed in another stage's slot (mu_export.py --install --slot) is played there; otherwise the host
+     * the editor saved wins over an older 31 or 32 in the file. */
+    if (installed >= 0 && installed != 31 && installed != 32) return installed;
+    if (saved > 0) return saved;
+    return installed >= 0 ? installed : SB_SESSION_DEFAULT_STAGE;
 }
 
 static void sb_attach_common(int mover_map_id, bool always_attach) {
@@ -1226,6 +1231,7 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
         if (s_session) sb_editor_load_preset(&rc->editor, SB_PRESET_STARTER);
     }
     bool baked_loaded = sb_editor_load_baked(&rc->editor, SB_BASE_STAGE) > 0;
+    rc->run_host = mover_map_id == 3 ? 1u : 0u;
 
     /* Locate the mover map gobj (6 on Battlefield, 3 on Final Destination).
      * Ground_GetStageGObj creates stage GObjs on p_link 5 (NOT 3). */

@@ -261,10 +261,8 @@ Checked against Melee Unlocked 1.0.64 (December 2026; first written against 1.0.
   yellow (floors) or blue (ceilings), with ticks on the side that blocks, and ledge corners in green.
   **Export from the game.** The stage menu's Export row first writes `Mods/StageBuilder/exports/<slug>.sbstage`
   itself, with no editor server (see *Shareable stages* below), and the HUD title says `Exported <slug>.sbstage`.
-  It also writes `Mods/StageBuilder/export_request.json`; the
-  bridge merges it into `base_stage.json` (the stage's settings and shapes, then the game's new ones), bakes it
-  with `--native` into `exported/<name>/`, and writes `ok <zip>` or `error <message>` to `export_status.txt`,
-  which the game shows on its HUD title. Without a launched stage, the game's layer is the whole stage.
+  That is all: the game no longer asks the browser editor's server to bake an export (`stagebuilder/ingame.py`
+  still bakes an `export_request.json` written by hand).
 - **m-ex discs.** A disc with `MxDt.dat` is detected as m-ex and plays on both engines. The Source Port loads
   its files and builds a native row for each added stage (`sourceport/game/shim/mu_mex_stage.c`). It matches
   every callback and table word of the row against the retail rows. A row whose words all name retail code
@@ -280,10 +278,13 @@ the character select works as usual, then Start goes straight into a match on th
 select, a 99-stock match with no clock that can be paused, and the editor open from the first frame. Going back to
 the menus ends the session.
 
-- The session stage is the external stage id in `Mods/StageBuilder/session_stage.txt`: Bake & Launch writes 31
-  (Battlefield) or 32 (Final Destination) for the stage's host, or the slot's stage (`ingame.remember_launch`).
-  `mu_export.py --install` does the same, and writes `base_stage.json`, so a session opens the installed stage with
-  its shapes editable and the stage menu's Export writes that stage. With no file, it is Battlefield.
+- The session stage is the host of the stage the editor saved (`ingame_stage.json`): Battlefield (31) or Final
+  Destination (32). Changing the Host row, or loading a shared stage with the other host, saves it and the HUD says
+  `Host changes when you restart the session`; the stage file cannot change under a running match. A stage installed
+  in another slot wins: when `Mods/StageBuilder/session_stage.txt` names a stage other than 31 or 32 (Bake & Launch
+  and `mu_export.py --install --slot` write it, `ingame.remember_launch`), the session plays that slot.
+  `mu_export.py --install` also writes `base_stage.json`, so a session opens the installed stage with its shapes
+  editable. With neither file, it is Battlefield.
 - **The editor's base stage.** The editor needs the live pool baked into the stage file. So that nobody bakes
   anything, the fork makes a *base stage* the first time a session starts: the host's file from the player's own
   disc with only the live pool added (`stagebuilder/base_plan.py` writes the plans). The game copies the retail

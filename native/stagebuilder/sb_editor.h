@@ -294,10 +294,8 @@ SB_API int  sb_editor_load_json(SbEditor* ed, const char* path);
 SB_API int  sb_read_text_file(const char* path, char* buf, uint32_t cap);
 SB_API int  sb_remove_file(const char* path);
 
-/* Export from the in-game editor (stage menu, Export): the host writes the stage to SB_EXPORT_REQUEST, and the
- * browser editor's server (stagebuilder/serve.py, stagebuilder/ingame.py) bakes it into exported/<slug>/ with the
- * stage it launched, then writes one line to SB_EXPORT_STATUS: "ok <zip path>" or "error <message>". Paths are
- * relative to the game folder. */
+/* Files of the in-game editor, relative to the game folder. SB_EXPORT_REQUEST / SB_EXPORT_STATUS are the old bridge
+ * to the browser editor's server (stagebuilder/ingame.py): the game no longer writes them. */
 #define SB_INGAME_STAGE   "Mods/StageBuilder/ingame_stage.json"
 #define SB_BASE_STAGE     "Mods/StageBuilder/base_stage.json"
 #define SB_EXPORT_REQUEST "Mods/StageBuilder/export_request.json"
