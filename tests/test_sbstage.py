@@ -81,7 +81,8 @@ class InGameExport(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        shutil.rmtree(cls.tmp)
+        # Windows keeps a loaded DLL locked, so its folder may not go away while the test process runs.
+        shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def test_export_from_the_game(self):
         ed = ctypes.create_string_buffer(self.size)
