@@ -150,6 +150,26 @@ class InGameExport(unittest.TestCase):
         self.assertEqual(self._import(ed, packed)[0], 0)
         self.assertEqual(self._saved(ed, "got2.json")["shapes"], want["shapes"])
 
+    def test_import_huge_exponent(self):
+        """A hostile number such as 1e999999999 loads at once and stays finite."""
+        import re, time
+        src = ctypes.create_string_buffer(self.size)
+        self.lib.sb_editor_init(src, b"Big")
+        self.lib.sb_editor_load_preset(src, 2)
+        text = json.dumps(self._saved(src, "big_src.json"))
+        text, n = re.subn(r'"x": -?[0-9.]+', '"x": 1e999999999', text, count=1)
+        self.assertEqual(n, 1)
+        p = os.path.join(self.tmp, "big.sbstage")
+        with open(p, "wb") as f:
+            f.write(_zip({"stage.json": text, "meta.json": META}))
+        ed = ctypes.create_string_buffer(self.size)
+        self.lib.sb_editor_init(ed, b"Mine")
+        t = time.monotonic()
+        self.assertEqual(self._import(ed, p)[0], 0)
+        self.assertLess(time.monotonic() - t, 2.0)
+        x = self._saved(ed, "big_got.json")["shapes"][0]["x"]
+        self.assertTrue(abs(x) < 1e31, x)
+
     def test_import_refuses_bad_files(self):
         ed = ctypes.create_string_buffer(self.size)
         self.lib.sb_editor_init(ed, b"Mine")
