@@ -1,0 +1,45 @@
+name: Copy the Claude token to the fork
+
+# GitHub never shows a secret's value again, so it cannot be copied by hand. This copies this repository's
+# CLAUDE_CODE_OAUTH_TOKEN (or ANTHROPIC_API_KEY) into GHCANX/melee-unlocked-stagebuilder, where sync-upstream.yml
+# uses it to fix Melee Unlocked updates. Run it by hand (also from the GitHub mobile app: Actions > this workflow >
+# Run workflow).
+#
+# Needs a FORK_SECRETS_TOKEN secret here: a fine-grained personal access token with access to
+# GHCANX/melee-unlocked-stagebuilder and "Secrets: Read and write". The same token, with "Contents", "Pull requests"
+# and "Workflows" also set to read and write, can be the fork's SYNC_TOKEN.
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Repository to copy the token into"
+        default: GHCANX/melee-unlocked-stagebuilder
+
+permissions:
+  contents: read
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Copy the secret
+        env:
+          GH_TOKEN: ${{ secrets.FORK_SECRETS_TOKEN }}
+          OAUTH: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          REPO: ${{ inputs.repo }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Add a FORK_SECRETS_TOKEN secret first (see the top of this workflow)."; exit 1
+          fi
+          if [ -n "$OAUTH" ]; then
+            printf '%s' "$OAUTH" | gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo "$REPO"
+            echo "Copied CLAUDE_CODE_OAUTH_TOKEN to $REPO."
+          elif [ -n "$API_KEY" ]; then
+            printf '%s' "$API_KEY" | gh secret set ANTHROPIC_API_KEY --repo "$REPO"
+            echo "Copied ANTHROPIC_API_KEY to $REPO."
+          else
+            echo "::error::This repository has neither CLAUDE_CODE_OAUTH_TOKEN nor ANTHROPIC_API_KEY."; exit 1
+          fi
+          gh api "repos/$REPO/actions/secrets" --jq '.secrets[].name'
