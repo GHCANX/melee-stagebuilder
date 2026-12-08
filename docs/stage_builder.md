@@ -259,7 +259,9 @@ Checked against Melee Unlocked 1.0.64 (December 2026; first written against 1.0.
   collide on every side; they now match the baked ones. A one-way wedge or polygon drawn with edge bars (no free
   outline loop) only gets bars for its colliding edges. The browser marks a one-way shape's colliding edges in
   yellow (floors) or blue (ceilings), with ticks on the side that blocks, and ledge corners in green.
-  **Export from the game.** The stage menu's Export row writes `Mods/StageBuilder/export_request.json`; the
+  **Export from the game.** The stage menu's Export row first writes `Mods/StageBuilder/exports/<slug>.sbstage`
+  itself, with no editor server (see *Shareable stages* below), and the HUD title says `Exported <slug>.sbstage`.
+  It also writes `Mods/StageBuilder/export_request.json`; the
   bridge merges it into `base_stage.json` (the stage's settings and shapes, then the game's new ones), bakes it
   with `--native` into `exported/<name>/`, and writes `ok <zip>` or `error <message>` to `export_status.txt`,
   which the game shows on its HUD title. Without a launched stage, the game's layer is the whole stage.
@@ -269,6 +271,59 @@ Checked against Melee Unlocked 1.0.64 (December 2026; first written against 1.0.
   plays with no code at all. A row that needs its own code plays only if Melee Unlocked carries a native C
   port of that code (`MuGrStage` descriptors under `sourceport/game/mexstages/`). Otherwise the row stays
   locked.
+
+## Stage Builder in Melee Unlocked's menus (the fork)
+
+[GHCANX/melee-unlocked-stagebuilder](https://github.com/GHCANX/melee-unlocked-stagebuilder) is Melee Unlocked with
+the native module built in. It adds a **Stage Builder** row at the bottom of VS Mode. Picking it starts a session:
+the character select works as usual, then Start goes straight into a match on the session stage with no stage
+select, a 99-stock match with no clock that can be paused, and the editor open from the first frame. Going back to
+the menus ends the session.
+
+- The session stage is the external stage id in `Mods/StageBuilder/session_stage.txt`: Bake & Launch writes 31
+  (Battlefield) or 32 (Final Destination) for the stage's host (`ingame.remember_launch`). With no file, it is
+  Battlefield.
+- The editor needs the live pool baked into the stage file. On a stage the Stage Builder did not bake, the HUD says
+  `No editor pool: Bake & Launch once`.
+- In the module: `sb_session_begin`, `sb_session_end`, `sb_session_active` and `sb_session_stage`
+  (`mu_gr_stagebuilder.c`). In the fork: the row and its label (`mexstages/stagebuilder_menu/`), the menu tables
+  and the session rules (`sourceport/patches/stagebuilder-native.patch`), and `mu_test_vs_stage` returning the
+  session stage.
+
+### Any stage slot
+
+A baked stage is Battlefield's (or Final Destination's) file rebuilt, so only that stage's code can drive it, and
+plain Melee Unlocked plays it only in that stage's own slot. The fork plays it in any slot:
+
+- The baker marks every stage file with a root symbol `sb_stage_battlefield` or `sb_stage_finaldestination`
+  (`hsdtool` `WriteStageMarker`; `hsdtool verify` checks it).
+- `mu_export.py --slot GrOp` (or `"slot": "GrOp"` in the stage, the browser editor's *Stage slot*) installs it as
+  that slot's file: `files/GrOp.dat`, `<Name> (GrOp).dat` in the zip, and Bake & Launch boots into that stage and
+  points sessions at it (`session_stage.txt`). The slots are `bake.SLOTS`: every VS stage but Corneria (its file
+  name has no `.dat`).
+- At a match, the fork's stage table (`ground.c` `mu_stage_data`, `mexstages/stagebuilder_fork/sb_slots.c`) reads
+  the slot file's public roots once per run. A marked file gets the host's row (callbacks, map gobjs) with the slot's
+  file name, so it plays as built and the in-game editor attaches. Unmarked files keep the slot's own row.
+- Offline only: online, opponents play the slot's own code on the clean file (Melee Unlocked's online forms), so the
+  fork leaves online matches alone. A few engine behaviours tied to a slot rather than its stage code may still
+  show on some slots; that is untested.
+
+## Shareable stages (.sbstage)
+
+A baked `GrNBa.dat` (and the zip and files pack that carry it) is Battlefield's file from your own disc rebuilt
+with your stage, so it keeps Nintendo's data and is for your own install only. To share a stage, share a
+`.sbstage`: a zip with `stage.json` (the StageDoc) and `meta.json` (`"format": "sbstage"`, `format_version`, `name`,
+`host`, `needs_native`, and optionally `author` and `description`), plus an optional `preview.png` (at most
+1280 x 720). It holds no game data; whoever gets it bakes it from their own disc (`mu_export.py stage.sbstage --iso
+…` takes it like a stage JSON).
+
+- **From the game:** the stage menu's Export row writes `Mods/StageBuilder/exports/<slug>.sbstage` by itself
+  (`sb_editor_export_sbstage`, a stored zip), so it works without the editor server.
+- **From the command line:** `stagebuilder/sbstage.py pack stage.json -o stage.sbstage [--author …]`, and
+  `sbstage.py check stage.sbstage` to validate one.
+- **Checks on read** (`sbstage.read`): only `stage.json`, `meta.json` and `preview.png`; no absolute or `..` paths,
+  links or game or program files (`.dat`, `.iso`, `.gci`, `.xdelta`, …); at most 64 entries and 8 MB unpacked; a
+  `format_version` newer than this Stage Builder is refused; `stage.json` must bake (`bake.plan`).
 
 ## m-ex findings
 

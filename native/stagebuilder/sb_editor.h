@@ -289,6 +289,14 @@ SB_API int  sb_remove_file(const char* path);
 #define SB_EXPORT_REQUEST "Mods/StageBuilder/export_request.json"
 #define SB_EXPORT_STATUS  "Mods/StageBuilder/export_status.txt"
 
+/* Export straight from the game, with no editor server: writes <dir>/<slug>.sbstage, the Stage Builder's shareable
+ * stage file (docs/stage_builder.md, "Shareable stages"): a zip, stored, with stage.json (what
+ * sb_editor_save_json writes, a StageDoc) and meta.json. It holds no game data: whoever gets it bakes it from their
+ * own disc. Writes the file's path to out_path (cap bytes). 0 on success, -1 when it cannot be written. */
+#define SB_EXPORT_DIR "Mods/StageBuilder/exports"
+#define SB_SBSTAGE_FORMAT_VERSION 1
+SB_API int  sb_editor_export_sbstage(const SbEditor* ed, const char* dir, char* out_path, uint32_t cap);
+
 SB_API int  sb_editor_save_slot(const SbEditor* ed, const char* dir, uint32_t slot);
 SB_API int  sb_editor_load_slot(SbEditor* ed, const char* dir, uint32_t slot);
 

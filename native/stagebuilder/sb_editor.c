@@ -51,6 +51,7 @@ static const char* sb_strstr(const char* hay, const char* needle) {
 #define SB_FILE void
 #define sb_fopen sb_crt_fopen
 #define sb_fread sb_crt_fread
+#define sb_fwrite sb_crt_fwrite
 #define sb_fclose sb_crt_fclose
 #define sb_remove sb_crt_remove
 #define sb_rename sb_crt_rename
@@ -59,6 +60,7 @@ static const char* sb_strstr(const char* hay, const char* needle) {
 #define SB_FILE FILE
 #define sb_fopen fopen
 #define sb_fread fread
+#define sb_fwrite fwrite
 #define sb_fclose fclose
 #define sb_remove remove
 #define sb_rename rename
@@ -1246,6 +1248,159 @@ int sb_read_text_file(const char* path, char* buf, uint32_t cap) {
 
 int sb_remove_file(const char* path) {
     return path ? sb_remove(path) : -1;
+}
+
+/* ---- shareable export (.sbstage) ---- */
+
+static uint32_t sb_crc32(const uint8_t* p, uint32_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < n; i++) {
+        c ^= p[i];
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+static void sb_le16(uint8_t* p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void sb_le32(uint8_t* p, uint32_t v) { sb_le16(p, v & 0xFFFFu); sb_le16(p + 2, v >> 16); }
+
+/* The stage name as a file name: lower case letters and digits, other runs as one '-'. */
+static void sb_slug(const char* name, char* out, size_t cap) {
+    size_t n = 0;
+    bool dash = false;
+    for (const char* c = name; *c && n + 1 < cap; c++) {
+        char ch = *c;
+        if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+        if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')) {
+            if (dash && n > 0 && n + 2 < cap) out[n++] = '-';
+            out[n++] = ch;
+            dash = false;
+        } else {
+            dash = true;
+        }
+    }
+    if (n == 0) {
+        const char* d = "stage";
+        while (*d && n + 1 < cap) out[n++] = *d++;
+    }
+    out[n] = '\0';
+}
+
+typedef struct SbZipEntry {
+    const char* name;
+    const uint8_t* data;
+    uint32_t size, crc, offset;
+} SbZipEntry;
+
+/* A zip with every entry stored (no compression), which any unzip tool and Python's zipfile read. */
+static int sb_write_zip(const char* path, SbZipEntry* e, uint32_t count) {
+    SB_FILE* f = sb_fopen(path, "wb");
+    if (!f) return -1;
+    uint8_t h[46];
+    uint32_t off = 0;
+    int ok = 1;
+    for (uint32_t i = 0; i < count && ok; i++) {
+        uint32_t nl = (uint32_t)strlen(e[i].name);
+        e[i].crc = sb_crc32(e[i].data, e[i].size);
+        e[i].offset = off;
+        memset(h, 0, 30);
+        sb_le32(h, 0x04034B50u);
+        sb_le16(h + 4, 20u);          /* version needed: 2.0 */
+        sb_le32(h + 14, e[i].crc);
+        sb_le32(h + 18, e[i].size);   /* compressed = uncompressed: stored */
+        sb_le32(h + 22, e[i].size);
+        sb_le16(h + 26, nl);
+        ok = sb_fwrite(h, 1, 30, f) == 30 && sb_fwrite(e[i].name, 1, nl, f) == nl &&
+             sb_fwrite(e[i].data, 1, e[i].size, f) == e[i].size;
+        off += 30u + nl + e[i].size;
+    }
+    uint32_t cd = off, cd_size = 0;
+    for (uint32_t i = 0; i < count && ok; i++) {
+        uint32_t nl = (uint32_t)strlen(e[i].name);
+        memset(h, 0, 46);
+        sb_le32(h, 0x02014B50u);
+        sb_le16(h + 4, 20u);
+        sb_le16(h + 6, 20u);
+        sb_le32(h + 16, e[i].crc);
+        sb_le32(h + 20, e[i].size);
+        sb_le32(h + 24, e[i].size);
+        sb_le16(h + 28, nl);
+        sb_le32(h + 42, e[i].offset);
+        ok = sb_fwrite(h, 1, 46, f) == 46 && sb_fwrite(e[i].name, 1, nl, f) == nl;
+        cd_size += 46u + nl;
+    }
+    if (ok) {
+        memset(h, 0, 22);
+        sb_le32(h, 0x06054B50u);
+        sb_le16(h + 8, count);
+        sb_le16(h + 10, count);
+        sb_le32(h + 12, cd_size);
+        sb_le32(h + 16, cd);
+        ok = sb_fwrite(h, 1, 22, f) == 22;
+    }
+    sb_fclose(f);
+    if (!ok) (void)sb_remove(path);
+    return ok ? 0 : -1;
+}
+
+/* Whether the stage needs the native module to play as built (behaviours past move and spin, or objects). */
+static bool sb_needs_native(const SbEdDoc* d) {
+    if (d->obj_count) return true;
+    for (uint16_t i = 0; i < d->shape_count; i++) {
+        uint8_t k = d->shapes[i].behav_kind;
+        if (k != SB_BH_NONE && k != SB_BH_MOVE && k != SB_BH_SPIN) return true;
+    }
+    return false;
+}
+
+#define SB_SBSTAGE_MAX_JSON (256u * 1024u)
+static uint8_t s_sbstage_json[SB_SBSTAGE_MAX_JSON];
+
+int sb_editor_export_sbstage(const SbEditor* ed, const char* dir, char* out_path, uint32_t cap) {
+    if (!ed || !dir) return -1;
+    char slug[64], path[512], tmp[512];
+    sb_slug(ed->doc.name, slug, sizeof(slug));
+    if (snprintf(path, sizeof(path), "%s/%s.sbstage", dir, slug) >= (int)sizeof(path)) return -1;
+    if (snprintf(tmp, sizeof(tmp), "%s/%s.stage.json.tmp", dir, slug) >= (int)sizeof(tmp)) return -1;
+    sb_make_parent_dirs(path);
+    if (save_json_to(ed, tmp) != 0) return -1;
+    SB_FILE* f = sb_fopen(tmp, "rb");
+    if (!f) return -1;
+    size_t n = sb_fread(s_sbstage_json, 1, SB_SBSTAGE_MAX_JSON, f);
+    sb_fclose(f);
+    (void)sb_remove(tmp);
+    if (n == 0 || n >= SB_SBSTAGE_MAX_JSON) return -1;
+
+    char name[64];
+    size_t k = 0;
+    for (const char* c = ed->doc.name; *c && k + 1 < sizeof(name); c++) {
+        if (*c == '"' || *c == '\\' || (unsigned char)*c < 0x20) continue; /* JSON-safe */
+        name[k++] = *c;
+    }
+    name[k] = '\0';
+    char meta[512];
+    int mn = snprintf(meta, sizeof(meta),
+                      "{\n  \"format\": \"sbstage\",\n  \"format_version\": %d,\n  \"name\": \"%s\",\n"
+                      "  \"host\": \"%s\",\n  \"needs_native\": %s,\n  \"made_with\": \"in-game editor\"\n}\n",
+                      SB_SBSTAGE_FORMAT_VERSION, name, ed->doc.host % 2u ? "finaldestination" : "battlefield",
+                      sb_needs_native(&ed->doc) ? "true" : "false");
+    if (mn <= 0 || mn >= (int)sizeof(meta)) return -1;
+
+    SbZipEntry e[2] = {
+        { "stage.json", s_sbstage_json, (uint32_t)n, 0, 0 },
+        { "meta.json", (const uint8_t*)meta, (uint32_t)mn, 0, 0 },
+    };
+    if (snprintf(tmp, sizeof(tmp), "%s.tmp", path) >= (int)sizeof(tmp)) return -1;
+    if (sb_write_zip(tmp, e, 2) != 0) return -1;
+#ifdef _WIN32
+    (void)sb_remove(path);
+#endif
+    if (sb_rename(tmp, path) != 0) {
+        (void)sb_remove(tmp);
+        return -1;
+    }
+    if (out_path && cap) snprintf(out_path, cap, "%s", path);
+    return 0;
 }
 
 /* ---- the baked stage's shapes ---- */

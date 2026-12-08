@@ -77,6 +77,8 @@ static class Bake
         if (plan.TryGetProperty("native", out var nat) && nat.ValueKind == JsonValueKind.Object)
             WriteNativeBehaviours(file, plan.GetProperty("name").GetString() ?? "Stage", nat, objJoints);
 
+        WriteStageMarker(file, host);
+
         gen.SaveChanges();
         file.Save(outPath);
         Kit.SortRelocTable(outPath);
@@ -419,6 +421,18 @@ static class Bake
         var existing = file.Roots.FirstOrDefault(r => r.Name == "sb_behaviours");
         if (existing != null) existing.Data = acc;
         else file.Roots.Add(new HSDRootNode { Name = "sb_behaviours", Data = acc });
+    }
+
+    // Root symbol "sb_stage_<host>" marks a Stage Builder stage. The Melee Unlocked Stage Builder fork looks for it in
+    // whatever stage slot a file is installed in, and plays that slot with the host's code (offline). Data: "SBST",
+    // then the marker version (big-endian u32).
+    public const int StageMarkerVersion = 1;
+    static void WriteStageMarker(HSDRawFile file, string host)
+    {
+        var buf = new byte[8] { (byte)'S', (byte)'B', (byte)'S', (byte)'T', 0, 0, 0, (byte)StageMarkerVersion };
+        string name = "sb_stage_" + host;
+        file.Roots.RemoveAll(r => r.Name.StartsWith("sb_stage_"));
+        file.Roots.Add(new HSDRootNode { Name = name, Data = new HSDAccessor { _s = new HSDStruct(buf) } });
     }
 
     static void WriteBE16(byte[] buf, int off, int val)

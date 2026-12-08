@@ -141,6 +141,10 @@ static class Synth
             Check(anyAobj, "animated mover has AOBJ");
         }
 
+        var marker = f["sb_stage_" + plan.GetProperty("host").GetString()]?.Data;
+        Check(marker != null && marker._s.GetData().Length >= 8 && marker._s.GetData()[0] == (byte)'S' &&
+              marker._s.GetData()[3] == (byte)'T', "sb_stage_<host> marker root");
+
         if (plan.TryGetProperty("native", out var nat) && nat.ValueKind == JsonValueKind.Object)
         {
             var sb = f["sb_behaviours"]?.Data;
