@@ -3,7 +3,7 @@
 Battlefield's layout (hsdtool synth-base), bake every example into it, reload each result and check it against its
 plan (hsdtool verify), and run the whole export (zip, files pack, preview) once.
 
-  python3 tests/test_hsdtool.py          (needs the .NET 8 SDK)
+  python3 tests/test_hsdtool.py          (needs the .NET 10 SDK)
 
 This proves the files are well formed and hold what the plan says. It does not prove the stage plays: that needs
 Melee Unlocked and your own ISO (docs/stage_builder.md, "Testing in Melee Unlocked")."""
@@ -41,7 +41,7 @@ class HsdtoolRoundTrip(unittest.TestCase):
         # Skip, not abort: mu_export.dotnet() raises SystemExit, which unittest does not catch in setUpClass,
         # so without .NET it ended the whole suite with no summary.
         if not mu_export.prereqs.find_dotnet():
-            raise unittest.SkipTest("needs the .NET 8 SDK (python3 stagebuilder/prereqs.py installs it)")
+            raise unittest.SkipTest("needs the .NET 10 SDK (python3 stagebuilder/prereqs.py installs it)")
         cls.dotnet = mu_export.dotnet()
         subprocess.run([cls.dotnet, "build", "-c", "Release", mu_export.HSDTOOL_DIR], check=True, stdout=subprocess.DEVNULL)
         cls.tmp = tempfile.mkdtemp(prefix="sb_test_")

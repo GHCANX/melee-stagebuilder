@@ -315,7 +315,7 @@ class NativeModuleTests(unittest.TestCase):
     def test_csharp_to_c_sbb2_interop(self):
         """Bake a real --native .dat with C# hsdtool, extract sb_behaviours, and load it directly in C."""
         if not mu_export.prereqs.find_dotnet():
-            self.skipTest("needs the .NET 8 SDK (python3 stagebuilder/prereqs.py installs it)")
+            self.skipTest("needs the .NET 10 SDK (python3 stagebuilder/prereqs.py installs it)")
         base = os.path.join(self.tmp, "GrNBa.dat")
         mu_export.hsdtool("synth-base", base)
         doc = mu_export.load_doc(os.path.join(REPO, "examples", "behaviours.json"))

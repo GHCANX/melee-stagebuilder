@@ -32,10 +32,10 @@ jobs:
       - name: Install Python dependencies
         run: python -m pip install -r requirements.txt
 
-      - name: Set up .NET 8 SDK
+      - name: Set up .NET 10 SDK
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -59,7 +59,7 @@ jobs:
 
   launcher-bare-debian:
     # stagebuilder.sh on a system with no Python, Pillow or .NET: it installs Python and Pillow with apt and
-    # downloads the .NET 8 SDK into ~/.dotnet, which then builds and runs hsdtool.
+    # downloads the .NET 10 SDK into ~/.dotnet, which then builds and runs hsdtool.
     runs-on: ubuntu-latest
     container:
       image: debian:bookworm-slim
@@ -85,7 +85,7 @@ jobs:
   test-debian:
     runs-on: ubuntu-latest
     container:
-      image: mcr.microsoft.com/dotnet/sdk:8.0-bookworm-slim
+      image: mcr.microsoft.com/dotnet/sdk:10.0-bookworm-slim
     steps:
       - name: Install Debian toolchain (Python, Pillow, gcc, Node.js, git)
         run: |

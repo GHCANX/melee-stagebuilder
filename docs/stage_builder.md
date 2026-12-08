@@ -39,12 +39,12 @@ editor/index.html ──save──▶ stage.json ──bake.py──▶ plan.jso
 
 **Prerequisites.** `stagebuilder.sh` / `stagebuilder.bat` find Python 3.10+ (or install it with the package
 manager or winget, after asking), then run `stagebuilder/prereqs.py`. It checks Pillow (pip `--user`, then the
-system package where PEP 668 refuses pip) and .NET 8: the runtime when `hsdtool` is prebuilt and newer than its
-sources (a release bundle), the SDK when it must be built (a git checkout). A missing .NET is the newest 8.0
+system package where PEP 668 refuses pip) and .NET 10 (LTS, supported to November 2028; `hsdtool` rolls forward to a newer major runtime): the runtime when `hsdtool` is prebuilt and newer than its
+sources (a release bundle), the SDK when it must be built (a git checkout). A missing .NET is the newest 10.0
 archive for this machine from Microsoft's `releases.json`, checked against its SHA-512 and unpacked into
 `~/.dotnet`, so no admin rights and no system-wide change. `mu_export.dotnet()` uses the same search, and skips
-a `dotnet` on `PATH` that lacks 8.0. `hsdtool` is built with `InvariantGlobalization`, so that runtime needs
-no ICU. .NET 8 left support in November 2026; moving `hsdtool` to .NET 10 (LTS) is open.
+a `dotnet` on `PATH` older than 10. `hsdtool` is built with `InvariantGlobalization`, so that runtime needs
+no ICU.
 
 ## The host: Battlefield (or Final Destination)
 

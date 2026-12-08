@@ -2,7 +2,7 @@
 REM Melee Stage Builder launcher for Windows.
 REM
 REM Finds Python 3.10+ (and offers to install it with winget), then runs stagebuilder\prereqs.py, which checks
-REM Pillow and .NET 8 and offers to install them, then starts stagebuilder\serve.py with all your arguments.
+REM Pillow and .NET 10 and offers to install them, then starts stagebuilder\serve.py with all your arguments.
 REM Set STAGEBUILDER_YES=1 to install without asking.
 setlocal
 set "DIR=%~dp0"

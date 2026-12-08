@@ -31,17 +31,17 @@ jobs:
       - name: Install Python dependencies
         run: python3 -m pip install -r requirements.txt
 
-      - name: Set up .NET 8 SDK
+      - name: Set up .NET 10 SDK
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
           node-version: "22"
 
-      - name: Build OS-agnostic hsdtool (net8.0)
+      - name: Build OS-agnostic hsdtool (net10.0)
         run: dotnet build -c Release hsdtool
 
       - name: Run full test suite before packaging
@@ -52,14 +52,14 @@ jobs:
           TAG="${GITHUB_REF_NAME:-dev}"
           TAG="${TAG//\//-}"  # a branch name in a manual run can hold slashes
           PKG="melee-stagebuilder-${TAG}-any-os"
-          mkdir -p "dist/${PKG}/hsdtool/bin/Release/net8.0" "dist/${PKG}/hsdtool/lib"
+          mkdir -p "dist/${PKG}/hsdtool/bin/Release/net10.0" "dist/${PKG}/hsdtool/lib"
           cp -r editor stagebuilder examples docs native scripts README.md LICENSE.md CONTRIBUTING.md requirements.txt stagebuilder.sh stagebuilder.bat "dist/${PKG}/"
           chmod +x "dist/${PKG}/stagebuilder.sh"
           cp hsdtool/*.cs hsdtool/hsdtool.csproj "dist/${PKG}/hsdtool/"
           cp hsdtool/lib/HSDRaw.dll hsdtool/lib/HSDRaw.LICENSE.txt "dist/${PKG}/hsdtool/lib/"
           # The prebuilt hsdtool goes in last and is touched, so it is newer than the sources: mu_export.py then
-          # runs it as is and only needs the .NET 8 runtime, not the SDK.
-          cp -r hsdtool/bin/Release/net8.0/* "dist/${PKG}/hsdtool/bin/Release/net8.0/"
+          # runs it as is and only needs the .NET 10 runtime, not the SDK.
+          cp -r hsdtool/bin/Release/net10.0/* "dist/${PKG}/hsdtool/bin/Release/net10.0/"
           find "dist/${PKG}/hsdtool/bin" -type f -exec touch {} +
           # The in-game editor library (Linux x86-64, one Melee Unlocked version), its GPL-3.0 text and where its
           # source is. serve.py loads it by itself when the installed Melee Unlocked version matches its name.
@@ -104,7 +104,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
 
       - uses: actions/setup-node@v7
         with:

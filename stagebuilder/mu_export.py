@@ -77,8 +77,8 @@ def dotnet():
     found = prereqs.find_dotnet()
     if found:
         return found
-    raise SystemExit("error: dotnet is needed to run hsdtool: the .NET 8 runtime for a release download, "
-                     "the .NET 8 SDK to build it from source. Run ./stagebuilder.sh (stagebuilder.bat on Windows) "
+    raise SystemExit("error: dotnet is needed to run hsdtool: the .NET 10 runtime for a release download, "
+                     "the .NET 10 SDK to build it from source. Run ./stagebuilder.sh (stagebuilder.bat on Windows) "
                      "or python3 stagebuilder/prereqs.py to install it.")
 
 

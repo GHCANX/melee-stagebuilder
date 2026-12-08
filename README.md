@@ -30,7 +30,7 @@ Melee Unlocked install. The first run checks everything else and asks before it 
 |---|---|
 | Python 3.10+ | your package manager (apt, dnf, pacman, zypper, apk, Homebrew) or winget |
 | Pillow | `pip install --user`, or the system package where pip is refused |
-| .NET 8 runtime (the SDK in a git clone, which builds `hsdtool` itself) | a download from Microsoft into `~/.dotnet`, no admin rights |
+| .NET 10 runtime (the SDK in a git clone, which builds `hsdtool` itself) | a download from Microsoft into `~/.dotnet`, no admin rights |
 
 Set `STAGEBUILDER_YES=1` to install without asking, or run `python3 stagebuilder/prereqs.py --check` to only
 check.
@@ -110,7 +110,7 @@ Battlefield's own collision and draw your stage over it. Play built stages offli
 
 ## Development
 
-Run the tests (unittest; no game data needed, but they use the .NET 8 SDK, Node and gcc):
+Run the tests (unittest; no game data needed, but they use the .NET 10 SDK, Node and gcc):
 
 ```bash
 python3 -m unittest discover -s tests -v
@@ -129,9 +129,9 @@ authors, drafts and pull requests labelled `no-automerge` wait for a manual merg
 | Path | What |
 |---|---|
 | `editor/index.html` | The browser editor: one file, no build step. |
-| `stagebuilder.sh`, `stagebuilder.bat` | Launchers: find or install Python, run `prereqs.py` (Pillow, .NET 8), then `serve.py`. |
+| `stagebuilder.sh`, `stagebuilder.bat` | Launchers: find or install Python, run `prereqs.py` (Pillow, .NET 10), then `serve.py`. |
 | `stagebuilder/` | Python: `serve.py` (bridge), `mu_export.py` (export and launch), `bake.py` (geometry and collision), `prereqs.py`, `stagedoc.py`, `preview.py`, `iso.py`. |
-| `hsdtool/` | C# (.NET 8) tool that writes the plan into the host `.dat` with HSDRaw. |
+| `hsdtool/` | C# (.NET 10) tool that writes the plan into the host `.dat` with HSDRaw. |
 | `native/stagebuilder/` | Rollback-safe C module for Melee Unlocked: behaviours and the in-game editor. |
 | `scripts/install_native_module.py` | Installs the native module into a Melee Unlocked checkout and builds it. |
 | `examples/` | Example stages. |
