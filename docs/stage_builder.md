@@ -275,7 +275,7 @@ Checked against Melee Unlocked 1.0.64 (December 2026; first written against 1.0.
 [GHCANX/melee-unlocked-stagebuilder](https://github.com/GHCANX/melee-unlocked-stagebuilder) is Melee Unlocked with
 the native module built in. It adds a **Stage Builder** row at the bottom of VS Mode. Picking it starts a session:
 the character select works as usual, then Start goes straight into a match on the session stage with no stage
-select, a 99-stock match with no clock that can be paused, and the editor open from the first frame. Going back to
+select (one player is enough), a time match with no clock that can be paused, and the editor open from the first frame. Going back to
 the menus ends the session.
 
 - The session stage is the host of the stage the editor saved (`ingame_stage.json`): Battlefield (31) or Final
@@ -423,7 +423,7 @@ and the checks below have not all been confirmed:
 
 **In game, fork, 1.0.64 on Linux (2026-12-08):** with `MELEE_GAME_DLL` pointing at the fork's library, these passed:
 the VS Mode row (seven rows, readable); a session (character select, then straight into the editor on the session
-stage, 99 stocks, no clock, pause; normal Melee still shows stage select afterwards); a stage baked with
+stage, time match with no clock, pause; normal Melee still shows stage select afterwards); a stage baked with
 `--slot GrOp` played in Dream Land's slot in normal VS and in a session; Export in the stage menu, and
 `sbstage.py check` on the file; the baked shapes editable in a session (10 of 10). Four bugs found on the way are
 fixed: the row overlapping MeleeVS, a crash (`event queue full`) and a hang (`panicMissingStageParam`) on other
