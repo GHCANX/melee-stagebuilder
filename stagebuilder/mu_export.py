@@ -108,8 +108,22 @@ def load_doc(path):
     return json.loads(raw.decode("utf-8"))
 
 
-def export(doc, out_root, host_dat=None, iso_path=None, mex=False, native=False):
+def slot_file(doc, slot=None):
+    """The disc file a stage is installed as: its "slot" (or slot, a file stem such as "GrOp" from bake.SLOTS),
+    else its host's own file. Only the Stage Builder fork plays a stage outside its host's slot."""
+    slot = slot or doc.get("slot")
+    if not slot:
+        return None
+    stem = os.path.splitext(os.path.basename(str(slot)))[0]
+    match = next((k for k in bake.SLOTS if k.lower() == stem.lower()), None)
+    if match is None:
+        raise SystemExit(f"error: unknown stage slot {slot!r}; one of {', '.join(sorted(bake.SLOTS))}")
+    return match + ".dat"
+
+
+def export(doc, out_root, host_dat=None, iso_path=None, mex=False, native=False, slot=None):
     plan, warn = bake.plan(doc, native=native)
+    target = slot_file(doc, slot)
     slug = slugify(plan["name"])
     out = os.path.join(out_root, slug)
     os.makedirs(os.path.join(out, "files"), exist_ok=True)
@@ -122,7 +136,7 @@ def export(doc, out_root, host_dat=None, iso_path=None, mex=False, native=False)
         host_dat = os.path.join(out, ".host_" + host_file)
         with open(host_dat, "wb") as f:
             f.write(isolib.read_file(iso_path, host_file))
-    baked = os.path.join(out, "files", host_file)
+    baked = os.path.join(out, "files", target or host_file)
     hsdtool("bake", host_dat, plan_path, baked)
     if host_dat.endswith(".host_" + host_file):
         os.remove(host_dat)
@@ -130,7 +144,7 @@ def export(doc, out_root, host_dat=None, iso_path=None, mex=False, native=False)
     import preview
     shot = os.path.join(out, "screenshot_0.png")
     preview.render(plan, shot)
-    stem = os.path.splitext(host_file)[0]
+    stem = os.path.splitext(target or host_file)[0]
     display = re.sub(r"[^A-Za-z0-9 _'!.-]+", "", plan["name"]).strip() or "Stage"
     zpath = os.path.join(out, slug + ".zip")
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
@@ -155,7 +169,8 @@ def export(doc, out_root, host_dat=None, iso_path=None, mex=False, native=False)
                   "a row from an m-ex disc without running any code; the Static Recomp runs m-ex as usual."))
         with open(os.path.join(mdir, "stage.json"), "w", encoding="utf-8") as f:
             json.dump(desc, f, indent=1)
-    return dict(plan=plan, warnings=warn, out=out, zip=zpath, files=os.path.join(out, "files"), baked=baked, shot=shot)
+    return dict(plan=plan, warnings=warn, out=out, zip=zpath, files=os.path.join(out, "files"), baked=baked, shot=shot,
+                slot=stem, stage_id=bake.SLOTS.get(stem))
 
 
 def same_file(a, b):
@@ -206,7 +221,7 @@ HOST_STAGE_IDS = {"battlefield": 31, "finaldestination": 32}
 BOOT_FIGHTER = 2  # Fox
 
 
-def launch_command(exe, iso, files, host="battlefield", boot=True, game_dll=None, env=None):
+def launch_command(exe, iso, files, host="battlefield", boot=True, game_dll=None, env=None, stage_id=None):
     """The command line and environment that start Melee Unlocked with a baked stage.
 
     With boot=True the game goes straight into a 2-player VS match on the stage: the release builds refuse
@@ -218,11 +233,12 @@ def launch_command(exe, iso, files, host="battlefield", boot=True, game_dll=None
     game_dll sets MELEE_GAME_DLL, to load a game library built with the native Stage Builder module
     (scripts/install_native_module.py). That library boots into the --match stage by itself with 99 stocks and
     no time limit, so no MELEE_TEST_* settings are needed, and the boot script only opens the in-game editor.
+    stage_id is the external stage id to boot into (a --slot export's), else the host's own.
     """
     env = dict(os.environ if env is None else env)
     cmd = [exe, "--iso", os.path.abspath(iso), "--mod-dir", os.path.abspath(files)]
     if boot:
-        stage = HOST_STAGE_IDS.get(host, 31)
+        stage = stage_id or HOST_STAGE_IDS.get(host, 31)
         if game_dll:
             # The native module's library boots into the --match stage itself, with 99 stocks and no clock;
             # the script only opens the editor.
@@ -236,8 +252,8 @@ def launch_command(exe, iso, files, host="battlefield", boot=True, game_dll=None
     return cmd, env
 
 
-def launch(exe, iso, files, host="battlefield", boot=True, game_dll=None):
-    cmd, env = launch_command(exe, iso, files, host, boot, game_dll)
+def launch(exe, iso, files, host="battlefield", boot=True, game_dll=None, stage_id=None):
+    cmd, env = launch_command(exe, iso, files, host, boot, game_dll, stage_id=stage_id)
     subprocess.Popen(cmd, cwd=os.path.dirname(os.path.abspath(exe)), env=env)
     return cmd
 
@@ -316,6 +332,9 @@ def main(argv=None):
     ap.add_argument("--native", action="store_true",
                     help="bake crumble/bounce/conveyor/breakable, objects, and title card into sb_behaviours (SBB2) "
                          "for the native Melee Unlocked Stage Builder module")
+    ap.add_argument("--slot", metavar="GrXx",
+                    help="install the stage as this stage slot's file (bake.SLOTS, e.g. GrOp for Dream Land) instead "
+                         "of its host's; only the Melee Unlocked Stage Builder fork plays it there (offline)")
     ap.add_argument("--install", metavar="MU_DIR", help="copy GrNBa.dat into MU_DIR/Mods/Files")
     ap.add_argument("--force", action="store_true", help="with --install: replace a different GrNBa.dat")
     ap.add_argument("--launch", metavar="MU_BIN_OR_DIR",
@@ -329,7 +348,8 @@ def main(argv=None):
     if not a.iso and not a.host_dat:
         ap.error("give --iso (or set MELEE_ISO) or --host-dat")
     try:
-        r = export(load_doc(a.stage), a.out, host_dat=a.host_dat, iso_path=a.iso, mex=a.mex, native=a.native)
+        r = export(load_doc(a.stage), a.out, host_dat=a.host_dat, iso_path=a.iso, mex=a.mex, native=a.native,
+                   slot=a.slot)
     except (stagedoc.DocError, isolib.IsoError) as e:
         print("error:", e)
         return 2
@@ -350,7 +370,7 @@ def main(argv=None):
             ap.error("--launch needs --iso")
         exe = resolve_melee_exe(a.launch)
         cmd = launch(exe, a.iso, r["files"], r["plan"].get("host", "battlefield"),
-                     boot=not a.menu, game_dll=a.game_dll)
+                     boot=not a.menu, game_dll=a.game_dll, stage_id=r.get("stage_id"))
         print("launching:", " ".join(cmd))
     return 0
 

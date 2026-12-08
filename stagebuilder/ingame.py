@@ -299,6 +299,14 @@ def explicit_object(o):
     return o
 
 
+def session_stage(doc):
+    """The external stage id a session plays the stage on: its slot's (bake.SLOTS), else its host's."""
+    import bake
+    slot = os.path.splitext(os.path.basename(str(doc.get("slot") or "")))[0]
+    match = next((v for k, v in bake.SLOTS.items() if k.lower() == slot.lower()), None)
+    return match or SESSION_STAGE.get(doc.get("host", "battlefield"), 31)
+
+
 def remember_launch(mu_dir, doc, plan=None):
     """Keeps the launched stage, for exports from the in-game editor and for the in-game editor to edit its
     shapes, and takes it out of the layer. Also points Stage Builder sessions (the fork's VS Mode row) at its
@@ -311,7 +319,7 @@ def remember_launch(mu_dir, doc, plan=None):
         base.update(info)
     write_json(path(mu_dir, BASE), base)
     with open(path(mu_dir, SESSION), "w", encoding="utf-8") as f:
-        f.write(f"{SESSION_STAGE.get(doc.get('host', 'battlefield'), 31)}\n")
+        f.write(f"{session_stage(doc)}\n")
     return drop_baked(mu_dir, doc)
 
 

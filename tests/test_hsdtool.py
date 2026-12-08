@@ -44,6 +44,29 @@ class HsdtoolRoundTrip(unittest.TestCase):
                 self.assertIn("screenshot_0.png", names)
                 self.assertTrue(os.path.exists(os.path.join(r["files"], "GrNBa.dat")))
 
+    def test_any_stage_slot(self):
+        """--slot installs a stage as another slot's file (the fork plays it there): file and zip names, the session
+        stage, the boot stage, and the sb_stage_<host> marker root hsdtool verify checks."""
+        doc = mu_export.load_doc(os.path.join(REPO, "examples", "starter.json"))
+        r = mu_export.export(doc, os.path.join(self.tmp, "out_slot"), host_dat=self.base, slot="grop")
+        self.assertEqual(os.path.basename(r["baked"]), "GrOp.dat")
+        self.assertEqual((r["slot"], r["stage_id"]), ("GrOp", 28))
+        with zipfile.ZipFile(r["zip"]) as z:
+            self.assertTrue(any(n.endswith("(GrOp).dat") for n in z.namelist()), z.namelist())
+        plan_path = os.path.join(r["out"], mu_export.slugify(r["plan"]["name"]) + ".plan.json")
+        res = subprocess.run([self.dotnet, mu_export.HSDTOOL_DLL, "verify", r["baked"], plan_path],
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        with open(r["baked"], "rb") as f:
+            self.assertIn(b"sb_stage_battlefield\x00", f.read())
+        cmd, _env = mu_export.launch_command("melee_source", "melee.iso", r["files"], stage_id=r["stage_id"])
+        self.assertIn("28:2:2", cmd)
+        import ingame
+        self.assertEqual(ingame.session_stage(dict(doc, slot="GrOp")), 28)
+        self.assertEqual(ingame.session_stage(doc), 31)
+        with self.assertRaises(SystemExit):
+            mu_export.slot_file(doc, "GrCn")  # Corneria is not offered
+
     def test_mex_and_install(self):
         path = os.path.join(REPO, "examples", "behaviours.json")
         r = mu_export.export(mu_export.load_doc(path), os.path.join(self.tmp, "out2"), host_dat=self.base, mex=True)

@@ -46,6 +46,17 @@ HOSTS = {
                              label="Final Destination"),
 }
 
+# Stage slots a baked stage can be installed in (file stem: external stage id, the stage select's). The Melee
+# Unlocked Stage Builder fork plays a Stage Builder file in any of these with its host's code, offline (it looks for
+# the "sb_stage_<host>" root hsdtool writes). Plain Melee Unlocked plays it only in its host's own slot. Corneria
+# (its file name has no .dat) and the unused slots are left out.
+SLOTS = {
+    "GrIz": 2, "GrPs": 3, "GrCs": 4, "GrKg": 5, "GrZe": 6, "GrSt": 8, "GrOt": 9, "GrMc": 10, "GrRc": 11,
+    "GrGd": 12, "GrGb": 13, "GrSh": 14, "GrKr": 15, "GrYt": 16, "GrGr": 17, "GrFs": 18, "GrI1": 19, "GrI2": 20,
+    "GrVe": 22, "GrPu": 23, "GrBb": 24, "GrIm": 25, "GrFz": 27, "GrOp": 28, "GrOy": 29, "GrOk": 30,
+    "GrNBa": 31, "GrNLa": 32,
+}
+
 # Melee's collision budget: mpIsland's visited[0x600] caps a stage at 1535 lines.
 MAX_LINES = 1535
 # The in-game editor's live pool (hsdtool/Bake.cs, native/stagebuilder/mu_gr_stagebuilder.c): box slots (unit cubes,

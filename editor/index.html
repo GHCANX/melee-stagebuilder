@@ -112,6 +112,13 @@ const PROP_KINDS = ["tree","bush","rock","crate","pipe","column","flag","torch"]
 const SOLID_PROPS = new Set(["rock","crate","pipe","column"]);
 const PROP_BOX = [[0,16,28,32],[0,7,26,14],[0,5.5,17,11],[0,6,12,12],[0,8.5,13,17],[0,15,13,30],[6,16,16,32],[0,11.5,8,23]];
 const PROP_RGB = [[80,160,80],[115,205,100],[190,185,175],[225,185,125],[110,210,110],[235,230,215],[235,60,60],[255,200,120]];
+// Stage slots a stage can be installed in (stagebuilder/bake.py SLOTS): file stem -> stage select name.
+const SLOTS = {GrIz: "Fountain of Dreams", GrPs: "Pokemon Stadium", GrCs: "Princess Peach's Castle", GrKg: "Kongo Jungle",
+  GrZe: "Brinstar", GrSt: "Yoshi's Story", GrOt: "Onett", GrMc: "Mute City", GrRc: "Rainbow Cruise", GrGd: "Jungle Japes",
+  GrGb: "Great Bay", GrSh: "Hyrule Temple", GrKr: "Brinstar Depths", GrYt: "Yoshi's Island", GrGr: "Green Greens",
+  GrFs: "Fourside", GrI1: "Mushroom Kingdom", GrI2: "Mushroom Kingdom II", GrVe: "Venom", GrPu: "Poke Floats",
+  GrBb: "Big Blue", GrIm: "Icicle Mountain", GrFz: "Flat Zone", GrOp: "Dream Land", GrOy: "Yoshi's Island (64)",
+  GrOk: "Kongo Jungle (64)", GrNBa: "Battlefield", GrNLa: "Final Destination"};
 const MUSIC = ["mutecity","battlefield","finaldestination","fountain","yoshistory","corneria","bigblue","brinstar","peachcastle","greatbay","temple","rainbowcruise"];
 const MUSIC_LABEL = ["Host stage's own","Battlefield","Final Destination","Fountain of Dreams","Yoshi's Story","Corneria","Big Blue","Brinstar","Peach's Castle","Great Bay","Temple","Rainbow Cruise"];
 const LIGHTS = {day:[255,255,255],morning:[255,236,200],dusk:[255,170,125],night:[100,118,190],cave:[150,138,120],ice:[185,220,255],toxic:[160,240,135],inferno:[255,120,90]};
@@ -744,6 +751,9 @@ function stagePanel() {
   out.push(row("Name", txt(() => doc.name, v => doc.name = v.slice(0, 23))));
   out.push(row("Host", sel_(["battlefield", "finaldestination"], () => doc.host || "battlefield", v => doc.host = v,
     ["Battlefield (GrNBa)", "Final Destination (GrNLa)"])));
+  out.push(row("Stage slot", sel_(["", ...Object.keys(SLOTS)], () => doc.slot || "", v => { if (v) doc.slot = v; else delete doc.slot; },
+    ["Host's own", ...Object.entries(SLOTS).map(([k, v]) => `${v} (${k})`)])));
+  out.push(h("div", {className: "note", textContent: "Another slot needs the Melee Unlocked Stage Builder fork, and plays there offline."}));
   out.push(row("Music", sel_(MUSIC, () => typeof doc.music === "number" ? MUSIC[doc.music] : (doc.music || "mutecity"), v => doc.music = v, MUSIC_LABEL)));
   out.push(row("Light", sel_(Object.keys(LIGHTS), () => typeof doc.light === "string" ? doc.light : "day", v => doc.light = v)));
   out.push(row("Title card", chk(() => doc.title_card !== false, v => doc.title_card = v)));

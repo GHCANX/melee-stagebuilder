@@ -290,6 +290,24 @@ the menus ends the session.
   and the session rules (`sourceport/patches/stagebuilder-native.patch`), and `mu_test_vs_stage` returning the
   session stage.
 
+### Any stage slot
+
+A baked stage is Battlefield's (or Final Destination's) file rebuilt, so only that stage's code can drive it, and
+plain Melee Unlocked plays it only in that stage's own slot. The fork plays it in any slot:
+
+- The baker marks every stage file with a root symbol `sb_stage_battlefield` or `sb_stage_finaldestination`
+  (`hsdtool` `WriteStageMarker`; `hsdtool verify` checks it).
+- `mu_export.py --slot GrOp` (or `"slot": "GrOp"` in the stage, the browser editor's *Stage slot*) installs it as
+  that slot's file: `files/GrOp.dat`, `<Name> (GrOp).dat` in the zip, and Bake & Launch boots into that stage and
+  points sessions at it (`session_stage.txt`). The slots are `bake.SLOTS`: every VS stage but Corneria (its file
+  name has no `.dat`).
+- At a match, the fork's stage table (`ground.c` `mu_stage_data`, `mexstages/stagebuilder_fork/sb_slots.c`) reads
+  the slot file's public roots once per run. A marked file gets the host's row (callbacks, map gobjs) with the slot's
+  file name, so it plays as built and the in-game editor attaches. Unmarked files keep the slot's own row.
+- Offline only: online, opponents play the slot's own code on the clean file (Melee Unlocked's online forms), so the
+  fork leaves online matches alone. A few engine behaviours tied to a slot rather than its stage code may still
+  show on some slots; that is untested.
+
 ## Shareable stages (.sbstage)
 
 A baked `GrNBa.dat` (and the zip and files pack that carry it) is Battlefield's file from your own disc rebuilt

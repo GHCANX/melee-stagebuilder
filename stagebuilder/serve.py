@@ -200,7 +200,8 @@ def make_handler(iso_path=None, host_dat=None, melee_exe=None, out_dir="exported
                     except OSError as e:
                         r["warnings"].append(f"could not update the in-game editor's files: {e}")
                 mu_export.launch(melee_exe, iso_path, r["files"], r["plan"].get("host", "battlefield"),
-                                 boot=boot and not req.get("menu", False), game_dll=game_dll)
+                                 boot=boot and not req.get("menu", False), game_dll=game_dll,
+                                 stage_id=r.get("stage_id"))
                 launched = True
             self._send_json(200, {
                 "ok": True,
