@@ -24,6 +24,10 @@ import mu_export  # noqa: E402
 class HsdtoolRoundTrip(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Skip, not abort: mu_export.dotnet() raises SystemExit, which unittest does not catch in setUpClass,
+        # so without .NET it ended the whole suite with no summary.
+        if not mu_export.prereqs.find_dotnet():
+            raise unittest.SkipTest("needs the .NET 8 SDK (python3 stagebuilder/prereqs.py installs it)")
         cls.dotnet = mu_export.dotnet()
         subprocess.run([cls.dotnet, "build", "-c", "Release", mu_export.HSDTOOL_DIR], check=True, stdout=subprocess.DEVNULL)
         cls.tmp = tempfile.mkdtemp(prefix="sb_test_")
