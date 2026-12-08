@@ -105,11 +105,14 @@ static const char* sb_parse_float(const char* p, float* out) {
         int esign = 1, ev = 0;
         if (*e == '-' || *e == '+') { if (*e == '-') esign = -1; e++; }
         if (*e >= '0' && *e <= '9') {
-            while (*e >= '0' && *e <= '9') { ev = ev * 10 + (*e - '0'); e++; }
+            /* cap the exponent: 1e99999 in a shared file must not spin the loader */
+            while (*e >= '0' && *e <= '9') { if (ev < 100) ev = ev * 10 + (*e - '0'); e++; }
+            if (ev > 60) ev = 60;
             while (ev-- > 0) v = esign > 0 ? v * 10.0 : v / 10.0;
             p = e;
         }
     }
+    if (v > 1.0e30) v = 1.0e30; /* keep it finite as a float */
     *out = (float)(sign * v);
     return p;
 }
