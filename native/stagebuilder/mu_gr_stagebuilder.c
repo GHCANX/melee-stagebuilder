@@ -1247,7 +1247,10 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
             Ground* gp = GET_GROUND(g);
             if (gp && gp->map_id == 0) { g0 = g; break; }
         }
-        HSD_JObj* root = g0 ? GET_JOBJ(g0) : NULL;
+        /* The gobj's JObj is the ground's scale joint (gr/ground.c Ground_GetStageGObj, HSD_JObjAddNext): the file's
+         * root is its child, and the layout joint the root's first child. */
+        HSD_JObj* scaler = g0 ? GET_JOBJ(g0) : NULL;
+        HSD_JObj* root = scaler ? scaler->child : NULL;
         HSD_JObj* layout = root ? root->child : NULL;
         uint16_t nd = 0;
         if (layout && !(layout->flags & (JOBJ_PTCL | JOBJ_SPLINE)))

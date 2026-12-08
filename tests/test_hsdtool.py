@@ -21,9 +21,27 @@ sys.path.insert(0, os.path.join(REPO, "stagebuilder"))
 import mu_export  # noqa: E402
 
 
+def map_parts(b):
+    """map_head's parts and whether each has a model joint (relocated pointer), as Melee Unlocked reads them."""
+    import struct
+    w = lambda a: struct.unpack(">I", b[a:a + 4])[0]
+    data, relocs, roots, refs = w(4), w(8), w(12), w(16)
+    table = 0x20 + data + relocs * 4
+    strings = table + (roots + refs) * 8
+    head = next(w(table + i * 8) for i in range(roots)
+                if b[strings + w(table + i * 8 + 4):].split(b"\0", 1)[0] == b"map_head")
+    entries, count = w(0x20 + head + 8), w(0x20 + head + 12)
+    relocated = {w(0x20 + data + i * 4) for i in range(relocs)}
+    return [entries + i * 0x34 in relocated for i in range(count)]
+
+
 class HsdtoolRoundTrip(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Skip, not abort: mu_export.dotnet() raises SystemExit, which unittest does not catch in setUpClass,
+        # so without .NET it ended the whole suite with no summary.
+        if not mu_export.prereqs.find_dotnet():
+            raise unittest.SkipTest("needs the .NET 8 SDK (python3 stagebuilder/prereqs.py installs it)")
         cls.dotnet = mu_export.dotnet()
         subprocess.run([cls.dotnet, "build", "-c", "Release", mu_export.HSDTOOL_DIR], check=True, stdout=subprocess.DEVNULL)
         cls.tmp = tempfile.mkdtemp(prefix="sb_test_")
@@ -66,6 +84,32 @@ class HsdtoolRoundTrip(unittest.TestCase):
         self.assertEqual(ingame.session_stage(doc), 31)
         with self.assertRaises(SystemExit):
             mu_export.slot_file(doc, "GrCn")  # Corneria is not offered
+
+    def test_slot_map_parts(self):
+        """Melee Unlocked keeps the game's stage when a replacement has fewer map parts than the slot's own file
+        (source_host.cpp stage_map_parts): a slot bake is padded to the slot's count, each part with a joint."""
+        doc = mu_export.load_doc(os.path.join(REPO, "examples", "starter.json"))
+        for slot in ("GrOp", "GrBb", "GrYt"):
+            with self.subTest(slot=slot):
+                r = mu_export.export(doc, os.path.join(self.tmp, "out_parts_" + slot), host_dat=self.base, slot=slot)
+                with open(r["baked"], "rb") as f:
+                    parts = map_parts(f.read())
+                self.assertGreaterEqual(len(parts), mu_export.bake.SLOT_MAP_PARTS[slot])
+                self.assertTrue(all(parts), parts)
+
+    def test_cli_install_remembers_stage(self):
+        """mu_export.py --install, as Bake & Launch: the in-game editor gets the stage (base_stage.json), so its Export
+        holds this stage and not the editor's default, and Stage Builder sessions play its slot."""
+        mu = os.path.join(self.tmp, "mu_cli")
+        os.makedirs(mu)
+        stage = os.path.join(REPO, "examples", "starter.json")
+        out = os.path.join(self.tmp, "out_cli")
+        self.assertEqual(mu_export.main([stage, "--host-dat", self.base, "-o", out, "--slot", "GrOp", "--install", mu]), 0)
+        self.assertTrue(os.path.isfile(os.path.join(mu, "Mods", "Files", "GrOp.dat")))
+        with open(os.path.join(mu, "Mods", "StageBuilder", "base_stage.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["name"], "MY STAGE")
+        with open(os.path.join(mu, "Mods", "StageBuilder", "session_stage.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read().strip(), "28")
 
     def test_mex_and_install(self):
         path = os.path.join(REPO, "examples", "behaviours.json")

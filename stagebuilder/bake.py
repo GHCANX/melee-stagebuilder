@@ -57,6 +57,16 @@ SLOTS = {
     "GrNBa": 31, "GrNLa": 32,
 }
 
+# The map parts (map_head model groups) of each slot's retail file. Melee Unlocked keeps the game's own stage when a
+# replacement file has fewer (its stage code makes an object per part), so a stage baked for a slot is padded to this
+# many (hsdtool Bake.cs PadMapParts). Read from a vanilla NTSC 1.02 disc.
+SLOT_MAP_PARTS = {
+    "GrIz": 5, "GrPs": 10, "GrCs": 21, "GrKg": 11, "GrZe": 10, "GrSt": 4, "GrOt": 6, "GrMc": 39, "GrRc": 7,
+    "GrGd": 7, "GrGb": 10, "GrSh": 3, "GrKr": 5, "GrYt": 2, "GrGr": 7, "GrFs": 7, "GrI1": 4, "GrI2": 5,
+    "GrVe": 8, "GrPu": 28, "GrBb": 41, "GrIm": 9, "GrFz": 8, "GrOp": 8, "GrOy": 6, "GrOk": 4,
+    "GrNBa": 7, "GrNLa": 10,
+}
+
 # Melee's collision budget: mpIsland's visited[0x600] caps a stage at 1535 lines.
 MAX_LINES = 1535
 # The in-game editor's live pool (hsdtool/Bake.cs, native/stagebuilder/mu_gr_stagebuilder.c): box slots (unit cubes,

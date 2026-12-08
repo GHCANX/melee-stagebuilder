@@ -124,6 +124,8 @@ def slot_file(doc, slot=None):
 def export(doc, out_root, host_dat=None, iso_path=None, mex=False, native=False, slot=None):
     plan, warn = bake.plan(doc, native=native)
     target = slot_file(doc, slot)
+    if target:
+        plan["map_parts"] = bake.SLOT_MAP_PARTS[os.path.splitext(target)[0]]
     slug = slugify(plan["name"])
     out = os.path.join(out_root, slug)
     os.makedirs(os.path.join(out, "files"), exist_ok=True)
@@ -348,7 +350,8 @@ def main(argv=None):
     if not a.iso and not a.host_dat:
         ap.error("give --iso (or set MELEE_ISO) or --host-dat")
     try:
-        r = export(load_doc(a.stage), a.out, host_dat=a.host_dat, iso_path=a.iso, mex=a.mex, native=a.native,
+        doc = load_doc(a.stage)
+        r = export(doc, a.out, host_dat=a.host_dat, iso_path=a.iso, mex=a.mex, native=a.native,
                    slot=a.slot)
     except (stagedoc.DocError, isolib.IsoError) as e:
         print("error:", e)
@@ -365,6 +368,12 @@ def main(argv=None):
             print("note:", n)
     if a.install:
         print(f"installed:             {install(r['baked'], a.install, a.force)}")
+        # As the editor's Bake & Launch does: the in-game editor edits and exports this stage (not its default
+        # one), and the fork's VS Mode Stage Builder row plays its slot.
+        import ingame
+        launched = dict(doc, slot=r["slot"]) if r.get("slot") else doc
+        ingame.remember_launch(a.install, launched, r["plan"])
+        print(f"in-game editor:        {ingame.path(a.install, ingame.BASE)} (session stage {ingame.session_stage(launched)})")
     if a.launch:
         if not a.iso:
             ap.error("--launch needs --iso")
