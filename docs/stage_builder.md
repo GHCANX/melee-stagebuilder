@@ -296,13 +296,15 @@ the menus ends the session.
   already installed in the host's slot is played as it is. The first session starts with the Starter template.
   When the base stage cannot be made, `Mods/StageBuilder/base/status.txt` says why and the HUD says
   `No editor pool: see Mods/StageBuilder/base`.
-- **Custom stage on stage select.** The fork adds a *Custom stage* tile in the top-left corner of VS stage select. A
+- **Custom stage on stage select.** The fork adds a *Custom stage* tile in the empty strip left of the stage icons on
+  VS stage select (the cursor may go further left than usual to reach it). A
   opens a list of the `.sbstage` files in `Mods/StageBuilder/exports/` (then `imports/`); D-Pad Up/Down picks, A
   plays, B closes. The match runs on the stage's host with the VS rules the players set (time, stocks, items): the
   base stage is served for the host's file as in a session, and the module loads the stage into the editor shut
   (`sb_play_begin`, `sb_play_end`, `sb_play_active`): its shapes, behaviours and objects play as in a playtest,
   nothing can be edited, the clock stays, and `ingame_stage.json` is not touched. Offline only for now. Spawn
-  points are the host's.
+  points are the host's; the camera limits and blast zone are the stage's own (`sb_apply_doc_ranges`, also in
+  sessions), since the baked base stage can come up without them ("use dummy CamRange / DeadRange").
 - In the module: `sb_session_begin`, `sb_session_end`, `sb_session_active` and `sb_session_stage`
   (`mu_gr_stagebuilder.c`). In the fork: the row and its label (`mexstages/stagebuilder_menu/`), the menu tables
   and the session rules (`sourceport/patches/stagebuilder-native.patch`), and `mu_test_vs_stage` returning the

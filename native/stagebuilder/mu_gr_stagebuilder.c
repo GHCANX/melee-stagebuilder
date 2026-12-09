@@ -1215,6 +1215,32 @@ int sb_session_stage(void) {
     return installed >= 0 ? installed : SB_SESSION_DEFAULT_STAGE;
 }
 
+/* The stage's own camera limits and blast zone (the doc's), over whatever the host's points gave: the baked base
+ * stage can come up without them ("use dummy CamRange / DeadRange"), which leaves a tight camera. Runs after the
+ * ground's OnInit computed them (both are kept relative to the camera offset, as ground.c stores them). A doc
+ * whose ranges are not sane (camera outside the blast zone, inverted, absurd) keeps the host's. */
+static void sb_apply_doc_ranges(const SbEdDoc* d) {
+    const float* c = d->camera; /* left, right, top, bottom */
+    const float* b = d->blast;
+    for (int i = 0; i < 4; i++) {
+        if (!(c[i] > -2000.0f && c[i] < 2000.0f) || !(b[i] > -2000.0f && b[i] < 2000.0f)) return;
+    }
+    if (!(c[0] < c[1] && c[3] < c[2] && b[0] < b[1] && b[3] < b[2])) return;
+    if (c[0] < b[0] || c[1] > b[1] || c[2] > b[2] || c[3] < b[3]) return;
+    StageCameraInfo* ci = &stage_info.cam_info;
+    const float ox = ci->cam_x_offset, oy = ci->cam_y_offset;
+    ci->cam_bounds.left = c[0] - ox;
+    ci->cam_bounds.right = c[1] - ox;
+    ci->cam_bounds.top = c[2] - oy;
+    ci->cam_bounds.bottom = c[3] - oy;
+    stage_info.blast_zone.left = b[0] - ox;
+    stage_info.blast_zone.right = b[1] - ox;
+    stage_info.blast_zone.top = b[2] - oy;
+    stage_info.blast_zone.bottom = b[3] - oy;
+    OSReport("sb_attach: camera %d..%d x %d..%d, blast %d..%d x %d..%d (the stage's)\n", (int)c[0], (int)c[1],
+             (int)c[3], (int)c[2], (int)b[0], (int)b[1], (int)b[3], (int)b[2]);
+}
+
 static void sb_attach_common(int mover_map_id, bool always_attach) {
     HSD_Archive* archive = grDatFiles_801C6330(0)->unk0;
     const uint8_t* sbb = archive ? (const uint8_t*)HSD_ArchiveGetPublicAddress(archive, "sb_behaviours") : NULL;
@@ -1253,6 +1279,7 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
         if (s_session) sb_editor_load_preset(&rc->editor, SB_PRESET_STARTER);
     }
     bool baked_loaded = !rc->play && sb_editor_load_baked(&rc->editor, SB_BASE_STAGE) > 0;
+    if (rc->play || s_session) sb_apply_doc_ranges(&rc->editor.doc);
     rc->run_host = mover_map_id == 3 ? 1u : 0u;
 
     /* Locate the mover map gobj (6 on Battlefield, 3 on Final Destination).
