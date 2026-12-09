@@ -65,6 +65,9 @@ static class Synth
         var errors = new List<string>();
         void Check(bool ok, string what) { if (!ok) errors.Add(what); }
 
+        if (f["map_head"]?.Data is SBM_Map_Head lmh)
+            Check(Bake.FlagLighting(lmh.ModelGroups.Array) == 0, "every lit joint has JOBJ_LIGHTING");
+
         var cd = f["coll_data"].Data as SBM_Coll_Data;
         var c = plan.GetProperty("collision");
         Check(cd != null, "coll_data present");
