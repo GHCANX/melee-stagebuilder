@@ -13,7 +13,7 @@ when the code it expects has moved):
   - the --match boot (sourceport/game/shim/mu_boot_match.c, mu_vi.c) starts the match by itself from the main
     menu, with 99 stocks, no time limit, pause allowed and each fighter in its own port.
 Build with the same Melee Unlocked version as the install you run it in (the host refuses another version's
-game library). Checked against v1.0.64 (host API 41).
+game library). Checked against v1.0.65 (host API 44).
 """
 import argparse
 import os
