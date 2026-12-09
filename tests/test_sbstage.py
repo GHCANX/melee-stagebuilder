@@ -99,6 +99,13 @@ class InGameExport(unittest.TestCase):
         self.assertEqual(self.lib.sb_editor_export_sbstage(ed, out_dir.encode(), path, 512), 0)
         self.assertTrue(path.value.decode().endswith(".sbstage"), path.value)
         self.assertTrue(os.path.isfile(path.value.decode()))
+        # <yyyy>_<mm>_<dd>_<hh>_<mm>_<slug>.sbstage, and a second export never overwrites the first
+        self.assertRegex(os.path.basename(path.value.decode()), r"^\d{4}_\d\d_\d\d_\d\d_\d\d_sky-gears-final(_\d+)?\.sbstage$")
+        again = ctypes.create_string_buffer(512)
+        self.assertEqual(self.lib.sb_editor_export_sbstage(ed, out_dir.encode(), again, 512), 0)
+        self.assertNotEqual(again.value, path.value)
+        self.assertTrue(os.path.isfile(path.value.decode()) and os.path.isfile(again.value.decode()))
+        os.remove(again.value.decode())
         self.assertFalse([f for f in os.listdir(out_dir) if f.endswith(".tmp")])
         doc, meta, _ = sbstage.read(path.value.decode())
         self.assertEqual(meta["format"], "sbstage")

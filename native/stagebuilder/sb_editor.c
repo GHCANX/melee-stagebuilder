@@ -1377,12 +1377,61 @@ static bool sb_needs_native(const SbEdDoc* d) {
 #define SB_SBSTAGE_MAX_JSON (256u * 1024u)
 static uint8_t s_sbstage_json[SB_SBSTAGE_MAX_JSON];
 
+/* The local date and time for an export's file name: year, month, day, hour, minute. */
+#if defined(MU_NATIVE) && defined(_WIN32)
+typedef struct { uint16_t year, month, dow, day, hour, minute, second, ms; } SbSystemTime; /* SYSTEMTIME */
+void __stdcall GetLocalTime(SbSystemTime* t);
+static void sb_local_time(int out[5]) {
+    SbSystemTime t;
+    GetLocalTime(&t);
+    out[0] = t.year; out[1] = t.month; out[2] = t.day; out[3] = t.hour; out[4] = t.minute;
+}
+#elif defined(MU_NATIVE)
+typedef struct { int sec, min, hour, mday, mon, year, wday, yday, isdst; long gmtoff; const char* zone; } SbTm; /* glibc */
+long sb_crt_time(long* t) __asm__("time");
+SbTm* sb_crt_localtime_r(const long* t, SbTm* out) __asm__("localtime_r");
+static void sb_local_time(int out[5]) {
+    long now = sb_crt_time(NULL);
+    SbTm tm;
+    memset(&tm, 0, sizeof(tm));
+    if (!sb_crt_localtime_r(&now, &tm)) tm.year = 70, tm.mday = 1;
+    out[0] = tm.year + 1900; out[1] = tm.mon + 1; out[2] = tm.mday; out[3] = tm.hour; out[4] = tm.min;
+}
+#else
+#include <time.h>
+static void sb_local_time(int out[5]) {
+    time_t now = time(NULL);
+    struct tm* tm = localtime(&now);
+    if (!tm) { out[0] = 1970; out[1] = 1; out[2] = 1; out[3] = 0; out[4] = 0; return; }
+    out[0] = tm->tm_year + 1900; out[1] = tm->tm_mon + 1; out[2] = tm->tm_mday; out[3] = tm->tm_hour; out[4] = tm->tm_min;
+}
+#endif
+
+static bool sb_file_exists(const char* path) {
+    SB_FILE* f = sb_fopen(path, "rb");
+    if (!f) return false;
+    sb_fclose(f);
+    return true;
+}
+
+/* Each export gets its own file, <date>_<time>_<slug>.sbstage (2026_12_09_14_55_customstage.sbstage), so a new export
+ * never overwrites an earlier one; a second export in the same minute gets _2, _3, ... */
 int sb_editor_export_sbstage(const SbEditor* ed, const char* dir, char* out_path, uint32_t cap) {
     if (!ed || !dir) return -1;
-    char slug[64], path[512], tmp[512];
+    char slug[64], base[96], path[512], tmp[512];
     sb_slug(ed->doc.name, slug, sizeof(slug));
-    if (snprintf(path, sizeof(path), "%s/%s.sbstage", dir, slug) >= (int)sizeof(path)) return -1;
-    if (snprintf(tmp, sizeof(tmp), "%s/%s.stage.json.tmp", dir, slug) >= (int)sizeof(tmp)) return -1;
+    int when[5];
+    sb_local_time(when);
+    for (int i = 0; i < 5; i++) when[i] = when[i] < 0 ? 0 : when[i] % (i ? 100 : 10000);
+    if (snprintf(base, sizeof(base), "%04d_%02d_%02d_%02d_%02d_%s", when[0], when[1], when[2], when[3], when[4], slug)
+        >= (int)sizeof(base))
+        return -1;
+    if (snprintf(path, sizeof(path), "%s/%s.sbstage", dir, base) >= (int)sizeof(path)) return -1;
+    for (int n = 2; sb_file_exists(path); n++) {
+        if (n > 99) return -1;
+        if (snprintf(path, sizeof(path), "%s/%s_%d.sbstage", dir, base, n) >= (int)sizeof(path)) return -1;
+    }
+    if (snprintf(tmp, sizeof(tmp), "%s/%s.stage.json.tmp", dir, base) >= (int)sizeof(tmp)) return -1;
     sb_make_parent_dirs(path);
     if (save_json_to(ed, tmp) != 0) return -1;
     SB_FILE* f = sb_fopen(tmp, "rb");
