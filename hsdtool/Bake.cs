@@ -12,7 +12,8 @@
 //            link. At frame 0 the pair is the identity, so the lines start exactly where the file has them
 //            (no first-frame sweep that could carry a fighter off its spawn). Lights and fog stay vanilla.
 //   1, 2, 4  backgrounds (the host's code cycles them); 5 the single-player background; 3 (the transition
-//            effect, whose animation the code tests) stays vanilla.
+//            effect, whose animation the code tests) keeps its joints and joint animation but no mesh
+//            (StripLeftovers), as every other group a role does not use.
 // coll_data, the general points (spawns, respawns, item spawns, camera and blast zone) and grGroundParam (music,
 // item rates, camera distance) are rewritten from the plan.
 using System.Text.Json;
@@ -67,6 +68,7 @@ static class Bake
         var bgTex = new Dictionary<string, (HSD_TOBJ tex, float tu, float tv)>();
         for (int i = 0; i < roles.Backgrounds.Length; i++) SetBackground(gen, mgs[roles.Backgrounds[i]], bgs[i % bgs.Length], bgTex);
         SetBackground(gen, mgs[roles.SinglePlayerBg], bgs[0], bgTex);
+        StripLeftovers(mgs, roles);
         mh.ModelGroups.Array = mgs;
 
         file["coll_data"].Data = Collision(plan.GetProperty("collision"));
@@ -87,6 +89,21 @@ static class Bake
         var st = plan.GetProperty("stats");
         Console.WriteLine($"Saved {outPath}: {new FileInfo(outPath).Length:N0} bytes, {st.GetProperty("lines").GetInt32()} collision lines, " +
                           $"{moverCount} moving/jointed shapes");
+    }
+
+    // The host's other map groups (Battlefield's 3, the background-change grid; Final Destination's effect groups)
+    // keep their joints and joint animations, which the host's code creates, steps and tests, but lose their meshes
+    // and material/shape animations: otherwise the retail model shows over the custom stage (a floating grid).
+    static void StripLeftovers(SBM_Map_GOBJ[] mgs, HostRoles roles)
+    {
+        var kept = new HashSet<int>(roles.Backgrounds) { roles.Static, roles.Movers, roles.SinglePlayerBg };
+        for (int i = 0; i < roles.Groups && i < mgs.Length; i++)
+        {
+            if (kept.Contains(i) || mgs[i].RootNode == null) continue;
+            foreach (var j in mgs[i].RootNode.TreeList) j.Dobj = null;
+            mgs[i].MaterialAnimations = null;
+            mgs[i].ShapeAnimations = null;
+        }
     }
 
     // ── Geometry ──
