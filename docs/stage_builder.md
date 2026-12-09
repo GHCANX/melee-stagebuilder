@@ -145,6 +145,12 @@ Sources: the repository's `docs/cosmetic-imports.md`, `port/runtime/host/stage_f
 Checked against Melee Unlocked 1.0.66 (December 2026; first written against 1.0.57), on a Linux install loading an exported stage with
 `--mod-dir`.
 
+What changed in Melee Unlocked 1.0.66 (host API 44): its `melee-native.patch` now adds `mu_replay_tag` to the
+name-tag condition in `ifnametag.c`, but `meleevs-native.patch`, applied after it by `prepare_native_sources.py`,
+still expected the old line, so the native sources no longer prepared. `scripts/install_native_module.py` now
+updates that context line in the checkout's patch file before building (it does nothing once Melee Unlocked fixes it).
+The editor itself needed no change.
+
 - **Stage imports.** *Mods > Import / Refresh* takes a zip with a stage DAT and maps it to a disc file by the
   token in its name. The import shows as the DAT's stem, so `Sky Gears (GrNBa).dat` shows as "Sky Gears
   (GrNBa)". A PNG in the zip, preferably named `screenshot_0`, becomes the preview. `mod.json` is read for

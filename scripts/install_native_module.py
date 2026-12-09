@@ -116,6 +116,13 @@ SHIM_PATCHES = (
      "        OSReport(\"sb_autoboot: mu_boot_match_boot() -> %d\\n\", r);\n"
      "    }\n"
      "}\n"),
+    # 1.0.66: melee-native.patch makes ifnametag.c's tag condition `... == 1 || mu_replay_tag(*slot)`, but
+    # meleevs-native.patch (applied after it by prepare_native_sources.py) still has the old line as context
+    # and no longer applies. Bring that context line up to date (a no-op once Melee Unlocked fixes it).
+    ("sourceport/patches/meleevs-native.patch", "== 1 || mu_replay_tag(*slot)   /* a replay's recorded name (12-08) */\n+#endif\n+#if MU_MELEEVS  /* MeleeVS */\n",
+     "         || mu_code_tag(*slot) == 1\n+#endif\n+#if MU_MELEEVS  /* MeleeVS */\n",
+     "         || mu_code_tag(*slot) == 1 || mu_replay_tag(*slot)   /* a replay's recorded name (12-08) */\n+#endif\n+#if MU_MELEEVS  /* MeleeVS */\n",
+     OPTIONAL),
     ("sourceport/game/shim/mu_vi.c", "mu_boot_match_auto_tick",
      "        mu_post_retrace((u32) count);\n",
      "        mu_post_retrace((u32) count);\n"
@@ -130,6 +137,8 @@ def apply_patches(root, patches):
     for rel, marker, anchor, repl, *flags in patches:
         path = os.path.join(root, rel)
         if not os.path.isfile(path):
+            if OPTIONAL in flags:
+                continue
             raise SystemExit(f"error: {path} not found")
         with open(path, encoding="utf-8", newline="") as f:
             raw = f.read()
