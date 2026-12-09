@@ -10,6 +10,8 @@ It also patches the checkout (each patch is skipped when already there, and the 
 when the code it expects has moved):
   - Battlefield's and Final Destination's init (decomp gr/grbattle.c, gr/grlast.c) call sb_attach_runtime, so
     the in-game editor attaches to stock-hosted stages;
+  - one context line of sourceport/patches/meleevs-native.patch (1.0.65 ships it out of step with
+    melee-native.patch, so prepare_native_sources.py fails on ifnametag.c);
   - the --match boot (sourceport/game/shim/mu_boot_match.c, mu_vi.c) starts the match by itself from the main
     menu, with 99 stocks, no time limit, pause allowed and each fighter in its own port.
 Build with the same Melee Unlocked version as the install you run it in (the host refuses another version's
@@ -126,6 +128,20 @@ SHIM_PATCHES = (
 )
 
 
+# Melee Unlocked 1.0.65 ships sourceport/patches/meleevs-native.patch with a hunk (ifnametag.c, the "always show
+# player tags" condition) written before melee-native.patch added `|| mu_replay_tag(*slot)` to that line, so
+# prepare_native_sources.py stops with "patch does not apply". The patch file's context line is brought up to date.
+# (Applied by the same anchor/marker rules as the others; a Melee Unlocked that fixes the file is left alone.)
+MU_PATCH_FIXES = (
+    ("sourceport/patches/meleevs-native.patch",
+     "== 1 || mu_replay_tag(*slot)   /* a replay's recorded name (12-08) */\n+#endif\n+#if MU_MELEEVS  /* MeleeVS */",
+     "         || mu_code_tag(*slot) == 1\n+#endif\n+#if MU_MELEEVS  /* MeleeVS */",
+     "         || mu_code_tag(*slot) == 1 || mu_replay_tag(*slot)   /* a replay's recorded name (12-08) */\n"
+     "+#endif\n+#if MU_MELEEVS  /* MeleeVS */",
+     OPTIONAL),
+)
+
+
 def apply_patches(root, patches):
     for rel, marker, anchor, repl, *flags in patches:
         path = os.path.join(root, rel)
@@ -175,6 +191,7 @@ def decomp_roots(mu_repo):
 
 def patch_checkout(mu_repo):
     apply_patches(mu_repo, SHIM_PATCHES)
+    apply_patches(mu_repo, [f for f in MU_PATCH_FIXES if os.path.isfile(os.path.join(mu_repo, f[0]))])
     roots = decomp_roots(mu_repo)
     if not roots:
         print("note: decomp sources not found yet; the grbattle.c/grlast.c hooks are added after "

@@ -181,6 +181,10 @@ Checked against Melee Unlocked 1.0.65 (December 2026; first written against 1.0.
   applies `sourceport/patches/meleevs-native.patch` to the decomp, and `prepare_native_sources.py` refuses decomp
   sources with local changes, so the script takes its Battlefield and Final Destination hooks out before it runs
   that and puts them back after. The decomp itself (doldecomp/melee 039c4bf4) is the same from 1.0.57 to 1.0.62.
+  Changed in Melee Unlocked 1.0.65: `meleevs-native.patch` has an `ifnametag.c` hunk (the "always show player tags" condition)
+  whose context lacks the `|| mu_replay_tag(*slot)` that `melee-native.patch` now adds to that line, so
+  `prepare_native_sources.py` failed with `patch does not apply`. `install_native_module.py` updates that one context
+  line in the checkout's patch file before it runs (and leaves a patch file that is already right alone).
   On a matching build, `--match` attaches the editor.
   Releases build the library for `TESTED_MU_VERSION` and ship it twice: as a separate download and in the
   bundle's `game-library/melee_game-muX.Y.Z-linux-x86_64.so`. `serve.py` loads the bundled one by itself
