@@ -177,6 +177,39 @@ class InGameExport(unittest.TestCase):
         x = self._saved(ed, "big_got.json")["shapes"][0]["x"]
         self.assertTrue(abs(x) < 1e31, x)
 
+    def test_import_clamps_out_of_range_numbers(self):
+        """Every number a shared stage carries is held to the ranges stagedoc.py accepts (an online peer's file too)."""
+        stage = {"name": "Huge", "host": "battlefield", "shapes": [
+            {"kind": "box", "solidity": "solid", "texture": "grass", "x": 1e30, "y": -1e30, "w": 1e30, "h": -5,
+             "rot": 7290, "depth": -3, "behaviour": {"type": "move", "period": -1, "dx": 1e30, "dy": -1e30}},
+            {"kind": "box", "solidity": "solid", "texture": "grass", "x": 0, "y": 0, "w": 10, "h": 10,
+             "behaviour": {"type": "spin", "period": 1e20}},
+            {"kind": "polygon", "solidity": "solid", "texture": "sand", "x": 0, "y": 0, "w": 10, "h": 10,
+             "points": [[-1e30, 0], [1e30, 0], [0, 1e30]]}],
+            "props": [{"kind": "crate", "x": 1e30, "y": 5, "scale": 1e30, "rot": -1e30}],
+            "objects": [{"kind": "item", "item": "tomato", "respawn": 1e30, "x": -1e30, "y": 1e30}]}
+        p = os.path.join(self.tmp, "huge.sbstage")
+        with open(p, "wb") as f:
+            f.write(_zip({"stage.json": json.dumps(stage), "meta.json": META}))
+        ed = ctypes.create_string_buffer(self.size)
+        self.lib.sb_editor_init(ed, b"Mine")
+        self.assertEqual(self._import(ed, p)[0], 0)
+        got = self._saved(ed, "huge_got.json")
+        a, b, poly = got["shapes"]
+        self.assertEqual((a["x"], a["y"], a["w"], a["h"]), (20000, -20000, 4000, 0.5))
+        self.assertLessEqual(abs(a["rot"]), 360)
+        self.assertEqual(a["behaviour"]["dx"], 2000)
+        self.assertEqual(a["behaviour"]["dy"], -2000)
+        self.assertNotIn("period", a["behaviour"])  # -1 -> 0, the default
+        self.assertEqual(b["behaviour"]["period"], 65535)
+        self.assertTrue(all(abs(c) <= 20000 for pt in poly["points"] for c in pt), poly["points"])
+        pr, = got["props"]
+        self.assertEqual((pr["x"], pr["scale"]), (20000, 8))
+        self.assertLessEqual(abs(pr["rot"]), 360)
+        ob, = got["objects"]
+        self.assertEqual((ob["x"], ob["y"]), (-20000, 20000))
+        self.assertLessEqual(ob["respawn"], 1092)
+
     def test_import_refuses_bad_files(self):
         ed = ctypes.create_string_buffer(self.size)
         self.lib.sb_editor_init(ed, b"Mine")
