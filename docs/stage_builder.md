@@ -350,7 +350,14 @@ with your stage, so it keeps Nintendo's data and is for your own install only. T
   editor in place of your stage, drawn by the live pool, with nothing baked (`sb_list_sbstage`,
   `sb_editor_import_sbstage`). The game reads stored zips only (what Export and `sbstage.py pack` write), checks
   the same things as `sbstage.read` that it can (file names, sizes, CRCs, `format_version`), and keeps stage.json to
-  32,000 bytes. Online the page stays empty: only one player has the files.
+  32,000 bytes. Every number it reads is held to the ranges `stagedoc.normalize` accepts (coordinates within
+  +-20000, sizes 0.5..4000, effect values within +-2000, periods 0..65535 frames, prop scale 0.25..8, respawn up to
+  1092 s; angles wrapped to +-360), so a hostile file, or a stage an online opponent sends, cannot hand the game
+  huge or out-of-range values. Online the page stays empty: only one player has the files.
+- **Fuzzing:** `tests/test_fuzz.py` builds `tests/fuzz/fuzz_sbstage.c` with AddressSanitizer and
+  UndefinedBehaviorSanitizer and feeds the loader and the live pool mutated `.sbstage` files (hostile numbers,
+  broken JSON, damaged zip headers) on every CI run on Linux; a memory error, undefined conversion or non-finite
+  value the live pool hands the game fails it. Longer runs: `SB_FUZZ_SEEDS=1-50 SB_FUZZ_ITERS=200000`.
 - **From the command line:** `stagebuilder/sbstage.py pack stage.json -o stage.sbstage [--author …]`, and
   `sbstage.py check stage.sbstage` to validate one.
 - **Checks on read** (`sbstage.read`): only `stage.json`, `meta.json` and `preview.png`; no absolute or `..` paths,

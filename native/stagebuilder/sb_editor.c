@@ -117,6 +117,26 @@ static const char* sb_parse_float(const char* p, float* out) {
     return p;
 }
 
+/* Loader limits: the same ranges stagebuilder/stagedoc.py's normalize() accepts, so a stage a shared file or an
+ * online peer hands over can hold nothing the baker and the editor do not (sb_parse_float already keeps every value
+ * finite). Applied to every number a stage file carries, whoever wrote it. */
+#define SB_LOAD_COORD_MAX  20000.0f /* x, y and polygon corners */
+#define SB_LOAD_SIZE_MIN   0.5f     /* shape w, h */
+#define SB_LOAD_SIZE_MAX   4000.0f
+#define SB_LOAD_BEHAV_MAX  2000.0f  /* move dx/dy, bounce power, conveyor speed */
+#define SB_LOAD_PERIOD_MAX 65535.0f /* behaviour period, frames */
+#define SB_LOAD_SCALE_MIN  0.25f    /* prop scale */
+#define SB_LOAD_SCALE_MAX  8.0f
+#define SB_LOAD_RESPAWN_MAX 1092.0f /* item respawn, seconds (65535 frames) */
+
+static float sb_clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+static float sb_coord(float v) { return sb_clampf(v, -SB_LOAD_COORD_MAX, SB_LOAD_COORD_MAX); }
+/* Degrees into -360..360, the editor's own range, keeping the angle. */
+static float sb_wrap_deg(float d) {
+    if (d > 360.0f || d < -360.0f) d = fmodf(d, 360.0f);
+    return d;
+}
+
 static const char* const k_kinds[] = { "box", "wedge", "circle", "slab", "polygon" };
 static const char* const k_solidity[] = { "deco", "solid", "platform", "above", "below", "topbottom" };
 static const char* const k_textures[] = {
@@ -1095,7 +1115,13 @@ static bool parse_shape(const char* item, SbEdShape* s) {
     json_extract_num(item, "w", &s->w);
     json_extract_num(item, "h", &s->h);
     json_extract_num(item, "rot", &s->rot_deg);
+    s->x = sb_coord(s->x);
+    s->y = sb_coord(s->y);
+    s->w = sb_clampf(s->w, SB_LOAD_SIZE_MIN, SB_LOAD_SIZE_MAX);
+    s->h = sb_clampf(s->h, SB_LOAD_SIZE_MIN, SB_LOAD_SIZE_MAX);
+    s->rot_deg = sb_wrap_deg(s->rot_deg);
     json_extract_num(item, "depth", &s->depth);
+    if (s->depth < 0.0f) s->depth = 0.0f; /* 0 = the default depth */
     if (s->depth != 0.0f && s->depth < SB_ED_DEPTH_MIN) s->depth = SB_ED_DEPTH_MIN;
     if (s->depth > SB_ED_DEPTH_MAX) s->depth = SB_ED_DEPTH_MAX;
     bool bval = false;
@@ -1113,8 +1139,8 @@ static bool parse_shape(const char* item, SbEdShape* s) {
                 const char* ep = sb_parse_float(lp + 1, &px);
                 while (ep && (*ep == ' ' || *ep == '\t')) ep++;
                 if (ep && *ep == ',' && sb_parse_float(ep + 1, &py)) {
-                    s->poly_pts[s->poly_count][0] = px;
-                    s->poly_pts[s->poly_count][1] = py;
+                    s->poly_pts[s->poly_count][0] = sb_coord(px);
+                    s->poly_pts[s->poly_count][1] = sb_coord(py);
                     s->poly_count++;
                 }
                 const char* rp = strchr(lp, ']');
@@ -1132,11 +1158,13 @@ static bool parse_shape(const char* item, SbEdShape* s) {
     if (bh && json_extract_str(bh, "type", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_behaviours, 7)) >= 0) {
         s->behav_kind = (uint8_t)idx;
         float fv = 0.0f;
-        if (json_extract_num(bh, "period", &fv)) s->behav_period = (uint16_t)fv;
+        if (json_extract_num(bh, "period", &fv)) s->behav_period = (uint16_t)sb_clampf(fv, 0.0f, SB_LOAD_PERIOD_MAX);
         if (s->behav_kind == SB_BH_MOVE) { json_extract_num(bh, "dx", &s->behav_a); json_extract_num(bh, "dy", &s->behav_b); }
         else if (s->behav_kind == SB_BH_SPIN) { if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? 1u : 0u; }
         else if (s->behav_kind == SB_BH_BOUNCE) json_extract_num(bh, "power", &s->behav_a);
         else if (s->behav_kind == SB_BH_CONVEYOR) json_extract_num(bh, "speed", &s->behav_a);
+        s->behav_a = sb_clampf(s->behav_a, -SB_LOAD_BEHAV_MAX, SB_LOAD_BEHAV_MAX);
+        s->behav_b = sb_clampf(s->behav_b, -SB_LOAD_BEHAV_MAX, SB_LOAD_BEHAV_MAX);
     }
     float bk = 0.0f;
     if (json_extract_num(item, "baked", &bk) && bk >= 0.0f && bk < (float)SB_ED_MAX_SHAPES) s->baked = (uint8_t)(bk + 1.5f);
@@ -1150,9 +1178,11 @@ static void parse_object(const char* item, SbEdObject* o) {
     if (json_extract_str(item, "kind", tmp, sizeof(tmp)) && strcmp(tmp, "item") == 0) o->kind = SB_OBJ_ITEM;
     if (json_extract_str(item, "item", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_items, SB_ED_MAX_ITEMS)) >= 0) o->item_kind = (uint8_t)idx;
     float resp = 10.0f;
-    if (json_extract_num(item, "respawn", &resp)) o->period = (uint16_t)(resp * 60.0f + 0.5f);
+    if (json_extract_num(item, "respawn", &resp)) o->period = (uint16_t)(sb_clampf(resp, 0.0f, SB_LOAD_RESPAWN_MAX) * 60.0f + 0.5f);
     json_extract_num(item, "x", &o->x);
     json_extract_num(item, "y", &o->y);
+    o->x = sb_coord(o->x);
+    o->y = sb_coord(o->y);
 }
 
 int sb_editor_load_json(SbEditor* ed, const char* path) {
@@ -1231,6 +1261,10 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
             json_extract_num(item, "y", &pr->y);
             json_extract_num(item, "scale", &pr->scale);
             json_extract_num(item, "rot", &pr->rot_deg);
+            pr->x = sb_coord(pr->x);
+            pr->y = sb_coord(pr->y);
+            pr->scale = sb_clampf(pr->scale, SB_LOAD_SCALE_MIN, SB_LOAD_SCALE_MAX);
+            pr->rot_deg = sb_wrap_deg(pr->rot_deg);
             cur = cl + 1;
         }
     }
@@ -1736,8 +1770,8 @@ int sb_editor_load_baked(SbEditor* ed, const char* path) {
     char id[32] = "";
     if (!json_extract_str(buf, "bake_id", id, sizeof(id)) || !id[0]) return -1;
     float fv = 0.0f;
-    if (json_extract_num(buf, "bake_static", &fv)) ed->baked_static = (uint16_t)fv;
-    if (json_extract_num(buf, "bake_movers", &fv)) ed->baked_movers = (uint16_t)fv;
+    if (json_extract_num(buf, "bake_static", &fv)) ed->baked_static = (uint16_t)sb_clampf(fv, 0.0f, 65535.0f);
+    if (json_extract_num(buf, "bake_movers", &fv)) ed->baked_movers = (uint16_t)sb_clampf(fv, 0.0f, 65535.0f);
     uint16_t nmap = 0;
     if (!json_int_triples(buf, "bake_map", ed->baked_ref, SB_ED_MAX_SHAPES, &nmap)) return -1;
     const char* sec = strstr(buf, "\"shapes\"");

@@ -1,0 +1,286 @@
+/* Fuzz harness for loading shared stages (.sbstage), the path an online opponent's stage takes into the game:
+ * sb_editor_import_sbstage (zip reader, meta.json, stage.json parser and its limits), then the live pool that turns
+ * the loaded stage into slots and collision every frame. Built with AddressSanitizer and UndefinedBehaviorSanitizer
+ * by tests/test_fuzz.py; any out-of-bounds access, overflow or undefined conversion aborts the run.
+ *
+ * usage: fuzz_sbstage <seed> <iterations>   (run in an empty folder: it writes fuzz.sbstage and Mods/...)
+ *
+ * Inputs start from the editor's own presets, exported as real .sbstage files, and are mutated two ways:
+ *   - the stage.json text (hostile numbers, structure bytes, cut and duplicated runs), packed into a valid zip with
+ *     correct CRCs so the mutation reaches the JSON parser;
+ *   - the zip bytes themselves (flipped bytes, random 16/32-bit header fields, truncation).
+ * Every float the live pool hands the game must be finite. */
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "sb_editor.h"
+#include "sb_live_pool.h"
+
+static uint64_t rng;
+static uint32_t rnd(void) {
+    rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
+    return (uint32_t)(rng >> 16);
+}
+static uint32_t rndn(uint32_t n) { return n ? rnd() % n : 0u; }
+
+static void need_finite(const char* what, int n, const float* v) {
+    for (int i = 0; i < n; i++) {
+        if (!isfinite(v[i])) {
+            fprintf(stderr, "non-finite %s value %d: %f\n", what, i, (double)v[i]);
+            abort();
+        }
+    }
+}
+
+static void op_slot(void* c, uint16_t s, float x, float y, float w, float h, float r, bool v) {
+    (void)c; (void)s; (void)v; float f[5] = { x, y, w, h, r }; need_finite("slot", 5, f);
+}
+static void op_coll(void* c, uint16_t s, bool e) { (void)c; (void)s; (void)e; }
+static void op_cursor(void* c, uint8_t p, float x, float y, bool v) {
+    (void)c; (void)p; (void)v; float f[2] = { x, y }; need_finite("cursor", 2, f);
+}
+static void op_tri(void* c, uint16_t s, float x, float y, float sx, float sy, float r, bool v) {
+    (void)c; (void)s; (void)v; float f[5] = { x, y, sx, sy, r }; need_finite("tri", 5, f);
+}
+static void op_tex(void* c, bool t, uint16_t s, uint8_t x) {
+    (void)c; (void)t; (void)s;
+    if (x > 15u) { fprintf(stderr, "texture %u out of range\n", x); abort(); }
+}
+static void op_owner(void* c, uint16_t s, uint16_t o) {
+    (void)c; (void)s;
+    if (o != SB_POOL_NO_OWNER && o >= SB_ED_MAX_SHAPES) { fprintf(stderr, "owner %u out of range\n", o); abort(); }
+}
+static void op_depth(void* c, bool t, uint16_t s, float z, float d) {
+    (void)c; (void)t; (void)s; float f[2] = { z, d }; need_finite("depth", 2, f);
+}
+static void op_outline(void* c, uint8_t idx, const float* xy, uint8_t m, uint16_t shape, bool v) {
+    (void)c; (void)idx; (void)shape;
+    if (m > SB_POOL_MAX_OUTLINE_VERTS) { fprintf(stderr, "outline with %u corners\n", m); abort(); }
+    if (v) need_finite("outline", 2 * m, xy);
+}
+static void op_ledges(void* c, bool o, uint16_t i, bool l) { (void)c; (void)o; (void)i; (void)l; }
+static void op_oneway(void* c, bool o, uint16_t i, uint8_t s) { (void)c; (void)o; (void)i; (void)s; }
+
+static const SbLivePoolOps k_ops = { op_slot, op_coll, op_cursor, op_tri, op_tex, op_owner, op_depth,
+                                     op_outline, op_ledges, op_oneway };
+
+/* ---- a stored zip, as the game's export writes it ---- */
+
+static uint32_t crc32(const uint8_t* p, size_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) {
+        c ^= p[i];
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+static void le16(uint8_t* p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void le32(uint8_t* p, uint32_t v) { le16(p, v & 0xFFFFu); le16(p + 2, v >> 16); }
+
+static size_t zip2(uint8_t* out, const char* n0, const uint8_t* d0, size_t s0, const char* n1, const uint8_t* d1,
+                   size_t s1) {
+    const char* names[2] = { n0, n1 };
+    const uint8_t* data[2] = { d0, d1 };
+    size_t sizes[2] = { s0, s1 }, off[2];
+    size_t at = 0;
+    for (int i = 0; i < 2; i++) {
+        uint8_t h[30] = { 0 };
+        size_t nl = strlen(names[i]);
+        off[i] = at;
+        le32(h, 0x04034b50u); le16(h + 4, 20); le32(h + 14, crc32(data[i], sizes[i]));
+        le32(h + 18, (uint32_t)sizes[i]); le32(h + 22, (uint32_t)sizes[i]); le16(h + 26, (uint32_t)nl);
+        memcpy(out + at, h, 30); at += 30;
+        memcpy(out + at, names[i], nl); at += nl;
+        memcpy(out + at, data[i], sizes[i]); at += sizes[i];
+    }
+    size_t cd = at;
+    for (int i = 0; i < 2; i++) {
+        uint8_t h[46] = { 0 };
+        size_t nl = strlen(names[i]);
+        le32(h, 0x02014b50u); le16(h + 4, 20); le16(h + 6, 20); le32(h + 16, crc32(data[i], sizes[i]));
+        le32(h + 20, (uint32_t)sizes[i]); le32(h + 24, (uint32_t)sizes[i]); le16(h + 28, (uint32_t)nl);
+        le32(h + 42, (uint32_t)off[i]);
+        memcpy(out + at, h, 46); at += 46;
+        memcpy(out + at, names[i], nl); at += nl;
+    }
+    uint8_t e[22] = { 0 };
+    le32(e, 0x06054b50u); le16(e + 8, 2); le16(e + 10, 2); le32(e + 12, (uint32_t)(at - cd)); le32(e + 16, (uint32_t)cd);
+    memcpy(out + at, e, 22);
+    return at + 22;
+}
+
+/* A stage that uses every field the loader reads (the presets have no effects, props, objects or polygons). */
+static const char k_rich[] =
+    "{\"name\": \"Rich\", \"host\": \"finaldestination\", \"music\": \"battlefield\", \"light\": \"day\", \"title_card\": false,\n"
+    " \"shapes\": [\n"
+    "  {\"kind\": \"box\", \"solidity\": \"solid\", \"texture\": \"grass\", \"x\": 0, \"y\": -15, \"w\": 112, \"h\": 30, \"rot\": 0, \"ledges\": true},\n"
+    "  {\"kind\": \"wedge\", \"solidity\": \"platform\", \"texture\": \"ice\", \"x\": 40, \"y\": 20, \"w\": 30, \"h\": 12, \"rot\": 15, \"depth\": 40, \"mirror\": true,\n"
+    "   \"behaviour\": {\"type\": \"move\", \"period\": 240, \"dx\": 30, \"dy\": -12}},\n"
+    "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": -40, \"y\": 30, \"w\": 20, \"h\": 20,\n"
+    "   \"behaviour\": {\"type\": \"spin\", \"period\": 360, \"clockwise\": true}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"above\", \"texture\": \"wood\", \"x\": 0, \"y\": 50, \"w\": 40, \"h\": 4,\n"
+    "   \"behaviour\": {\"type\": \"bounce\", \"power\": 3.5}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"below\", \"texture\": \"lava\", \"x\": 70, \"y\": -5, \"w\": 20, \"h\": 6,\n"
+    "   \"behaviour\": {\"type\": \"conveyor\", \"speed\": -1.5}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"topbottom\", \"texture\": \"brick\", \"x\": -70, \"y\": -5, \"w\": 20, \"h\": 6,\n"
+    "   \"behaviour\": {\"type\": \"crumble\", \"period\": 90}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"solid\", \"texture\": \"stone\", \"x\": -70, \"y\": 25, \"w\": 10, \"h\": 10,\n"
+    "   \"behaviour\": {\"type\": \"breakable\"}, \"baked\": 3},\n"
+    "  {\"kind\": \"polygon\", \"solidity\": \"solid\", \"texture\": \"sand\", \"x\": 0, \"y\": -60, \"w\": 60, \"h\": 30,\n"
+    "   \"points\": [[-30, -15], [30, -15], [20, 15], [0, 5], [-20, 15]]},\n"
+    "  {\"kind\": \"polygon\", \"solidity\": \"deco\", \"texture\": \"cloud\", \"x\": 0, \"y\": 80, \"w\": 10, \"h\": 10,\n"
+    "   \"points\": [[0, 0], [10, 0], [0, 10]], \"behaviour\": {\"type\": \"spin\", \"period\": 2}}\n"
+    " ],\n"
+    " \"props\": [\n"
+    "  {\"kind\": \"tree\", \"solid\": false, \"x\": -50, \"y\": 0, \"scale\": 1.5, \"rot\": 0},\n"
+    "  {\"kind\": \"crate\", \"solid\": true, \"x\": 50, \"y\": 0, \"scale\": 0.5, \"rot\": 45}\n"
+    " ],\n"
+    " \"objects\": [\n"
+    "  {\"kind\": \"item\", \"item\": \"tomato\", \"respawn\": 10, \"x\": 0, \"y\": 40},\n"
+    "  {\"kind\": \"flipper\", \"x\": 30, \"y\": 40}\n"
+    " ]}\n";
+
+/* ---- mutations ---- */
+
+#define JSON_CAP 40000
+#define ZIP_CAP 48000
+
+static const char* const k_hostile[] = {
+    "1e999999999", "-1e999999999", "1e30", "-1e30", "3.4e38", "99999999999999999999999", "-99999999999999999999",
+    "nan", "inf", "-inf", "1e-45", "-0", "0", "65535", "65536", "-1", "-65536", "4294967296", "0.0000001", "1.5",
+    "\"x\"", "[]", "{}", "null", "true", "18446744073709551616", "1e", "-", ".", "1.2.3",
+};
+
+static size_t mutate_json(char* s, size_t n) {
+    int rounds = 1 + (int)rndn(6);
+    for (int r = 0; r < rounds && n > 2; r++) {
+        uint32_t op = rndn(6), at = rndn((uint32_t)n);
+        if (op <= 1) {                                    /* a number token becomes a hostile value */
+            uint32_t tries = 64;
+            while (tries-- && !((s[at] >= '0' && s[at] <= '9') || s[at] == '-')) at = rndn((uint32_t)n);
+            size_t end = at;
+            while (end < n && ((s[end] >= '0' && s[end] <= '9') || s[end] == '.' || s[end] == '-' || s[end] == 'e' ||
+                               s[end] == 'E' || s[end] == '+')) end++;
+            const char* h = k_hostile[rndn(sizeof(k_hostile) / sizeof(k_hostile[0]))];
+            size_t hl = strlen(h);
+            if (n - (end - at) + hl >= JSON_CAP) continue;
+            memmove(s + at + hl, s + end, n - end);
+            memcpy(s + at, h, hl);
+            n = n - (end - at) + hl;
+        } else if (op == 2) {                             /* a structure byte in */
+            static const char k_struct[] = "{}[]\":,-.0123456789eE \\";
+            if (n + 1 >= JSON_CAP) continue;
+            memmove(s + at + 1, s + at, n - at);
+            s[at] = k_struct[rndn(sizeof(k_struct) - 1)];
+            n++;
+        } else if (op == 3) {                             /* a run out */
+            size_t len = 1 + rndn(64);
+            if (at + len > n) len = n - at;
+            memmove(s + at, s + at + len, n - at - len);
+            n -= len;
+        } else if (op == 4) {                             /* a run doubled (more shapes, longer lists) */
+            size_t len = 1 + rndn(2048);
+            if (at + len > n) len = n - at;
+            if (n + len >= JSON_CAP) continue;
+            memmove(s + at + len, s + at, n - at); /* the run now stands twice: at.. and at + len.. */
+            n += len;
+        } else {                                          /* cut short */
+            n = at;
+        }
+    }
+    s[n] = '\0';
+    return n;
+}
+
+static size_t mutate_zip(uint8_t* z, size_t n) {
+    int rounds = 1 + (int)rndn(4);
+    for (int r = 0; r < rounds && n > 4; r++) {
+        uint32_t op = rndn(4), at = rndn((uint32_t)n);
+        if (op == 0) z[at] ^= (uint8_t)(1u << rndn(8));
+        else if (op == 1) z[at] = (uint8_t)rnd();
+        else if (op == 2 && at + 4 <= n) le32(z + at, rndn(3) == 0 ? 0xFFFFFFFFu : rnd());
+        else n = at + 1;
+    }
+    return n;
+}
+
+static uint8_t s_zip[ZIP_CAP];
+static char s_json[JSON_CAP];
+
+static void write_file(const char* path, const void* p, size_t n) {
+    FILE* f = fopen(path, "wb");
+    if (!f) { perror(path); exit(2); }
+    if (fwrite(p, 1, n, f) != n) { perror(path); exit(2); }
+    fclose(f);
+}
+
+static size_t read_file(const char* path, void* p, size_t cap) {
+    FILE* f = fopen(path, "rb");
+    if (!f) { perror(path); exit(2); }
+    size_t n = fread(p, 1, cap - 1, f);
+    fclose(f);
+    return n;
+}
+
+int main(int argc, char** argv) {
+    if (argc < 3) { fprintf(stderr, "usage: %s <seed> <iterations>\n", argv[0]); return 2; }
+    rng = strtoull(argv[1], NULL, 10) * 0x9E3779B97F4A7C15ull + 1u;
+    const long iters = strtol(argv[2], NULL, 10);
+    SbEditor* ed = (SbEditor*)malloc(sb_editor_size());
+    SbEditor* src = (SbEditor*)malloc(sb_editor_size());
+    if (!ed || !src) return 2;
+
+    /* the seeds: every preset, as the editor writes it */
+    enum { PRESETS = 4, SEEDS = PRESETS + 1 };
+    static char seeds[SEEDS][JSON_CAP];
+    size_t seed_len[SEEDS];
+    seed_len[PRESETS] = strlen(k_rich);
+    memcpy(seeds[PRESETS], k_rich, seed_len[PRESETS] + 1);
+    for (int p = 0; p < PRESETS; p++) {
+        sb_editor_init(src, "Fuzz");
+        sb_editor_load_preset(src, (uint8_t)p);
+        if (sb_editor_save_json(src, "seed.json") != 0) { fprintf(stderr, "cannot save preset %d\n", p); return 2; }
+        seed_len[p] = read_file("seed.json", seeds[p], JSON_CAP);
+        seeds[p][seed_len[p]] = '\0';
+    }
+    static const char k_meta[] = "{\"format\": \"sbstage\", \"format_version\": 1, \"name\": \"Fuzz\"}";
+    long loaded = 0;
+    for (long i = 0; i < iters; i++) {
+        const int p = (int)rndn(SEEDS);
+        memcpy(s_json, seeds[p], seed_len[p] + 1);
+        size_t jn = seed_len[p], zn;
+        if (rndn(4) != 0) {
+            jn = mutate_json(s_json, jn);
+            zn = zip2(s_zip, "stage.json", (const uint8_t*)s_json, jn, "meta.json", (const uint8_t*)k_meta,
+                      sizeof(k_meta) - 1);
+        } else {
+            zn = zip2(s_zip, "stage.json", (const uint8_t*)s_json, jn, "meta.json", (const uint8_t*)k_meta,
+                      sizeof(k_meta) - 1);
+            zn = mutate_zip(s_zip, zn);
+        }
+        write_file("fuzz.sbstage", s_zip, zn);
+        char err[64];
+        sb_editor_init(ed, "Mine");
+        if (sb_editor_import_sbstage(ed, "fuzz.sbstage", err, sizeof(err)) != 0) continue;
+        loaded++;
+        if (sb_editor_save_json(ed, "out.json") != 0) { fprintf(stderr, "iteration %ld: cannot save\n", i); abort(); }
+        SbPoolLive live;
+        memset(&live, 0, sizeof(live));
+        live.outlines = 6;
+        live.outline_verts = 16;
+        static const uint32_t k_frames[] = { 0u, 1u, 120u, 359u, 100000u, 0xFFFFFFF0u };
+        for (size_t f = 0; f < sizeof(k_frames) / sizeof(k_frames[0]); f++) {
+            uint16_t tris = 0;
+            live.frame = k_frames[f];
+            (void)sb_live_pool_sync_live(ed, 64, 112, &k_ops, NULL, &tris, &live);
+            (void)sb_live_pool_sync_frame(ed, 64, 112, &k_ops, NULL, &tris, k_frames[f]);
+        }
+    }
+    printf("fuzz_sbstage: seed %s, %ld inputs, %ld loaded\n", argv[1], iters, loaded);
+    free(ed);
+    free(src);
+    return 0;
+}
