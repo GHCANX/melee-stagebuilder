@@ -69,6 +69,7 @@ static class Bake
         for (int i = 0; i < roles.Backgrounds.Length; i++) SetBackground(gen, mgs[roles.Backgrounds[i]], bgs[i % bgs.Length], bgTex);
         SetBackground(gen, mgs[roles.SinglePlayerBg], bgs[0], bgTex);
         StripLeftovers(mgs, roles);
+        FlagLighting(mgs);
         mh.ModelGroups.Array = mgs;
 
         file["coll_data"].Data = Collision(plan.GetProperty("collision"));
@@ -104,6 +105,27 @@ static class Bake
             mgs[i].MaterialAnimations = null;
             mgs[i].ShapeAnimations = null;
         }
+    }
+
+    // Every joint that holds a lit material (DIFFUSE or SPECULAR) gets JOBJ_LIGHTING, as retail stage joints have.
+    // HSD loads a joint's normal matrix only when that flag is set (pobj.c SetupRigidModelMtx); without it a lit
+    // mesh is shaded with whatever normal matrix the last drawn model left behind (a fighter bone, a dust cloud
+    // from the previous frame), so the whole stage darkens and recovers as effects come and go.
+    internal static int FlagLighting(SBM_Map_GOBJ[] mgs)
+    {
+        int n = 0;
+        foreach (var mg in mgs)
+        {
+            if (mg.RootNode == null) continue;
+            foreach (var j in mg.RootNode.TreeList)
+            {
+                bool lit = false;
+                for (var d = j.Dobj; d != null && !lit; d = d.Next)
+                    lit = d.Mobj != null && (d.Mobj.RenderFlags & (RENDER_MODE.DIFFUSE | RENDER_MODE.SPECULAR)) != 0;
+                if (lit && (j.Flags & JOBJ_FLAG.LIGHTING) == 0) { j.Flags |= JOBJ_FLAG.LIGHTING; n++; }
+            }
+        }
+        return n;
     }
 
     // ── Geometry ──
