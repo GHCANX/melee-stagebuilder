@@ -196,7 +196,7 @@ LAUNCHER_NAMES = ("meleeunlocked", "meleeunlocked.exe", "meleeunlocked.appimage"
 GAME_NAMES_POSIX = ("melee_source", "melee_source.exe")
 GAME_NAMES_NT = ("melee_source.exe", "melee_source")
 # The newest Melee Unlocked release this exporter has been checked against.
-TESTED_MU_VERSION = "1.0.64"
+TESTED_MU_VERSION = "1.0.66"
 
 
 def resolve_melee_exe(path):
