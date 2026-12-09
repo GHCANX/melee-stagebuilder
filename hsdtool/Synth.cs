@@ -11,7 +11,10 @@ using HSDRaw.Melee.Gr;
 
 static class Synth
 {
-    public static void Base(string outPath, string host = "battlefield")
+    // rich: closer to a retail file for the base stage join test (mexstages/stagebuilder_fork/sb_base_merge.c in the
+    // Melee Unlocked fork): meshes and material animations on every group, respawn and camera points, an extra point
+    // type, item spawns, points joints nested one level down.
+    public static void Base(string outPath, string host = "battlefield", bool rich = false)
     {
         int groupCount = host == "finaldestination" ? 10 : 7;
         int moverGroup = host == "finaldestination" ? 3 : 6;
@@ -24,6 +27,20 @@ static class Synth
             var anims = new HSDNullPointerArrayAccessor<HSD_AnimJoint>();
             anims.Add(Kit.EmptyAnimTree(root));
             mg.JointAnimations = anims;
+            if (rich)
+            {
+                var tris = new List<HSDRaw.GX.GX_Vertex>();
+                Kit.AddQuad(tris, (0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0), (0, 0, 1));
+                var gen = new HSDRaw.Tools.POBJ_Generator();
+                var mesh = Kit.MakeMeshJOBJ(gen, tris, Kit.MakeGradientTexture(8, 8, 1, 2, 3, 4, 5, 6), 1f, 1f);
+                mesh.Next = Kit.MakeJOBJ(5, 5, 0);
+                root.Child = mesh;
+                gen.SaveChanges();
+                var mats = new HSDNullPointerArrayAccessor<HSD_MatAnimJoint>();
+                mats.Add(new HSD_MatAnimJoint { Child = new HSD_MatAnimJoint() });
+                mg.MaterialAnimations = mats;
+                anims.Array = new[] { Kit.EmptyAnimTree(root) };
+            }
             if (g == moverGroup)
             {
                 var lights = new HSDNullPointerArrayAccessor<HSD_Light>();
@@ -35,11 +52,23 @@ static class Synth
         var pointsRoot = Kit.MakeJOBJ(0, 0, 0);
         var pts = new List<SBM_GeneralPointInfo>();
         HSD_JOBJ? prev = null;
-        foreach (var t in new[] { PointType.Player1Spawn, PointType.Player2Spawn, PointType.ItemSpawn1, PointType.ItemSpawn2,
-                                  PointType.ItemSpawn3, PointType.TopLeftBlastZone, PointType.BottomRightBlastZone })
+        var types = rich
+            ? new[] { PointType.Player1Spawn, PointType.Player2Spawn, PointType.Player3Spawn, PointType.Player4Spawn,
+                      PointType.Player1Respawn, PointType.Player2Respawn, PointType.ItemSpawn1, PointType.ItemSpawn2,
+                      PointType.DeltaAngleCamera, PointType.TopLeftBoundary, PointType.BottomRightBoundary,
+                      PointType.TopLeftBlastZone, PointType.BottomRightBlastZone }
+            : new[] { PointType.Player1Spawn, PointType.Player2Spawn, PointType.ItemSpawn1, PointType.ItemSpawn2,
+                      PointType.ItemSpawn3, PointType.TopLeftBlastZone, PointType.BottomRightBlastZone };
+        var holder = pointsRoot;
+        if (rich)
         {
-            var j = Kit.MakeJOBJ(99, 99, 0);
-            if (prev == null) pointsRoot.Child = j; else prev.Next = j;
+            holder = Kit.MakeJOBJ(0, 0, 0);
+            pointsRoot.Child = holder;
+        }
+        foreach (var t in types)
+        {
+            var j = Kit.MakeJOBJ(99, 99, 7);
+            if (prev == null) holder.Child = j; else prev.Next = j;
             prev = j;
             pts.Add(new SBM_GeneralPointInfo { JOBJIndex = (short)pointsRoot.TreeList.IndexOf(j), Type = t });
         }

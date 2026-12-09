@@ -228,6 +228,42 @@ class HsdtoolRoundTrip(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "restart it and bake again"):
             mu_export.hsdtool("bake", self.base, plan_path, os.path.join(self.tmp, "old.dat"))
 
+    def test_base_overlay(self):
+        """hsdtool base-overlay (the Melee Unlocked fork joins it onto the retail stage in game): it holds no game data
+        (made on the stand-in host), carries its instructions, and refuses plans the join cannot reproduce. The fork's
+        CI compares its join with a direct bake of the same plan."""
+        import base_plan
+        plans = base_plan.write(os.path.join(self.tmp, "plans"))
+        for path in plans:
+            host = "finaldestination" if "finaldestination" in path else "battlefield"
+            out = os.path.join(self.tmp, f"overlay_{host}.dat")
+            with self.subTest(host=host):
+                mu_export.hsdtool("base-overlay", path, out)
+                b = open(out, "rb").read()
+                self.assertIn(b"sb_base_overlay\0", b)
+                self.assertIn(b"sb_stage_" + host.encode() + b"\0", b)
+                self.assertLess(len(b), 512 * 1024)
+                self.assertFalse(os.path.exists(out + ".synth.tmp"))
+        plan = json.load(open(plans[0]))
+        plan["music"] = 5
+        bad = os.path.join(self.tmp, "not_base.plan.json")
+        json.dump(plan, open(bad, "w"))
+        res = subprocess.run([self.dotnet, mu_export.HSDTOOL_DLL, "base-overlay", bad, os.path.join(self.tmp, "x.dat")],
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("base stage plans only", res.stderr)
+
+    def test_rich_stand_in_host_bakes(self):
+        """synth-base ... rich (meshes on every group, nested points, more point types) bakes and verifies."""
+        import base_plan
+        rich = os.path.join(self.tmp, "rich.dat")
+        mu_export.hsdtool("synth-base", rich, "battlefield", "rich")
+        path = base_plan.write(os.path.join(self.tmp, "plans_rich"))[0]
+        out = os.path.join(self.tmp, "rich_baked.dat")
+        mu_export.hsdtool("bake", rich, path, out)
+        res = subprocess.run([self.dotnet, mu_export.HSDTOOL_DLL, "verify", out, path], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
