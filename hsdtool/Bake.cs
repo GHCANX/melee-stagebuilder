@@ -29,7 +29,8 @@ static class Bake
     // The plan layout this baker reads; stagebuilder/bake.py PLAN_FORMAT must match.
     const string PlanFormat = "mu-stage-plan/2";
 
-    sealed record HostRoles(int Static, int Movers, int[] Backgrounds, int SinglePlayerBg, int Groups);
+    internal sealed record HostRoles(int Static, int Movers, int[] Backgrounds, int SinglePlayerBg, int Groups);
+    internal static HostRoles RolesOf(string host) => Hosts[host];
     static readonly Dictionary<string, HostRoles> Hosts = new()
     {
         ["battlefield"] = new(0, 6, new[] { 1, 2, 4 }, 5, 7),

@@ -19,8 +19,12 @@ static class Program
         {
             // bake <host .dat from your ISO> <plan.json from stagebuilder/bake.py> <out .dat>
             case "bake": Bake.Run(args[1], args[2], args[3]); return 0;
+            // base-overlay <base plan.json> <out .dat>: what the base stage adds, without game data (Overlay.cs)
+            case "base-overlay": Overlay.Run(args[1], args[2]); return 0;
             // synth-base <out .dat> [host]: a minimal stand-in host file (tests only; not playable)
-            case "synth-base": Synth.Base(args[1], args.Length > 2 ? args[2] : "battlefield"); return 0;
+            case "synth-base": Synth.Base(args[1], args.Length > 2 ? args[2] : "battlefield", args.Length > 3 && args[3] == "rich"); return 0;
+            // dump-deep <dat>: every map group, joint, DObj, point, collision array and root as text (join test)
+            case "dump-deep": Dump.Deep(args[1]); return 0;
             // verify <baked .dat> <plan.json>: reload a baked file and check it against its plan (tests)
             case "verify": return Synth.Verify(args[1], args[2]);
             // dump-sbb2 <baked .dat> <out.bin>: extract raw sb_behaviours SBB2 payload (tests)

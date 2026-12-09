@@ -286,11 +286,14 @@ the menus ends the session.
   `mu_export.py --install` also writes `base_stage.json`, so a session opens the installed stage with its shapes
   editable. With neither file, it is Battlefield.
 - **The editor's base stage.** The editor needs the live pool baked into the stage file. So that nobody bakes
-  anything, the fork makes a *base stage* the first time a session starts: the host's file from the player's own
-  disc with only the live pool added (`stagebuilder/base_plan.py` writes the plans). The game copies the retail
-  `GrNBa.dat` (or `GrNLa.dat`) into `Mods/StageBuilder/base/`, runs the self-contained `hsdtool` from the
-  release's `StageBuilder/` folder on it (no .NET or Python needed), and keeps the result, stamped with
-  `StageBuilder/VERSION` so a new release makes it again. During a session the fork's disc layer serves that file
+  anything, the fork makes a *base stage* when the stage select opens: the host's file from the player's own disc
+  with only the live pool added (`stagebuilder/base_plan.py` writes the plans). At release time the fork's CI turns
+  each plan into an overlay (`hsdtool base-overlay`: the plan baked into the stand-in host from `synth-base`, so it
+  holds no game data, plus a `sb_base_overlay` root naming the map groups it replaces) and ships the overlays in the
+  release's `StageBuilder/` folder. The game joins an overlay onto the retail `GrNBa.dat` (or `GrNLa.dat`) in
+  memory (`mexstages/stagebuilder_fork/sb_base_merge.c`), which takes milliseconds; no program ships or runs, so
+  Windows Security has nothing to flag. The join gives the same stage as `hsdtool bake`, and the fork's CI checks
+  that on stand-in hosts (`hsdtool dump-deep` on both, compared line by line). During a session the fork's disc layer serves that file
   in place of the host's, from memory (`shim/mu_dvd.c`, `sb_dvd_override` in `mexstages/stagebuilder_fork/sb_base.c`):
   no Mods/Files overlay, no restart, and normal or online matches keep the retail file. A Stage Builder stage
   already installed in the host's slot is played as it is. The first session starts with the Starter template.

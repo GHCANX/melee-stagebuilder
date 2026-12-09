@@ -43,6 +43,52 @@ static class Dump
         Console.WriteLine($"groundParam: scale={grp?.StageScale} fov={grp?.FieldOfView} camMin={grp?.CameraDistanceMin} camMax={grp?.CameraDistanceMax}");
     }
 
+    // The stage as text, reading arrays by their count fields (as the game does), for comparing two bakes.
+    public static void Deep(string path)
+    {
+        var f = new HSDRawFile(path);
+        foreach (var r in f.Roots.OrderBy(r => r.Name)) Console.WriteLine($"root {r.Name}");
+        var mh = (SBM_Map_Head)f["map_head"].Data;
+        int ng = mh._s.GetInt32(0x0C);
+        var groups = mh.ModelGroups.Array;
+        string V(float x) => x.ToString("R");
+        for (int g = 0; g < ng; g++)
+        {
+            var mg = groups[g];
+            Console.WriteLine($"G[{g}] mat={mg.MaterialAnimations != null} shape={mg.ShapeAnimations != null} anims={mg.JointAnimations?.Array.Length} " +
+                $"lights={mg.Lights?.Array.Length} cam={mg.Camera != null} fog={mg.Fog != null} loops={mg._s.GetReference<HSDAccessor>(0x28) != null} links={mg.CollisionLinkCount}");
+            var links = mg.CollisionLinks?.Array ?? Array.Empty<SBM_Map_GOBJ_CollisionLink>();
+            for (int k = 0; k < mg.CollisionLinkCount && k < links.Length; k++)
+                Console.WriteLine($"  link {links[k].CollisionIndex}->{links[k].JOBJIndex}");
+            if (mg.RootNode == null) continue;
+            int ji = 0;
+            foreach (var j in mg.RootNode.TreeList)
+            {
+                int nd = 0; string mats = "";
+                for (var d = j.Dobj; d != null; d = d.Next, nd++)
+                    mats += $" [{d.Mobj?.RenderFlags} {d.Mobj?.Textures?.ImageData?.Width} {d.Pobj != null}]";
+                Console.WriteLine($"  j{ji++} {j.Flags} t=({V(j.TX)},{V(j.TY)},{V(j.TZ)}) r=({V(j.RX)},{V(j.RY)},{V(j.RZ)}) s=({V(j.SX)},{V(j.SY)},{V(j.SZ)}) dobjs={nd}{mats}");
+            }
+        }
+        var gp = mh.GeneralPoints.Array[0];
+        var jl = gp.JOBJReference.TreeList;
+        int np = gp._s.GetInt32(0x08);
+        Console.WriteLine($"points {np} joints {jl.Count}");
+        for (int i = 0; i < np; i++)
+        {
+            var p = gp.Points[i];
+            var j = jl[p.JOBJIndex];
+            Console.WriteLine($"  pt {p.Type} j{p.JOBJIndex} ({V(j.TX)},{V(j.TY)},{V(j.TZ)})");
+        }
+        var cd = (SBM_Coll_Data)f["coll_data"].Data;
+        Console.WriteLine($"coll verts={cd.Vertices.Length} lines={cd.Links.Length} groups={cd.LineGroups.Length}");
+        foreach (var v in cd.Vertices) Console.WriteLine($"  v {V(v.X)} {V(v.Y)}");
+        foreach (var l in cd.Links) Console.WriteLine($"  l {l.VertexIndex1} {l.VertexIndex2} {l.NextLine} {l.PreviousLine} {l.CollisionFlag} {l.Flag} {l.Material}");
+        foreach (var lg in cd.LineGroups) Console.WriteLine($"  g {lg.TopLineIndex} {lg.TopLineCount} {lg.DynamicLineIndex} {lg.DynamicLineCount} {lg.VertexStart} {lg.VertexCount} {V(lg.XMin)} {V(lg.YMax)}");
+        var bh = f["sb_behaviours"]?.Data._s.GetData();
+        Console.WriteLine($"sb_behaviours {(bh == null ? "none" : Convert.ToHexString(bh.Take(36).ToArray()))}");
+    }
+
     // Export every stage-select icon and stage-name image so their indices can be identified.
     public static void Sss(string usd, string outDir)
     {
