@@ -202,6 +202,15 @@ static void host_set_joint_hidden(void* ctx, uint16_t jobj_idx, bool hidden) {
     else HSD_JObjClearFlagsAll(j, JOBJ_HIDDEN);
 }
 
+/* Sets one of a joint's SRT values only when it changes. Joints the editor places by code are written every frame;
+ * marking an unmoved joint dirty makes it look animated to Melee Unlocked's sub-frame animation, which then predicts
+ * it between ticks and the whole stage flickers while the camera moves (Bob's test, Sub-frame animation on). */
+static void sb_jset(HSD_JObj* j, float* field, float v) {
+    if (*field == v) return;
+    *field = v;
+    if (!(j->flags & JOBJ_MTX_INDEP_SRT)) HSD_JObjSetMtxDirty(j);
+}
+
 static void host_set_joint_offset(void* ctx, uint16_t jobj_idx, float dx, float dy) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
     if (SB_ED_IS_SHAPE_KEY(jobj_idx)) {
@@ -215,8 +224,8 @@ static void host_set_joint_offset(void* ctx, uint16_t jobj_idx, float dx, float 
     /* Base pivot is stored in the corresponding behaviour entry. */
     for (uint16_t i = 0; i < rc->state.behav_count; i++) {
         if (rc->state.behaviours[i].desc.jobj_idx == jobj_idx) {
-            HSD_JObjSetTranslateX(j, rc->state.behaviours[i].desc.x + dx);
-            HSD_JObjSetTranslateY(j, rc->state.behaviours[i].desc.y + dy);
+            sb_jset(j, &j->translate.x, rc->state.behaviours[i].desc.x + dx);
+            sb_jset(j, &j->translate.y, rc->state.behaviours[i].desc.y + dy);
             return;
         }
     }
@@ -640,11 +649,11 @@ static void sb_slot_tile(HSD_JObj* j, float w, float h) {
 }
 
 static void sb_place_joint(HSD_JObj* j, float x, float y, float sx, float sy, float rot_rad, bool visible) {
-    HSD_JObjSetTranslateX(j, x);
-    HSD_JObjSetTranslateY(j, y);
-    HSD_JObjSetScaleX(j, sx > 0.05f ? sx : 0.05f);
-    HSD_JObjSetScaleY(j, sy > 0.05f ? sy : 0.05f);
-    HSD_JObjSetRotationZ(j, rot_rad);
+    sb_jset(j, &j->translate.x, x);
+    sb_jset(j, &j->translate.y, y);
+    sb_jset(j, &j->scale.x, sx > 0.05f ? sx : 0.05f);
+    sb_jset(j, &j->scale.y, sy > 0.05f ? sy : 0.05f);
+    sb_jset(j, &j->rotate.z, rot_rad);
     if (visible) HSD_JObjClearFlags(j, JOBJ_HIDDEN);
     else HSD_JObjSetFlags(j, JOBJ_HIDDEN);
 }
@@ -701,8 +710,8 @@ static void pool_set_slot_depth(void* ctx, bool tri, uint16_t slot, float z, flo
     SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
     HSD_JObj* j = tri ? (slot < rc->tri_slots ? rc->tri_j[slot] : NULL) : (slot < rc->box_slots ? rc->box_j[slot] : NULL);
     if (!j) return;
-    HSD_JObjSetTranslateZ(j, z);
-    HSD_JObjSetScaleZ(j, depth / 12.0f); /* the baked unit cube and prisms are 12 deep */
+    sb_jset(j, &j->translate.z, z);
+    sb_jset(j, &j->scale.z, depth / 12.0f); /* the baked unit cube and prisms are 12 deep */
 }
 
 /* Writes an outline loop's corners: its group is linked to a fixed joint at the origin, so the game's
@@ -827,9 +836,9 @@ static void host_update_cursor_3d(SbRuntimeCtx* rc, float cx, float cy, bool vis
     if (rc->cursor_jobj_idx == SB_NO_INDEX) return;
     HSD_JObj* j = sb_get_joint(rc->mover_gobj, rc->cursor_jobj_idx);
     if (!j) return;
-    HSD_JObjSetTranslateX(j, cx);
-    HSD_JObjSetTranslateY(j, cy);
-    HSD_JObjSetTranslateZ(j, 2.0f);
+    sb_jset(j, &j->translate.x, cx);
+    sb_jset(j, &j->translate.y, cy);
+    sb_jset(j, &j->translate.z, 2.0f);
     if (visible) HSD_JObjClearFlags(j, JOBJ_HIDDEN);
     else HSD_JObjSetFlags(j, JOBJ_HIDDEN);
 }
