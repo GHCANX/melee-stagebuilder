@@ -31,6 +31,7 @@ typedef struct PoolWriter {
     uint8_t outline_cap, outline_used, outline_verts;
     bool ledges;     /* the shape being written is solid (any type) with ledges on */
     uint8_t solidity; /* SbSolidity of the shape being written (SB_SOLID_FULL for drafts and markers) */
+    uint32_t tint;    /* colour of the slots being written (0: the plain material) */
 } PoolWriter;
 
 static void put_one_way(PoolWriter* pw, bool outline, uint16_t idx, bool coll) {
@@ -55,6 +56,7 @@ static bool edge_collides(uint8_t solidity, uint8_t kind) {
 
 static void put_depth(PoolWriter* pw, bool tri, uint16_t slot) {
     if (pw->ops->set_slot_depth) pw->ops->set_slot_depth(pw->ctx, tri, slot, pw->z, pw->depth);
+    if (pw->ops->set_slot_tint) pw->ops->set_slot_tint(pw->ctx, tri, slot, pw->tint);
 }
 
 static void put_block(PoolWriter* pw, float x, float y, float w, float h, float rot_rad, bool coll) {
@@ -366,11 +368,14 @@ static void put_rope(PoolWriter* pw, const SbEdShape* s, float ox, float oy, flo
     float q[4][2] = { { px + nx, py + ny }, { cx + nx, cy + ny }, { cx - nx, cy - ny }, { px - nx, py - ny } };
     uint8_t tex = pw->texture;
     bool ledges = pw->ledges;
+    uint32_t tint = pw->tint;
     pw->texture = (uint8_t)SB_POOL_ROPE_TEXTURE;
     pw->ledges = false;
+    pw->tint = 0u; /* the rope keeps its wood colour */
     put_fill(pw, q, 4);
     pw->texture = tex;
     pw->ledges = ledges;
+    pw->tint = tint;
 }
 
 static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t frame, float pend_angle, float ox,
@@ -458,7 +463,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
     if (!ed || !ops) return 0u;
     PoolWriter pw = { ops, ctx, box_capacity, 0u, ops->set_tri_transform ? tri_capacity : 0u, 0u,
                       (uint8_t)SB_POOL_EDIT_TEXTURE, SB_POOL_NO_OWNER, 0.0f, SB_POOL_DRAFT_DEPTH,
-                      live ? live->outlines : 0u, 0u, live ? live->outline_verts : 0u, false, (uint8_t)SB_SOLID_FULL };
+                      live ? live->outlines : 0u, 0u, live ? live->outline_verts : 0u, false, (uint8_t)SB_SOLID_FULL, 0u };
     if (ed->active) {
         for (uint8_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
             const SbPlayerState* pl = &ed->players[p];
@@ -475,10 +480,12 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         if (sb_editor_shape_pristine(ed, i)) continue;
         float ox = (playing && live) ? live->offset[i][0] : 0.0f, oy = (playing && live) ? live->offset[i][1] : 0.0f;
         pw.owner = i;
+        pw.tint = (playing && live && (live->tint[i] >> 24) == 1u) ? live->tint[i] : 0u;
         put_shape(&pw, &ed->doc.shapes[i], playing, live ? live->frame : 0u, (playing && live) ? live->angle[i] : 0.0f,
                   ox, oy);
     }
     pw.owner = SB_POOL_NO_OWNER;
+    pw.tint = 0u;
     pw.ledges = false;
     pw.solidity = (uint8_t)SB_SOLID_FULL;
     pw.z = 0.0f;

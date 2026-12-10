@@ -43,6 +43,8 @@ typedef struct SbLivePoolOps {
      * line's direction as the game sorts it (stagebuilder/bake.py line_kind), so it follows a turning slot.
      * Unused slots and loops get SB_SOLID_FULL. Set together with set_ledges. */
     void (*set_one_way)(void* ctx, bool outline, uint16_t idx, uint8_t solidity);
+    /* A visible slot's colour over its texture: 0 the plain material, else 0x01RRGGBB (SbPoolLive.tint). */
+    void (*set_slot_tint)(void* ctx, bool tri, uint16_t slot, uint32_t rgb);
 } SbLivePoolOps;
 
 #define SB_POOL_NO_OWNER 0xFFFFu
@@ -56,6 +58,7 @@ typedef struct SbPoolLive {
     uint8_t  outlines;                     /* outline collision loops the host has (0: edge bars only) */
     uint8_t  outline_verts;                /* corners per outline loop (at most SB_POOL_MAX_OUTLINE_VERTS) */
     float    angle[SB_ED_MAX_SHAPES];      /* pendulum shapes: radians turned about the pivot (counter-clockwise) */
+    uint32_t tint[SB_ED_MAX_SHAPES];       /* 0, or 0x01RRGGBB: a pendulum's owner colour on the shape (not its rope) */
 } SbPoolLive;
 
 #define SB_POOL_MAX_OUTLINE_VERTS 32u

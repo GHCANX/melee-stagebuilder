@@ -16,7 +16,9 @@
     {"kind": "slab", "solidity": "platform", "texture": "wood", "x": -38.8, "y": 27.2, "w": 37.6, "h": 3},
     {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 38.8, "y": 27.2, "w": 37.6, "h": 3},
     {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 0, "y": 54.4, "w": 37.6, "h": 3},
-    {"kind": "circle", "solidity": "solid", "texture": "metal", "x": 0, "y": 38, "w": 20.4, "h": 20.4,
+    {"kind": "box", "solidity": "deco", "texture": "metal", "x": 0, "y": 44.5, "w": 5.6, "h": 109, "z": -20, "depth": 10},
+    {"kind": "box", "solidity": "deco", "texture": "metal", "x": 0, "y": 97.5, "w": 6, "h": 5, "z": -10, "depth": 20},
+    {"kind": "circle", "solidity": "solid", "texture": "white", "x": 0, "y": 38, "w": 20.4, "h": 20.4,
      "behaviour": {"type": "pendulum", "angle": 0, "length": 58}}
   ]
 }

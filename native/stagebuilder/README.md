@@ -9,7 +9,7 @@ This directory contains the complete, rollback-safe C implementation for running
 - **Stage objects**: stage-fixed **Flippers** (using anchor joints under map gobj 6) and timed **Item Spawners** (respawn after pickup or > 30 units displacement, configurable `period` default 600 frames).
 - **In-match Title Card**: 180-frame (3 s) fade-in / hold / fade-out stage name banner.
 - **Swing shapes**: hang from a pivot above them and swing back and forth with a rope (a looping animation, like move and spin).
-- **Pendulum shapes**: Pendulum Pit's physics. Attacks push the shape around its pivot; once it moves faster than 1.6 units per frame it hits fighters through the game's stage hazard check, except the last fighter to hit it, and a raised shield bounces it back. See `docs/stage_builder.md`, *Swing and pendulum*.
+- **Pendulum shapes**: Pendulum Pit's physics. Attacks push the shape around its pivot; once it moves faster than 1.6 units per frame it hits fighters through the game's stage hazard check, except the last fighter to hit it (whose costume colour and stock icon it then shows), and a raised shield bounces it back. See `docs/stage_builder.md`, *Swing and pendulum*.
 
 ## Baking a stage for the native module
 

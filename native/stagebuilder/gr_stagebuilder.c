@@ -264,7 +264,11 @@ static void step_pendulum(SbBehaviourState* bs, const SbFighterSnapshot* fighter
             if (lag > 255) lag = 255;
             if (lag > (int32_t)bs->hitstop) bs->hitstop = (uint8_t)lag;
             bs->hit_cd[slot] = SB_PEND_COOLDOWN;
-            bs->owner = ft->port;
+            if (ft->port != bs->owner) {
+                bs->owner = ft->port;
+                /* new owner: the host shows their colour and stock icon on the shape */
+                if (ops && ops->set_owner && bs->desc.jobj_idx != SB_NO_INDEX) ops->set_owner(ctx, bs->desc.jobj_idx, ft->gobj, ft->port);
+            }
             if (ops && ops->attacker_hit) ops->attacker_hit(ctx, ft->gobj, hb->index, idmg);
             break;
         }

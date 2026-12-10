@@ -424,8 +424,10 @@ wooden rope from the pivot to the shape.
   knockback 36.2 + 21.7 and growth 58 + 8.7 per the same, launched from the ball's centre through the contact
   point. The fighter who hit it last (and their Nana) is immune, each fighter has a 25-frame cooldown either way, and
   a raised shield in its path takes shield damage and turns it back at 0.6 of its speed. Its state lives in the
-  module's match state (heap), so rollback restores it. Not ported yet: the owner's colour and stock icon on the
-  ball, the camera following it, and the home-run bat sound. Binary `.stagedoc` files still load.
+  module's match state (heap), so rollback restores it. The fighter who owns it shows on it: their costume colour
+  tints the shape's pool slots (`SbPoolLive.tint`, the pool's `set_slot_tint`; the rope keeps its own), and their
+  stock icon (the HUD's `Stc_scemdls` model from IfAll, jumped to their character and costume) sits on its face.
+  Not ported yet: the camera following it and the home-run bat sound. Binary `.stagedoc` files still load.
 
 ## Verification
 

@@ -38,6 +38,11 @@
 #include <melee/lb/lb_00B0.h>
 #include <melee/lb/lbaudio_ax.h>
 #include <melee/lb/lbcollision.h>
+#include <melee/lb/lbarchive.h>
+#include <melee/lb/lbspdisplay.h>
+#include <melee/gm/gm_1601.h>
+#include <melee/sc/types.h>
+#include <sysdolphin/baselib/aobj.h>
 #include <melee/ef/efsync.h>
 #include <melee/mp/mplib.h>
 #include <melee/mp/types.h>
@@ -82,6 +87,11 @@ static int sb_gr_snprintf(char* s, size_t n, const char* fmt, ...) {
 #define SB_CAM_EXT_UP 30.0f
 #define SB_CAM_EXT_DOWN 25.0f
 
+#define SB_PEND_ICONS 4           /* pendulums that show their owner's stock icon */
+#define SB_PEND_ICON_SCALE 5.0f   /* HUD units to stage units (Pendulum Pit) */
+#define SB_PEND_ICON_FRONT 1.5f   /* in front of the shape's face */
+#define SB_PEND_NEUTRAL 235u      /* a character with no colour in the table */
+
 typedef struct SbRuntimeCtx {
     HSD_GObj*    mover_gobj;   /* map gobj 6 (BF) / 3 (FD): movers, crumble/breakable joints, object anchors, live pool */
     uint16_t     live_pool_base;   /* first box slot joint */
@@ -122,6 +132,14 @@ typedef struct SbRuntimeCtx {
     bool         play;             /* a custom stage picked on stage select (sb_play_begin): no editing, VS rules */
     HSD_DObj*    baked_dobj[SB_ED_MAX_SHAPES]; /* static shape k's DObj on map gobj 0's layout joint */
     uint64_t     baked_hidden;     /* bit b: baked shape b is hidden (edited or deleted in the editor) */
+    /* Pendulum owners' stock icons (Pendulum Pit's physics.c): the HUD's stock icon model, made when a pendulum first
+     * gets an owner, a child of the mover gobj's joint after all of its joints, so no joint index moves. */
+    HSD_JObj*    icon[SB_PEND_ICONS];
+    HSD_JObj*    icon_leaf[SB_PEND_ICONS];  /* its textured joint */
+    DynamicModelDesc* icon_desc[SB_PEND_ICONS];
+    uint16_t     icon_shape[SB_PEND_ICONS]; /* the pendulum shape it sits on (SB_POOL_NO_OWNER: free) */
+    GXColor      slot_ambient, slot_diffuse; /* the pool slots' own material colours, to undo a tint */
+    bool         slot_colors;
     SbEditor     editor;       /* in-game controller stage editor (L+R+D-Pad Up to toggle) */
 } SbRuntimeCtx;
 
@@ -258,11 +276,21 @@ static void host_apply_conveyor(void* ctx, void* fighter_gobj, float dx, float d
  * drawn as baked (sb_editor_shape_pristine), so only shape keys come here. */
 static void host_set_joint_rotation(void* ctx, uint16_t jobj_idx, float px, float py, float theta) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
-    (void)px;
-    (void)py;
     if (!SB_ED_IS_SHAPE_KEY(jobj_idx)) return;
     uint16_t i = (uint16_t)(jobj_idx & 0x7FFFu);
-    if (i < SB_ED_MAX_SHAPES) rc->live.angle[i] = theta;
+    if (i >= SB_ED_MAX_SHAPES) return;
+    rc->live.angle[i] = theta;
+    for (int k = 0; k < SB_PEND_ICONS; k++) {
+        if (rc->icon_shape[k] != i || !rc->icon[k] || i >= rc->editor.doc.shape_count) continue;
+        /* on the shape's centre, which hangs below the pivot (px, py) */
+        const SbEdShape* sh = &rc->editor.doc.shapes[i];
+        float L = py - sh->y, depth = sh->depth > 0.0f ? sh->depth : SB_ED_DEFAULT_DEPTH;
+        HSD_JObj* j = rc->icon[k];
+        j->translate.x = px + L * sinf(theta);
+        j->translate.y = py - L * cosf(theta);
+        j->translate.z = sh->z + depth * 0.5f + SB_PEND_ICON_FRONT;
+        HSD_JObjSetMtxDirtySub(j);
+    }
 }
 
 /* A fighter's hitbox hit a stage object: hitlag as for a hit on an item (the game's own end-of-frame path) and the
@@ -643,6 +671,120 @@ static void host_update_title_card(void* ctx, const char* name, uint8_t alpha, b
     sb_text_show(rc, alpha);
 }
 
+/* Costume colours by internal FighterKind, in each character's costume order (Pendulum Pit's table; Nana has
+ * Popo's, so an Ice Climbers player shows one colour). 0, 0, 0: none, the neutral colour. */
+static const uint8_t k_costume_rgb[27][6][3] = {
+    /* 00 Mario   */ { { 225, 40, 40 }, { 240, 205, 40 }, { 55, 55, 65 }, { 55, 95, 230 }, { 60, 175, 70 }, { 0, 0, 0 } },
+    /* 01 Fox     */ { { 200, 140, 70 }, { 240, 130, 40 }, { 55, 95, 230 }, { 60, 175, 70 }, { 0, 0, 0 }, { 0, 0, 0 } },
+    /* 02 Falcon  */ { { 45, 75, 200 }, { 95, 95, 105 }, { 220, 45, 45 }, { 240, 240, 240 }, { 60, 175, 70 }, { 110, 175, 245 } },
+    /* 03 DK      */ { { 140, 85, 45 }, { 55, 55, 65 }, { 220, 45, 45 }, { 55, 95, 230 }, { 60, 175, 70 }, { 0, 0, 0 } },
+    /* 04 Kirby   */ { { 250, 150, 195 }, { 240, 205, 40 }, { 55, 95, 230 }, { 220, 45, 45 }, { 60, 175, 70 }, { 240, 240, 240 } },
+    /* 05 Bowser  */ { { 70, 150, 60 }, { 220, 45, 45 }, { 55, 95, 230 }, { 55, 55, 65 }, { 0, 0, 0 }, { 0, 0, 0 } },
+    /* 06 Link    */ { { 60, 165, 60 }, { 220, 45, 45 }, { 55, 95, 230 }, { 55, 55, 65 }, { 240, 240, 240 }, { 0, 0, 0 } },
+    /* 07 Sheik   */ { { 60, 75, 170 }, { 220, 45, 45 }, { 110, 175, 245 }, { 60, 175, 70 }, { 240, 240, 240 }, { 0, 0, 0 } },
+    /* 08 Ness    */ { { 220, 50, 50 }, { 240, 205, 40 }, { 55, 95, 230 }, { 60, 175, 70 }, { 0, 0, 0 }, { 0, 0, 0 } },
+    /* 09 Peach   */ { { 245, 140, 190 }, { 240, 205, 40 }, { 240, 240, 240 }, { 55, 95, 230 }, { 60, 175, 70 }, { 0, 0, 0 } },
+    /* 0A Popo    */ { { 70, 105, 235 }, { 60, 175, 70 }, { 240, 130, 40 }, { 220, 45, 45 }, { 0, 0, 0 }, { 0, 0, 0 } },
+    /* 0B Nana    */ { { 70, 105, 235 }, { 60, 175, 70 }, { 240, 130, 40 }, { 220, 45, 45 }, { 0, 0, 0 }, { 0, 0, 0 } },
+    /* 0C Pikachu */ { { 245, 215, 50 }, { 220, 45, 45 }, { 55, 95, 230 }, { 60, 175, 70 }, { 0, 0, 0 }, { 0, 0, 0 } },
+    /* 0D Samus   */ { { 235, 125, 40 }, { 245, 135, 185 }, { 55, 55, 65 }, { 60, 175, 70 }, { 150, 105, 225 }, { 0, 0, 0 } },
+    /* 0E Yoshi   */ { { 70, 190, 70 }, { 220, 45, 45 }, { 55, 95, 230 }, { 240, 205, 40 }, { 245, 135, 185 }, { 70, 200, 215 } },
+    /* 0F Jiggly  */ { { 250, 175, 205 }, { 220, 45, 45 }, { 55, 95, 230 }, { 60, 175, 70 }, { 240, 205, 40 }, { 0, 0, 0 } },
+    /* 10 Mewtwo  */ { { 195, 170, 225 }, { 220, 45, 45 }, { 55, 95, 230 }, { 60, 175, 70 }, { 0, 0, 0 }, { 0, 0, 0 } },
+    /* 11 Luigi   */ { { 60, 170, 70 }, { 240, 240, 240 }, { 70, 200, 215 }, { 245, 135, 185 }, { 0, 0, 0 }, { 0, 0, 0 } },
+    /* 12 Marth   */ { { 60, 90, 205 }, { 220, 45, 45 }, { 60, 175, 70 }, { 55, 55, 65 }, { 240, 240, 240 }, { 0, 0, 0 } },
+    /* 13 Zelda   */ { { 215, 150, 205 }, { 220, 45, 45 }, { 55, 95, 230 }, { 60, 175, 70 }, { 240, 240, 240 }, { 0, 0, 0 } },
+    /* 14 YLink   */ { { 60, 165, 60 }, { 220, 45, 45 }, { 55, 95, 230 }, { 240, 240, 240 }, { 55, 55, 65 }, { 0, 0, 0 } },
+    /* 15 DrMario */ { { 240, 240, 240 }, { 220, 45, 45 }, { 55, 95, 230 }, { 60, 175, 70 }, { 55, 55, 65 }, { 0, 0, 0 } },
+    /* 16 Falco   */ { { 65, 90, 205 }, { 220, 45, 45 }, { 110, 175, 245 }, { 60, 175, 70 }, { 0, 0, 0 }, { 0, 0, 0 } },
+    /* 17 Pichu   */ { { 245, 215, 50 }, { 220, 45, 45 }, { 55, 95, 230 }, { 60, 175, 70 }, { 0, 0, 0 }, { 0, 0, 0 } },
+    /* 18 G&W     */ { { 50, 50, 55 }, { 220, 45, 45 }, { 55, 95, 230 }, { 60, 175, 70 }, { 0, 0, 0 }, { 0, 0, 0 } },
+    /* 19 Ganon   */ { { 120, 85, 60 }, { 220, 45, 45 }, { 55, 95, 230 }, { 60, 175, 70 }, { 150, 105, 225 }, { 0, 0, 0 } },
+    /* 1A Roy     */ { { 80, 110, 200 }, { 220, 45, 45 }, { 110, 175, 245 }, { 60, 175, 70 }, { 240, 205, 40 }, { 0, 0, 0 } },
+};
+
+/* The HUD's stock icon zeroes nothing: its joints under the root keep their HUD layout offsets. Zero them so the
+ * icon draws at the root (Pendulum Pit's zeroInnerOffsets). */
+static void sb_icon_zero_offsets(HSD_JObj* root) {
+    HSD_JObj* j = root->child;
+    while (j) {
+        j->translate.x = j->translate.y = j->translate.z = 0.0f;
+        if (j->child) { j = j->child; continue; }
+        while (j && j != root && !j->next) j = j->parent;
+        if (!j || j == root) break;
+        j = j->next;
+    }
+}
+
+/* The stock icon model for pendulum shape i (made once, as the HUD builds one), or -1. */
+static int sb_pend_icon(SbRuntimeCtx* rc, uint16_t i) {
+    int free_k = -1;
+    for (int k = 0; k < SB_PEND_ICONS; k++) {
+        if (rc->icon[k] && rc->icon_shape[k] == i) return k;
+        if (!rc->icon[k] && free_k < 0) free_k = k;
+    }
+    HSD_JObj* parent = rc->mover_gobj ? GET_JOBJ(rc->mover_gobj) : NULL;
+    HSD_Archive** arch = ifAll_GetArchive();
+    if (free_k < 0 || !parent || !arch || !*arch) return -1;
+    DynamicModelDesc** models = NULL;
+    lbArchive_LoadSections(*arch, (void**)&models, "Stc_scemdls", NULL);
+    if (!models || !models[0] || !models[0]->joint) return -1;
+    HSD_JObj* icon = HSD_JObjLoadJoint(models[0]->joint);
+    if (!icon) return -1;
+    HSD_JObj* leaf = NULL;
+    lb_80011E24(icon, &leaf, 1, -1);
+    HSD_JObjSetFlagsAll(icon, JOBJ_HIDDEN);
+    sb_icon_zero_offsets(icon);
+    icon->scale.x = icon->scale.y = icon->scale.z = SB_PEND_ICON_SCALE;
+    HSD_JObjAddChild(parent, icon);
+    rc->icon[free_k] = icon;
+    rc->icon_leaf[free_k] = leaf;
+    rc->icon_desc[free_k] = models[0];
+    rc->icon_shape[free_k] = i;
+    return free_k;
+}
+
+/* A pendulum's new owner: their costume colour on the shape (the pool tints its slots) and their stock icon on it,
+ * set like the HUD sets one: attach the anims, jump the texture to the player's character and costume, apply
+ * once, then drop the anims so nothing moves it on. */
+static void host_set_owner(void* ctx, uint16_t jobj_idx, void* fighter_gobj, uint8_t port) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    Fighter* fp = fighter_gobj ? GET_FIGHTER((HSD_GObj*)fighter_gobj) : NULL;
+    if (!SB_ED_IS_SHAPE_KEY(jobj_idx) || !fp) return;
+    uint16_t i = (uint16_t)(jobj_idx & 0x7FFFu);
+    if (i >= SB_ED_MAX_SHAPES) return;
+    uint32_t r = SB_PEND_NEUTRAL, g = SB_PEND_NEUTRAL, b = SB_PEND_NEUTRAL;
+    int kind = (int)fp->kind, costume = fp->x619_costume_id;
+    if (kind >= 0 && kind < 27 && costume < 6) {
+        const uint8_t* c = k_costume_rgb[kind][costume];
+        if (c[0] | c[1] | c[2]) { r = c[0]; g = c[1]; b = c[2]; }
+    }
+    rc->live.tint[i] = 0x01000000u | (r << 16) | (g << 8) | b;
+    int k = port < 6u ? sb_pend_icon(rc, i) : -1; /* gm_80168BF8 reads the player's slot */
+    if (k < 0 || !rc->icon_leaf[k] || !rc->icon_desc[k]) return;
+    HSD_JObj* icon = rc->icon[k];
+    HSD_JObj* leaf = rc->icon_leaf[k];
+    HSD_JObjClearFlags(leaf, JOBJ_HIDDEN);
+    gm_8016895C(icon, rc->icon_desc[k], 0);
+    HSD_JObjReqAnimAll(icon, 0.0f);
+    HSD_DObj* d = (leaf->flags & (JOBJ_PTCL | JOBJ_SPLINE)) ? NULL : leaf->u.dobj;
+    HSD_TObj* t = (d && d->mobj) ? d->mobj->tobj : NULL;
+    if (t) {
+        HSD_TObjReqAnimAll(t, gm_80168BF8(port));
+        if (t->aobj) HSD_AObjSetRate(t->aobj, 0.0f);
+    }
+    HSD_JObjAnimAll(icon);
+    HSD_JObjRemoveAnimAll(icon);
+    sb_icon_zero_offsets(icon);
+    HSD_JObjSetMtxDirtySub(icon);
+}
+
+/* Back to no owners: icons hidden (the pool's tints go with SbPoolLive). */
+static void sb_hide_icons(SbRuntimeCtx* rc) {
+    for (int k = 0; k < SB_PEND_ICONS; k++)
+        if (rc->icon[k]) HSD_JObjSetFlagsAll(rc->icon[k], JOBJ_HIDDEN);
+}
+
 static const SbHostOps k_host_ops = {
     .set_group_enabled = host_set_group_enabled,
     .set_joint_hidden  = host_set_joint_hidden,
@@ -656,6 +798,7 @@ static const SbHostOps k_host_ops = {
     .set_joint_rotation = host_set_joint_rotation,
     .attacker_hit      = host_attacker_hit,
     .shield_hit        = host_shield_hit,
+    .set_owner         = host_set_owner,
 };
 
 /* ---- Pendulum hits on fighters: the game's per-fighter stage hazard check (ftCo_800C07F8, device type 1, the
@@ -780,6 +923,30 @@ static void pool_set_tri_transform(void* ctx, uint16_t slot, float x, float y, f
     if (slot >= rc->tri_slots || !rc->tri_j[slot]) return;
     sb_place_joint(rc->tri_j[slot], x, y, sx, sy, rot_rad, visible);
     if (visible) sb_slot_tile(rc->tri_j[slot], sx, sy);
+}
+
+/* A pendulum owner's colour over a slot's texture (the textures are pale, the material colour tints them), or the
+ * slot's own colours back (rgb 0). Every MObj has its own copy of its material (HSD_MObjLoadDesc). */
+static void pool_set_slot_tint(void* ctx, bool tri, uint16_t slot, uint32_t rgb) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    HSD_JObj* j = tri ? (slot < rc->tri_slots ? rc->tri_j[slot] : NULL) : (slot < rc->box_slots ? rc->box_j[slot] : NULL);
+    if (!j || (j->flags & (JOBJ_PTCL | JOBJ_SPLINE))) return;
+    HSD_DObj* d = j->u.dobj;
+    HSD_Material* m = (d && d->mobj) ? d->mobj->mat : NULL;
+    if (!m) return;
+    if (!rc->slot_colors) { /* the first slot seen shows the bake's colours (all slots share them) */
+        rc->slot_ambient = m->ambient;
+        rc->slot_diffuse = m->diffuse;
+        rc->slot_colors = true;
+    }
+    if (!rgb) {
+        m->ambient = rc->slot_ambient;
+        m->diffuse = rc->slot_diffuse;
+        return;
+    }
+    uint8_t r = (uint8_t)(rgb >> 16), g = (uint8_t)(rgb >> 8), b = (uint8_t)rgb;
+    m->ambient.r = (uint8_t)(r * 3u / 4u); m->ambient.g = (uint8_t)(g * 3u / 4u); m->ambient.b = (uint8_t)(b * 3u / 4u);
+    m->diffuse.r = r; m->diffuse.g = g; m->diffuse.b = b;
 }
 
 static void pool_set_slot_texture(void* ctx, bool tri, uint16_t slot, uint8_t texture) {
@@ -1034,6 +1201,7 @@ static const SbLivePoolOps k_pool_ops = {
     .set_outline           = pool_set_outline,
     .set_ledges            = pool_set_ledges,
     .set_one_way           = pool_set_one_way,
+    .set_slot_tint         = pool_set_slot_tint,
 };
 
 /* Clears the effects' playtest state, keeping the outline capacity read from the baked file. */
@@ -1042,6 +1210,7 @@ static void sb_live_reset(SbRuntimeCtx* rc) {
     memset(&rc->live, 0, sizeof(rc->live));
     rc->live.outlines = n;
     rc->live.outline_verts = v;
+    sb_hide_icons(rc);
 }
 
 /* A baked shape the editor changed or deleted: its baked copy (mesh and collision) is hidden, and the live pool
@@ -1402,6 +1571,7 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
     rc->pool_group_base = SB_NO_INDEX;
     for (uint16_t i = 0; i < SB_POOL_MAX_SLOTS; i++) rc->slot_owner[i] = SB_POOL_NO_OWNER;
     for (uint16_t i = 0; i < SB_POOL_MAX_OUTLINES; i++) rc->outline_owner[i] = SB_POOL_NO_OWNER;
+    for (int k = 0; k < SB_PEND_ICONS; k++) rc->icon_shape[k] = SB_POOL_NO_OWNER;
     if (s_play_path[0]) {
         char err[48];
         rc->play = true;

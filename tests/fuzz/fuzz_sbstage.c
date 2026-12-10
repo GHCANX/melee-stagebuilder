@@ -63,6 +63,10 @@ static void op_outline(void* c, uint8_t idx, const float* xy, uint8_t m, uint16_
 }
 static void op_ledges(void* c, bool o, uint16_t i, bool l) { (void)c; (void)o; (void)i; (void)l; }
 static void op_oneway(void* c, bool o, uint16_t i, uint8_t s) { (void)c; (void)o; (void)i; (void)s; }
+static void op_tint(void* c, bool t, uint16_t i, uint32_t rgb) {
+    (void)c; (void)t; (void)i;
+    if (rgb && (rgb >> 24) != 1u) { fprintf(stderr, "slot tint %x\n", rgb); abort(); }
+}
 
 /* The behaviour engine's host: what it hands the game must be finite too. */
 static SbPoolLive* s_live;
@@ -79,10 +83,16 @@ static void hop_shield(void* c, void* f, int32_t dmg, float dir, float x, float 
     (void)c; (void)f; float v[3] = { dir, x, y }; need_finite("shield", 3, v);
     if (dmg < 1 || dmg > 10000) { fprintf(stderr, "shield damage %d\n", dmg); abort(); }
 }
-static const SbHostOps k_host = { .set_joint_rotation = hop_rot, .attacker_hit = hop_attacker, .shield_hit = hop_shield };
+static void hop_owner(void* c, uint16_t j, void* f, uint8_t port) {
+    (void)c; (void)f;
+    if (!(j & 0x8000u) || port >= 4u) { fprintf(stderr, "pendulum owner %x port %u\n", j, port); abort(); }
+    if (s_live && (j & 0x7FFFu) < SB_ED_MAX_SHAPES) s_live->tint[j & 0x7FFFu] = 0x01000000u | port;
+}
+static const SbHostOps k_host = { .set_joint_rotation = hop_rot, .attacker_hit = hop_attacker, .shield_hit = hop_shield,
+                                  .set_owner = hop_owner };
 
 static const SbLivePoolOps k_ops = { op_slot, op_coll, op_cursor, op_tri, op_tex, op_owner, op_depth,
-                                     op_outline, op_ledges, op_oneway };
+                                     op_outline, op_ledges, op_oneway, op_tint };
 
 /* ---- a stored zip, as the game's export writes it ---- */
 

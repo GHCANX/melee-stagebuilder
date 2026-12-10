@@ -228,6 +228,9 @@ typedef struct SbHostOps {
     void  (*attacker_hit)(void* ctx, void* fighter_gobj, uint8_t hitbox, int32_t lag_damage);
     /* A stage object hit a raised shield at (x, y): shield damage, pushback away from push_dir (-1 or +1). */
     void  (*shield_hit)(void* ctx, void* fighter_gobj, int32_t damage, float push_dir, float x, float y);
+    /* Pendulum: a new fighter (port) hit it last and owns it, so it cannot hurt them: the host shows their costume
+     * colour and stock icon on the shape. */
+    void  (*set_owner)(void* ctx, uint16_t jobj_idx, void* fighter_gobj, uint8_t port);
 } SbHostOps;
 
 #if defined(_WIN32)

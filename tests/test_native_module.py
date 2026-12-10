@@ -131,6 +131,7 @@ class SbHostOps(ctypes.Structure):
         ("attacker_hit", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_int32)),
         ("shield_hit", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32, ctypes.c_float,
                                         ctypes.c_float, ctypes.c_float)),
+        ("set_owner", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_void_p, ctypes.c_uint8)),
     ]
 
 
@@ -166,12 +167,14 @@ class SbLivePoolOps(ctypes.Structure):
                                          ctypes.c_uint16, ctypes.c_bool)),
         ("set_ledges", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_bool)),
         ("set_one_way", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_uint8)),
+        ("set_slot_tint", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_uint32)),
     ]
 
 
 class SbPoolLive(ctypes.Structure):
     _fields_ = [("frame", ctypes.c_uint32), ("hidden", ctypes.c_uint64), ("offset", (ctypes.c_float * 2) * 64),
-                ("outlines", ctypes.c_uint8), ("outline_verts", ctypes.c_uint8), ("angle", ctypes.c_float * 64)]
+                ("outlines", ctypes.c_uint8), ("outline_verts", ctypes.c_uint8), ("angle", ctypes.c_float * 64),
+                ("tint", ctypes.c_uint32 * 64)]
 
 
 ED_BUF_SIZE = 1024 * 1024  # generously sized for SbEditor (includes 16-deep undo/redo stacks)
@@ -1477,6 +1480,7 @@ class NativeModuleTests(unittest.TestCase):
                 lambda _c, j, px, py, th: events.append(("rot", j, round(px, 2), round(py, 2), th))),
             attacker_hit=SbHostOps._fields_[10][1](lambda _c, f, h, lag: events.append(("attacker", f, h, lag))),
             shield_hit=SbHostOps._fields_[11][1](lambda _c, f, dmg, d, x, y: events.append(("shield", f, dmg, d))),
+            set_owner=SbHostOps._fields_[12][1](lambda _c, j, f, port: events.append(("owner", j, f, port))),
         )
 
     def test_pendulum_physics(self):
@@ -1506,6 +1510,7 @@ class NativeModuleTests(unittest.TestCase):
         events.clear()
         self.lib.sb_step_frame(state, ctypes.byref(attacker), 1, ctypes.byref(ops), None)
         self.assertIn(("attacker", 7, 2, 6), events)  # hitlag from half the damage
+        self.assertIn(("owner", key, 7, 0), events)  # P1 owns it now: their colour and icon on it
         thetas = []
         for _ in range(6):  # frozen for 6 * 0.5 / 3 + 3 = 4 more frames, then off to the right (theta grows)
             events.clear()
@@ -1620,11 +1625,14 @@ class NativeModuleTests(unittest.TestCase):
             SbLivePoolOps._fields_[4][1](lambda c, tri, i, t: tex.__setitem__((bool(tri), i), t)),
             SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
         )
+        tints = {}
+        ops.set_slot_tint = SbLivePoolOps._fields_[10][1](lambda c, tri, i, rgb: tints.__setitem__((bool(tri), i), rgb))
         live = SbPoolLive()
         live.angle[2] = 0.5
+        live.tint[2] = 0x01DC2D2D  # the pendulum's owner colour
 
         def sync(frame):
-            boxes.clear(); tris.clear(); tex.clear(); owners.clear()
+            boxes.clear(); tris.clear(); tex.clear(); owners.clear(); tints.clear()
             live.frame = frame
             nt = ctypes.c_uint16(0)
             nb = self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
@@ -1638,6 +1646,11 @@ class NativeModuleTests(unittest.TestCase):
         self.assertAlmostEqual(x, -50 + 50 * math.sin(math.radians(30)), places=3)
         self.assertAlmostEqual(y, 90 - 50 * math.cos(math.radians(30)), places=3)
         self.assertEqual(sum(1 for i in range(nt) if tex[(True, i)] == 4), 8)  # two ropes: 2 triangles, 2 slots each
+        # the owner colour is on the pendulum's slots only: not its rope, nor the other shapes
+        self.assertTrue(all(tints[(False, i)] == (0x01DC2D2D if owners[i] == 2 else 0) for i in range(nb)))
+        self.assertTrue(any(owners[i] == 2 for i in range(nb)))
+        tinted = [i for i in range(nt) if tints[(True, i)]]
+        self.assertTrue(tinted and all(tex[(True, i)] != 4 and tints[(True, i)] == 0x01DC2D2D for i in tinted))
         nb2, nt2 = sync(150)  # three quarters: the other way
         x2 = [boxes[i] for i in range(nb2) if owners.get(i) == 1][0][0]
         self.assertAlmostEqual(x2, -50 - 50 * math.sin(math.radians(30)), places=3)
