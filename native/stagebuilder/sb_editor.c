@@ -597,55 +597,126 @@ static void place_active_tool_player(SbEditor* ed, SbPlayerState* pl) {
 #define SB_STAGE_ROW_NAME 5u
 #define SB_STAGE_ROW_EXPORT 6u
 
-/* The letters a stage name is made of on a controller, in D-Pad Up / Down order (a space first). */
-static const char k_name_chars[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_!'.&";
+/* The name page's keyboard: four rows of keys that type, then a row of Caps, Space and Done (each SB_KB_COLS cells
+ * across, starting at cells 0, 3 and 8). Only these characters, and a space, can be typed: every one of them is
+ * safe in the stage's JSON, its export file name and the game's text. Letters type in capitals while Caps is on. */
+static const char* const k_kb_rows[SB_KB_ROWS - 1u] = { "1234567890-", "QWERTYUIOP_", "ASDFGHJKL'&", "ZXCVBNM.!" };
+static const uint8_t k_kb_bottom_col[3] = { 0u, 3u, 8u };
+static const uint8_t k_kb_bottom_width[3] = { 3u, 5u, 3u };
+static const char* const k_kb_bottom_label[3] = { "Caps", "Space", "Done" };
+#define SB_KB_BOTTOM ((uint8_t)(SB_KB_ROWS - 1u))
 #define SB_NAME_MAX ((uint8_t)(sizeof(((SbEdDoc*)0)->name) - 1u))
+#define SB_KB_STICK 0.6f        /* how far the stick goes over before it moves to the next key */
+#define SB_KB_REPEAT_FIRST 16u  /* frames held before it repeats ... */
+#define SB_KB_REPEAT_EVERY 5u   /* ... then a key every this many frames */
 
-static int name_char_index(char c) {
-    for (int i = 0; k_name_chars[i]; i++)
-        if (k_name_chars[i] == c) return i;
-    return 0;
+static uint8_t kb_row_len(uint8_t row) {
+    return row < SB_KB_BOTTOM ? (uint8_t)strlen(k_kb_rows[row]) : 3u;
 }
 
-/* The name page: D-Pad Up / Down changes the letter at the cursor, D-Pad Left / Right moves the cursor (Right past
- * the end adds a letter), X switches its case, B deletes it, A or Y is done. Trailing spaces go. */
-static void step_name_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInput* in) {
+/* Which of Caps, Space and Done a column on the bottom row falls in. */
+static uint8_t kb_bottom_key(uint8_t col) {
+    return col < k_kb_bottom_col[1] ? 0u : col < k_kb_bottom_col[2] ? 1u : 2u;
+}
+
+static char kb_char(uint8_t row, uint8_t col, bool caps) {
+    if (row >= SB_KB_BOTTOM || col >= kb_row_len(row)) return '\0';
+    char c = k_kb_rows[row][col];
+    if (!caps && c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+    return c;
+}
+
+static void kb_move(SbPlayerState* pl, int dx, int dy) {
+    if (pl->kb_row >= SB_KB_ROWS) pl->kb_row = 0;
+    if (pl->kb_col >= SB_KB_COLS) pl->kb_col = 0;
+    if (dy) {
+        /* Keeps the column, so going down to Space and back up returns to the same key; a shorter row clamps it. */
+        pl->kb_row = (uint8_t)((pl->kb_row + SB_KB_ROWS + (unsigned)(dy > 0 ? 1 : -1)) % SB_KB_ROWS);
+        if (pl->kb_row < SB_KB_BOTTOM && pl->kb_col >= kb_row_len(pl->kb_row))
+            pl->kb_col = (uint8_t)(kb_row_len(pl->kb_row) - 1u);
+    }
+    if (dx) {
+        if (pl->kb_row == SB_KB_BOTTOM) {
+            uint8_t k = (uint8_t)((kb_bottom_key(pl->kb_col) + 3u + (unsigned)(dx > 0 ? 1 : -1)) % 3u);
+            pl->kb_col = k_kb_bottom_col[k];
+        } else {
+            uint8_t n = kb_row_len(pl->kb_row);
+            pl->kb_col = (uint8_t)((pl->kb_col + n + (unsigned)(dx > 0 ? 1 : -1)) % n);
+        }
+    }
+}
+
+static void name_insert(char* name, SbPlayerState* pl, char c) {
+    uint8_t len = (uint8_t)strlen(name);
+    if (len >= SB_NAME_MAX || pl->menu_row > len) return;
+    memmove(name + pl->menu_row + 1, name + pl->menu_row, (size_t)(len - pl->menu_row) + 1u);
+    name[pl->menu_row++] = c;
+}
+
+static void close_name_menu(SbEditor* ed, SbPlayerState* pl) {
     char* name = ed->doc.name;
     uint8_t len = (uint8_t)strlen(name);
+    while (len > 0 && name[len - 1u] == ' ') name[--len] = '\0'; /* spaces at either end go */
+    uint8_t lead = 0;
+    while (lead < len && name[lead] == ' ') lead++;
+    if (lead) memmove(name, name + lead, (size_t)(len - lead) + 1u);
+    pl->menu_page = SB_MENU_STAGE;
+    pl->menu_row = SB_STAGE_ROW_NAME;
+    pl->kb_repeat = 0;
+}
+
+/* The name page, like the game's name entry: the stick picks a key on the keyboard and A types it at the text
+ * cursor, B deletes the letter before the cursor (mashing it never leaves the page), X switches Caps, D-Pad Left /
+ * Right moves the cursor, Y (or the Done key) is done. */
+static void step_name_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInput* in) {
+    char* name = ed->doc.name;
+    name[SB_NAME_MAX] = '\0';
+    uint8_t len = (uint8_t)strlen(name);
     if (pl->menu_row > len) pl->menu_row = len;
-    const int count = (int)sizeof(k_name_chars) - 1;
-    if (in->pressed & (SB_BTN_DUP | SB_BTN_DDOWN)) {
-        if (pl->menu_row == len) {
-            if (len >= SB_NAME_MAX) return;
-            name[len] = ' ';
-            name[++len] = '\0';
-        }
-        int i = name_char_index(name[pl->menu_row]);
-        i = (in->pressed & SB_BTN_DUP) ? (i + count - 1) % count : (i + 1) % count;
-        name[pl->menu_row] = k_name_chars[i];
+    if (pl->kb_row >= SB_KB_ROWS) pl->kb_row = 0;
+    if (pl->kb_col >= SB_KB_COLS || (pl->kb_row < SB_KB_BOTTOM && pl->kb_col >= kb_row_len(pl->kb_row))) pl->kb_col = 0;
+
+    /* The stick moves one key at once, then repeats while held; the axis it is pushed further along wins. */
+    float sx = in->stick_x, sy = in->stick_y;
+    int dx = 0, dy = 0;
+    if (fabsf(sx) >= fabsf(sy)) dx = sx > SB_KB_STICK ? 1 : sx < -SB_KB_STICK ? -1 : 0;
+    else dy = sy > SB_KB_STICK ? -1 : sy < -SB_KB_STICK ? 1 : 0; /* stick up = the row above */
+    if (!dx && !dy) {
+        pl->kb_repeat = 0;
+    } else {
+        bool move = pl->kb_repeat == 0u ||
+                    (pl->kb_repeat >= SB_KB_REPEAT_FIRST && (pl->kb_repeat - SB_KB_REPEAT_FIRST) % SB_KB_REPEAT_EVERY == 0u);
+        if (move) kb_move(pl, dx, dy);
+        pl->kb_repeat++;
+        if (pl->kb_repeat >= SB_KB_REPEAT_FIRST + SB_KB_REPEAT_EVERY) pl->kb_repeat = SB_KB_REPEAT_FIRST;
     }
-    if ((in->pressed & SB_BTN_X) && pl->menu_row < len) {
-        char c = name[pl->menu_row];
-        if (c >= 'a' && c <= 'z') name[pl->menu_row] = (char)(c - 'a' + 'A');
-        else if (c >= 'A' && c <= 'Z') name[pl->menu_row] = (char)(c - 'A' + 'a');
-    }
+
     if (in->pressed & SB_BTN_DLEFT) {
         if (pl->menu_row > 0) pl->menu_row--;
     }
     if (in->pressed & SB_BTN_DRIGHT) {
-        if (pl->menu_row < len && pl->menu_row + 1u <= SB_NAME_MAX) pl->menu_row++;
+        if (pl->menu_row < len) pl->menu_row++;
     }
-    if ((in->pressed & SB_BTN_B) && len > 0) {
-        uint8_t at = pl->menu_row < len ? pl->menu_row : (uint8_t)(len - 1u);
-        memmove(name + at, name + at + 1, (size_t)(len - at));
-        len--;
-        if (pl->menu_row > len) pl->menu_row = len;
+    if (in->pressed & SB_BTN_X) pl->kb_caps = pl->kb_caps ? 0u : 1u;
+    if (in->pressed & SB_BTN_B) {
+        if (pl->menu_row > 0) {
+            memmove(name + pl->menu_row - 1, name + pl->menu_row, (size_t)(len - pl->menu_row) + 1u);
+            pl->menu_row--;
+            len--;
+        }
     }
-    if (in->pressed & (SB_BTN_A | SB_BTN_Y)) {
-        while (len > 0 && name[len - 1u] == ' ') name[--len] = '\0';
-        pl->menu_page = SB_MENU_STAGE;
-        pl->menu_row = SB_STAGE_ROW_NAME;
+    if (in->pressed & SB_BTN_A) {
+        if (pl->kb_row == SB_KB_BOTTOM) {
+            uint8_t k = kb_bottom_key(pl->kb_col);
+            if (k == 0u) pl->kb_caps = pl->kb_caps ? 0u : 1u;
+            else if (k == 1u) name_insert(name, pl, ' ');
+            else { close_name_menu(ed, pl); return; }
+        } else {
+            char c = kb_char(pl->kb_row, pl->kb_col, pl->kb_caps != 0u);
+            if (c) name_insert(name, pl, c);
+        }
     }
+    if (in->pressed & SB_BTN_Y) close_name_menu(ed, pl);
 }
 
 /* The menu's pages, in D-Pad Left / Right order. */
@@ -688,6 +759,8 @@ static void step_private_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInp
             pl->menu_page = SB_MENU_NAME;
             pl->menu_row = (uint8_t)strlen(ed->doc.name); /* the cursor after the last letter */
             if (pl->menu_row > SB_NAME_MAX) pl->menu_row = SB_NAME_MAX;
+            pl->kb_caps = ed->doc.name[0] ? pl->kb_caps : 1u; /* a new name starts in capitals */
+            pl->kb_repeat = 1u; /* a stick held as the page opens waits before it moves */
         } else if (pl->menu_page == SB_MENU_STAGE && pl->menu_row == SB_STAGE_ROW_EXPORT) {
             ed->export_request = (uint8_t)(1u + (uint8_t)(pl - ed->players)); /* changes nothing: no undo step */
         } else if (pl->menu_page == SB_MENU_STAGE) {
@@ -2107,11 +2180,30 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
         size_t at = pl->menu_row + 2u; /* the cursor's place in shown */
         if (k > 24u) from = shown + (at > 20u ? (at - 20u < k - 24u ? at - 20u : k - 24u) : 0u);
         hud_put(h, 0, 0, 0, 0, 0, ANY, "  %.24s", from);
-        hud_put(h, 1, 0, G(DUPDOWN), 0, 0, ANY, "Letter");
-        hud_put(h, 1, 1, G(DLEFTRIGHT), 0, 0, ANY, "Move");
-        hud_put(h, 2, 0, G(X), 0, 0, ANY, "Upper or lower case");
-        hud_put(h, 2, 1, G(B), 0, 0, ANY, "Delete letter");
-        hud_put(h, 3, 0, G(A), 0, 0, ANY, "Done");
+        hud_put(h, 1, 0, G(STICK), 0, 0, ANY, "Pick a key");
+        hud_put(h, 1, 1, G(A), 0, 0, ANY, "Type it");
+        hud_put(h, 2, 0, G(B), 0, 0, ANY, "Delete letter");
+        hud_put(h, 2, 1, G(X), 0, 0, ANY, "Caps: %s", pl->kb_caps ? "On" : "Off");
+        hud_put(h, 3, 0, G(DLEFTRIGHT), 0, 0, ANY, "Move in the name");
+        hud_put(h, 3, 1, G(Y), 0, 0, ANY, "Done");
+        /* The keyboard under the box. */
+        bool caps = pl->kb_caps != 0u;
+        uint8_t n = 0;
+        for (uint8_t r = 0; r < SB_KB_BOTTOM; r++) {
+            for (uint8_t c = 0; c < kb_row_len(r) && n < SB_KB_MAX; c++, n++) {
+                SbHudKey* k = &h->kb[n];
+                k->label[0] = kb_char(r, c, caps);
+                k->row = r; k->col = c; k->width = 1u;
+                if (pl->kb_row == r && pl->kb_col == c) h->kb_sel = n;
+            }
+        }
+        for (uint8_t b = 0; b < 3u && n < SB_KB_MAX; b++, n++) {
+            SbHudKey* k = &h->kb[n];
+            snprintf(k->label, sizeof(k->label), "%s", k_kb_bottom_label[b]);
+            k->row = SB_KB_BOTTOM; k->col = k_kb_bottom_col[b]; k->width = k_kb_bottom_width[b];
+            if (pl->kb_row == SB_KB_BOTTOM && kb_bottom_key(pl->kb_col) == b) h->kb_sel = n;
+        }
+        h->kb_count = n;
         return true;
     }
     if (pl->menu_page == SB_MENU_IMPORT) {
@@ -2266,6 +2358,15 @@ int sb_editor_hud_text_for_player(const SbEditor* ed, uint8_t local_port, char* 
         }
         if (rn == 0) continue;
         if (len >= 0 && (uint32_t)len < cap) len += snprintf(buf + len, cap - (uint32_t)len, "\n%s", row);
+    }
+    /* The keyboard, a row per line, the picked key in parentheses. */
+    for (uint8_t r = 0; r < SB_KB_ROWS && h.kb_count; r++) {
+        if (len < 0 || (uint32_t)len >= cap) break;
+        len += snprintf(buf + len, cap - (uint32_t)len, "\n");
+        for (uint8_t i = 0; i < h.kb_count && len >= 0 && (uint32_t)len < cap; i++) {
+            if (h.kb[i].row != r) continue;
+            len += snprintf(buf + len, cap - (uint32_t)len, i == h.kb_sel ? "(%s)" : " %s ", h.kb[i].label);
+        }
     }
     return len;
 }

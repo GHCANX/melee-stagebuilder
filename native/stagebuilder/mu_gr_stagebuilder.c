@@ -81,7 +81,8 @@ static int sb_gr_snprintf(char* s, size_t n, const char* fmt, ...) {
 #define SB_HUD_CHAR_W 32.0f
 #define SB_HUD_LINE_H 42.0f
 #define SB_HUD_FONT 0.024f
-#define SB_HUD_TEXTS (2 + 2 * SB_HUD_ROWS * SB_HUD_COLS + 3 * SB_HUD_ROWS * SB_HUD_COLS)
+#define SB_HUD_KB_TEXT0 (2 + 2 * SB_HUD_ROWS * SB_HUD_COLS + 3 * SB_HUD_ROWS * SB_HUD_COLS)
+#define SB_HUD_TEXTS (SB_HUD_KB_TEXT0 + SB_KB_MAX) /* then a sub-text per keyboard key */
 
 /* Editor camera: framing half-size around the cursor at zoom 1 (C-Stick scales it). */
 #define SB_CAM_EXT_H 45.0f
@@ -119,7 +120,7 @@ typedef struct SbRuntimeCtx {
     bool         hud_box;          /* draw the dark box and button shapes (editor HUD only) */
     HSD_Text*    title_text;
     int          text_canvas;
-    char         last_text[512];
+    char         last_text[640];
     bool         has_saved_pos[SB_MAX_FIGHTERS];
     Vec3         saved_pos[SB_MAX_FIGHTERS];
     SbStageState state;
@@ -436,6 +437,31 @@ static const SbGlyphStyle k_glyph_styles[SB_GLYPH_COUNT] = {
     [SB_GLYPH_DLEFTRIGHT] = { 150, 150, 158, 0, 0, 0, 34, 34, 2, 0.0f },
 };
 
+/* The name page's keyboard, under the box: SB_KB_COLS cells across, centred, letters drawn at SB_KB_SCALE. */
+#define SB_KB_CELL_W 52.0f
+#define SB_KB_CELL_H 46.0f
+#define SB_KB_SCALE  0.8f
+#define SB_KB_GAP    26.0f   /* between the box and the keyboard */
+
+/* HUD rows in use: the box ends under the last. */
+static int sb_hud_rows_used(const SbHud* h) {
+    int rows = 0;
+    for (int r = 0; r < SB_HUD_ROWS; r++) {
+        for (int c = 0; c < SB_HUD_COLS; c++) {
+            if (h->entries[r][c].label[0] || h->entries[r][c].glyphs[0]) rows = r + 1;
+        }
+    }
+    return rows;
+}
+
+static float sb_kb_x0(void) {
+    return ((float)(SB_HUD_COLS * SB_HUD_COL_CHARS) * SB_HUD_CHAR_W - (float)SB_KB_COLS * SB_KB_CELL_W) * 0.5f;
+}
+
+static float sb_kb_y0(const SbHud* h) {
+    return (float)(sb_hud_rows_used(h) + 1) * SB_HUD_LINE_H + 4.0f + SB_KB_GAP;
+}
+
 #define SB_GLYPH_GAP 8.0f    /* between a glyph and the next one */
 #define SB_LABEL_GAP 10.0f   /* between the last glyph and the label */
 
@@ -529,12 +555,7 @@ static void sb_hud_render(void* gobj) {
     GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A0);
     GXSetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
     GXSetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
-    int rows = 0;
-    for (int r = 0; r < SB_HUD_ROWS; r++) {
-        for (int c = 0; c < SB_HUD_COLS; c++) {
-            if (rc->hud.entries[r][c].label[0] || rc->hud.entries[r][c].glyphs[0]) rows = r + 1;
-        }
-    }
+    int rows = sb_hud_rows_used(&rc->hud);
     float box_w = (float)(SB_HUD_COLS * SB_HUD_COL_CHARS) * SB_HUD_CHAR_W;
     gx_color(8, 10, 18, 190);
     gx_rect(t, -14.0f, -10.0f, box_w + 14.0f, (float)(rows + 1) * SB_HUD_LINE_H + 4.0f);
@@ -566,6 +587,19 @@ static void sb_hud_render(void* gobj) {
                 }
                 gx_glyph(t, e->glyphs[g], cx[g], cy);
             }
+        }
+    }
+    if (rc->hud.kb_count) { /* the name page's keyboard: a panel, the keys, the picked one in gold */
+        float kx = sb_kb_x0(), ky = sb_kb_y0(&rc->hud);
+        gx_color(8, 10, 18, 190);
+        gx_rect(t, kx - 12.0f, ky - 10.0f, kx + (float)SB_KB_COLS * SB_KB_CELL_W + 12.0f,
+                ky + (float)SB_KB_ROWS * SB_KB_CELL_H + 8.0f);
+        for (uint8_t i = 0; i < rc->hud.kb_count && i < SB_KB_MAX; i++) {
+            const SbHudKey* k = &rc->hud.kb[i];
+            float x0 = kx + (float)k->col * SB_KB_CELL_W, y0 = ky + (float)k->row * SB_KB_CELL_H;
+            if (i == rc->hud.kb_sel) gx_color(255, 210, 60, 255);
+            else gx_color(48, 52, 70, 255);
+            gx_rect(t, x0 + 3.0f, y0 + 3.0f, x0 + (float)k->width * SB_KB_CELL_W - 3.0f, y0 + SB_KB_CELL_H - 3.0f);
         }
     }
 }
@@ -615,7 +649,7 @@ static void sb_text_set(SbRuntimeCtx* rc, int idx, float x, float y, const char*
 /* Shows rc->hud. Only rewrites the sub-texts when the content changes. */
 static void sb_text_show(SbRuntimeCtx* rc, uint8_t alpha) {
     if (!sb_text_ensure(rc)) return;
-    char key[512];
+    char key[640];
     int kn = snprintf(key, sizeof(key), "%d|%s", rc->hud_box ? 1 : 0, rc->hud.title);
     for (int r = 0; r < SB_HUD_ROWS && kn > 0 && kn < (int)sizeof(key); r++) {
         for (int c = 0; c < SB_HUD_COLS && kn > 0 && kn < (int)sizeof(key); c++) {
@@ -624,6 +658,9 @@ static void sb_text_show(SbRuntimeCtx* rc, uint8_t alpha) {
                            e->glyphs[2], e->combo, e->label);
         }
     }
+    if (kn > 0 && kn < (int)sizeof(key)) /* the keyboard: which key is picked, and Caps (a letter key's case) */
+        kn += snprintf(key + kn, sizeof(key) - (size_t)kn, "|k%u,%u,%s", rc->hud.kb_count, rc->hud.kb_sel,
+                       rc->hud.kb_count > 11u ? rc->hud.kb[11].label : "");
     if (strcmp(rc->last_text, key) != 0) {
         GXColor shadow = { 0, 0, 0, 255 }, white = { 255, 255, 255, 255 }, gold = { 255, 220, 90, 255 };
         sb_text_set(rc, 0, 2.0f, 2.0f, rc->hud.title, &shadow);
@@ -647,6 +684,21 @@ static void sb_text_show(SbRuntimeCtx* rc, uint8_t alpha) {
                         sb_text_set(rc, idx, 0.0f, 0.0f, "", &white);
                     }
                 }
+            }
+        }
+        GXColor dark = { 20, 20, 24, 255 };
+        float kx = sb_kb_x0(), ky = sb_kb_y0(&rc->hud);
+        for (uint8_t i = 0; i < SB_KB_MAX; i++) {
+            int idx = SB_HUD_KB_TEXT0 + i;
+            if (i < rc->hud.kb_count) {
+                const SbHudKey* k = &rc->hud.kb[i];
+                float w = (float)strlen(k->label) * SB_HUD_CHAR_W * SB_KB_SCALE;
+                float x = kx + (float)k->col * SB_KB_CELL_W + ((float)k->width * SB_KB_CELL_W - w) * 0.5f;
+                float y = ky + (float)k->row * SB_KB_CELL_H + SB_KB_CELL_H * 0.5f - 16.0f * SB_KB_SCALE;
+                sb_text_set(rc, idx, x, y, k->label, i == rc->hud.kb_sel ? &dark : &white);
+                HSD_SisLib_803A7548(rc->title_text, idx, SB_KB_SCALE, SB_KB_SCALE);
+            } else {
+                sb_text_set(rc, idx, 0.0f, 0.0f, "", &white);
             }
         }
         strncpy(rc->last_text, key, sizeof(rc->last_text) - 1);
