@@ -1,9 +1,12 @@
 name: CI
 
+# Runs only on the staging branch (owner 12-10: not on every commit and branch). Work is merged into staging; each
+# push there is tested once, and auto-merge.yml then brings staging into main when it passes. Branches and pull
+# requests into staging or main run nothing by themselves (Run workflow still can, and watch-melee-unlocked.yml
+# calls this on its update branch).
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [staging]
   workflow_dispatch:
   workflow_call:  # watch-melee-unlocked.yml runs it on its update branch before opening a pull request
     inputs:

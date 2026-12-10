@@ -1,15 +1,17 @@
 name: Auto-merge
 
-# Merges a pull request once CI passes on it, when the pull request was opened by the repository owner
-# (GHCANX), including the ones Claude opens under that account. Pull requests from anyone else, from forks,
-# drafts and pull requests labelled "no-automerge" are left alone.
+# Brings staging into main once CI passes on it (owner 12-10: actions run only on the staging branch). Work goes into
+# staging (pull requests into staging, merged by hand or when asked); each push to staging runs CI once
+# (ci.yml), and when that run passes this opens the pull request staging -> main if there is none, and merges it at
+# the commit CI tested. A pull request staging -> main that is a draft or labelled "no-automerge" is left alone, so
+# a release can be held back.
 #
 # The merge is made with this workflow's GITHUB_TOKEN, so the merge commit is authored by
 # github-actions[bot] (a noreply address), not by a personal email. GitHub does not start other workflows for
 # pushes made with GITHUB_TOKEN, so CI does not run again on main after the merge.
 #
 # workflow_run runs the copy of this file on main, in the context of this repository. It never checks out or
-# runs pull request code: it only reads the pull request through the API and merges the commit CI tested.
+# runs branch code: it only reads and merges through the API, at the commit CI tested.
 
 on:
   workflow_run:
@@ -23,44 +25,39 @@ permissions:
 jobs:
   merge:
     if: >-
-      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'staging' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Merge the owner's pull request
+      - name: Merge staging into main
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          AUTHOR: GHCANX
         run: |
           set -euo pipefail
           owner="${REPO%%/*}"
-          prs=$(gh api "repos/$REPO/pulls?state=open&head=$owner:$HEAD_BRANCH&per_page=100" \
-            --jq '.[] | select(.base.ref == "main") | .number')
-          if [ -z "$prs" ]; then
-            echo "No open pull request into main from $HEAD_BRANCH."
+          now=$(gh api "repos/$REPO/branches/staging" --jq .commit.sha)
+          if [ "$now" != "$HEAD_SHA" ]; then
+            echo "staging is at $now, CI passed on $HEAD_SHA: the newer push's CI run will merge it."
             exit 0
           fi
-          for n in $prs; do
-            pr=$(gh api "repos/$REPO/pulls/$n")
-            login=$(jq -r '.user.login' <<<"$pr")
-            sha=$(jq -r '.head.sha' <<<"$pr")
-            head_repo=$(jq -r '.head.repo.full_name' <<<"$pr")
-            draft=$(jq -r '.draft' <<<"$pr")
-            skip=$(jq -r '[.labels[].name] | index("no-automerge") != null' <<<"$pr")
-            if [ "$login" != "$AUTHOR" ]; then echo "#$n: opened by $login, not $AUTHOR. Skipping."; continue; fi
-            if [ "$head_repo" != "$REPO" ]; then echo "#$n: from a fork. Skipping."; continue; fi
-            if [ "$draft" = true ]; then echo "#$n: draft. Skipping."; continue; fi
-            if [ "$skip" = true ]; then echo "#$n: labelled no-automerge. Skipping."; continue; fi
-            if [ "$sha" != "$HEAD_SHA" ]; then
-              echo "#$n: head is $sha but CI passed on $HEAD_SHA. The new commit's CI run will merge it."
-              continue
-            fi
-            echo "Merging #$n at $HEAD_SHA."
-            # sha makes GitHub refuse the merge if the branch moved after CI passed.
-            gh api -X PUT "repos/$REPO/pulls/$n/merge" -f merge_method=merge -f sha="$HEAD_SHA"
-          done
+          ahead=$(gh api "repos/$REPO/compare/main...staging" --jq .ahead_by)
+          if [ "$ahead" = 0 ]; then echo "main already has staging."; exit 0; fi
+          n=$(gh api "repos/$REPO/pulls?state=open&head=$owner:staging&base=main&per_page=100" --jq '.[0].number // empty')
+          if [ -z "$n" ]; then
+            n=$(gh api -X POST "repos/$REPO/pulls" -f head=staging -f base=main -f title="Staging into main" \
+                  -f body="Opened by auto-merge.yml after CI passed on staging at $HEAD_SHA." --jq .number)
+            echo "Opened #$n."
+          fi
+          pr=$(gh api "repos/$REPO/pulls/$n")
+          draft=$(jq -r '.draft' <<<"$pr")
+          skip=$(jq -r '[.labels[].name] | index("no-automerge") != null' <<<"$pr")
+          if [ "$draft" = true ]; then echo "#$n: draft. Skipping."; exit 0; fi
+          if [ "$skip" = true ]; then echo "#$n: labelled no-automerge. Skipping."; exit 0; fi
+          echo "Merging #$n at $HEAD_SHA."
+          # sha makes GitHub refuse the merge if staging moved after CI passed.
+          gh api -X PUT "repos/$REPO/pulls/$n/merge" -f merge_method=merge -f sha="$HEAD_SHA"

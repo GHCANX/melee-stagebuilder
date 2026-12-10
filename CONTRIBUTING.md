@@ -1,6 +1,7 @@
 # Contributing
 
-Issues and pull requests are welcome. Run the tests before you open a pull request:
+Issues and pull requests are welcome. Open pull requests into the `staging` branch (CI runs there, not on
+pull requests). Run the tests before you open one:
 
 ```bash
 python3 -m unittest discover -s tests -v
