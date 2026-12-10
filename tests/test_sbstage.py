@@ -84,6 +84,9 @@ class InGameExport(unittest.TestCase):
         cls.lib.sb_list_sbstage.restype = ctypes.c_uint32
         cls.lib.sb_editor_save_json.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
         cls.lib.sb_editor_save_json.restype = ctypes.c_int
+        cls.lib.sb_editor_export_named.argtypes = [ctypes.c_void_p]
+        cls.lib.sb_editor_export_named.restype = ctypes.c_bool
+        cls.lib.sb_editor_hud_text_for_player.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_char_p, ctypes.c_uint32]
 
     @classmethod
     def tearDownClass(cls):
@@ -92,7 +95,7 @@ class InGameExport(unittest.TestCase):
 
     def test_export_from_the_game(self):
         ed = ctypes.create_string_buffer(self.size)
-        self.lib.sb_editor_init(ed, b"Sky Gears: Final!")
+        self.lib.sb_editor_init(ed, b"Stage Builder")  # the editor's default name: files named by time
         self.lib.sb_editor_load_preset(ed, 1)  # Battlefield template
         out_dir = os.path.join(self.tmp, "Mods", "StageBuilder", "exports")
         path = ctypes.create_string_buffer(512)
@@ -100,7 +103,7 @@ class InGameExport(unittest.TestCase):
         self.assertTrue(path.value.decode().endswith(".sbstage"), path.value)
         self.assertTrue(os.path.isfile(path.value.decode()))
         # <yyyy>_<mm>_<dd>_<hh>_<mm>_<slug>.sbstage, and a second export never overwrites the first
-        self.assertRegex(os.path.basename(path.value.decode()), r"^\d{4}_\d\d_\d\d_\d\d_\d\d_sky-gears-final(_\d+)?\.sbstage$")
+        self.assertRegex(os.path.basename(path.value.decode()), r"^\d{4}_\d\d_\d\d_\d\d_\d\d_stage-builder(_\d+)?\.sbstage$")
         again = ctypes.create_string_buffer(512)
         self.assertEqual(self.lib.sb_editor_export_sbstage(ed, out_dir.encode(), again, 512), 0)
         self.assertNotEqual(again.value, path.value)
@@ -115,6 +118,66 @@ class InGameExport(unittest.TestCase):
             self.assertEqual(sorted(z.namelist()), ["meta.json", "stage.json"])
             self.assertIsNone(z.testzip())
 
+    def test_export_named_stage(self):
+        """A stage with a name of its own exports to <slug>.sbstage and exporting again replaces that file."""
+        ed = ctypes.create_string_buffer(self.size)
+        self.lib.sb_editor_init(ed, b"Sky Gears: Final!")
+        self.lib.sb_editor_load_preset(ed, 1)
+        out_dir = os.path.join(self.tmp, "named")
+        path = ctypes.create_string_buffer(512)
+        self.assertEqual(self.lib.sb_editor_export_sbstage(ed, out_dir.encode(), path, 512), 0)
+        self.assertEqual(os.path.basename(path.value.decode()), "sky-gears-final.sbstage")
+        again = ctypes.create_string_buffer(512)
+        self.assertEqual(self.lib.sb_editor_export_sbstage(ed, out_dir.encode(), again, 512), 0)
+        self.assertEqual(again.value, path.value)
+        self.assertEqual(sorted(os.listdir(out_dir)), ["sky-gears-final.sbstage"])
+        _, meta, _ = sbstage.read(path.value.decode())
+        self.assertEqual(meta["name"], "Sky Gears: Final!")
+        for default in (b"Stage Builder", b"Custom stage", b"   "):
+            self.lib.sb_editor_init(ed, default)
+            self.assertFalse(self.lib.sb_editor_export_named(ed), default)
+
+    def test_name_page(self):
+        """Y opens the stage menu; the Name row's page types a name with the D-Pad, X, B and A."""
+        from test_native_module import (SbEditorInput, SB_BTN_L, SB_BTN_R, SB_BTN_DUP, SB_BTN_DDOWN, SB_BTN_DRIGHT,
+                                        SB_BTN_DLEFT, SB_BTN_A, SB_BTN_B, SB_BTN_X, SB_BTN_Y)
+        ed = ctypes.create_string_buffer(self.size)
+        self.lib.sb_editor_init(ed, b"Stage Builder")
+
+        def step(held=0, pressed=0):
+            self.lib.sb_editor_step(ed, ctypes.byref(SbEditorInput(0.0, 0.0, 0.0, 0.0, held, pressed)))
+
+        def hud():
+            buf = ctypes.create_string_buffer(512)
+            self.lib.sb_editor_hud_text_for_player(ed, 0, buf, 512)
+            return buf.value.decode()
+
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)  # edit mode
+        self.assertIn("Y: Stage menu", hud())
+        step(pressed=SB_BTN_Y)
+        self.assertIn("Stage Settings", hud())
+        for _ in range(5):
+            step(pressed=SB_BTN_DDOWN)
+        self.assertIn("> Name: Stage Builder", hud())
+        step(pressed=SB_BTN_A)                               # the name page, cursor after the last letter
+        self.assertIn("Stage name", hud())
+        for _ in range(20):
+            step(pressed=SB_BTN_B)                           # delete it all (B deletes the letter before the end)
+        step(pressed=SB_BTN_DDOWN)                           # a new letter: ' ' -> 'A'
+        step(pressed=SB_BTN_DDOWN)                           # 'B'
+        step(pressed=SB_BTN_DRIGHT)
+        step(pressed=SB_BTN_DUP)                             # ' ' -> the last letter going up ('&')
+        step(pressed=SB_BTN_DDOWN)                           # back to ' '
+        step(pressed=SB_BTN_DDOWN)                           # 'A'
+        step(pressed=SB_BTN_X)                               # 'a'
+        step(pressed=SB_BTN_DRIGHT)
+        step(pressed=SB_BTN_DRIGHT)                          # past the end: nothing more
+        step(pressed=SB_BTN_DLEFT)
+        step(pressed=SB_BTN_A)                               # done
+        self.assertIn("> Name: Ba", hud())
+        self.assertTrue(self.lib.sb_editor_export_named(ed))
+        step(pressed=SB_BTN_Y)                               # Y closes the menu too
+        self.assertIn("Y: Stage menu", hud())
 
     def _import(self, ed, path):
         err = ctypes.create_string_buffer(64)
@@ -234,7 +297,7 @@ class InGameExport(unittest.TestCase):
     def test_load_stage_page(self):
         """Stage menu, D-Pad Right twice: the Load stage page asks the host for the list; A on a row asks it to load
         that file (SbEditor: active, export_request, import_refresh, import_request, ...; import_count near the end)."""
-        from test_native_module import SbEditorInput, SB_BTN_L, SB_BTN_R, SB_BTN_DUP, SB_BTN_DRIGHT, SB_BTN_A, SB_BTN_Z
+        from test_native_module import SbEditorInput, SB_BTN_L, SB_BTN_R, SB_BTN_DUP, SB_BTN_DRIGHT, SB_BTN_A, SB_BTN_Y
         ed = ctypes.create_string_buffer(self.size)
         self.lib.sb_editor_init(ed, b"Mine")
 
@@ -242,7 +305,7 @@ class InGameExport(unittest.TestCase):
             self.lib.sb_editor_step(ed, ctypes.byref(SbEditorInput(0.0, 0.0, 0.0, 0.0, held, pressed)))
 
         step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)  # edit mode
-        step(held=SB_BTN_Z, pressed=SB_BTN_DUP)              # stage menu (Z + D-Pad Up)
+        step(pressed=SB_BTN_Y)                               # stage menu (Y)
         step(pressed=SB_BTN_DRIGHT)                          # templates
         self.assertEqual(ed.raw[2], 0)
         step(pressed=SB_BTN_DRIGHT)                          # load stage

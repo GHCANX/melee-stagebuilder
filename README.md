@@ -67,7 +67,7 @@ of seconds, with the bridge started with `--melee`), and moving, deleting or cha
 included) changes it there too; the next Bake & Launch bakes them and takes them off the in-game layer. Shapes Bake & Launch baked can be
 selected and edited in the game too (moved, resized, deleted, ledges), and those changes reach the browser the
 same way. The
-bridge warns, in its console and under *In-game editor*, when the game library it launches is older than this. The in-game stage menu (**Z + D-Pad Up**) has an **Export** row: the running bridge
+bridge warns, in its console and under *In-game editor*, when the game library it launches is older than this. The in-game stage menu (**Y**, with nothing selected) has an **Export** row: the running bridge
 bakes the stage with the in-game shapes into `exported/<name>/`, and the browser offers the zip.
 
 To build the game library, check out Melee Unlocked at the tag that matches your install (for example

@@ -69,7 +69,8 @@ typedef enum SbMenuPage {
     SB_MENU_STAGE = 2,
     SB_MENU_PRESET = 3,
     SB_MENU_IMPORT = 4,   /* "Load stage": the .sbstage files in SB_IMPORT_DIR and SB_EXPORT_DIR */
-    SB_MENU_COUNT = 5,
+    SB_MENU_NAME = 5,     /* the stage's name, a letter at a time (Stage Settings, Name); menu_row = the letter */
+    SB_MENU_COUNT = 6,
 } SbMenuPage;
 
 /* A shape's solidity (stagedoc SOLIDITY order). Platform and the two "from" kinds are one-way: a platform and
@@ -308,6 +309,8 @@ SB_API int  sb_remove_file(const char* path);
 #define SB_EXPORT_DIR "Mods/StageBuilder/exports"
 #define SB_SBSTAGE_FORMAT_VERSION 1
 SB_API int  sb_editor_export_sbstage(const SbEditor* ed, const char* dir, char* out_path, uint32_t cap);
+/* Whether the stage has a name of the player's own (Stage Settings, Name): its export is then <slug>.sbstage. */
+SB_API bool sb_editor_export_named(const SbEditor* ed);
 
 /* Import, the other way: the .sbstage files (anyone's, shared) a player drops into SB_IMPORT_DIR, and the game's own
  * exports, are listed on the stage menu's Load stage page; picking one replaces the stage in the editor, which draws
