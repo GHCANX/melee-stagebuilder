@@ -142,7 +142,7 @@ budget is the only limit: shapes, props and polygon points are no longer capped 
 Sources: the repository's `docs/cosmetic-imports.md`, `port/runtime/host/stage_floor_fit.h`, `docs/native-mod-imports.md`,
 `port/runtime/host/cosmetic_mods.cpp`, `mod_scan.cpp`, `source_mod_overlay.cpp` and `port/app/source_host.cpp`.
 
-Checked against Melee Unlocked 1.0.64 (December 2026; first written against 1.0.57), on a Linux install loading an exported stage with
+Checked against Melee Unlocked 1.0.67 (December 2026; first written against 1.0.57), on a Linux install loading an exported stage with
 `--mod-dir`.
 
 - **Stage imports.** *Mods > Import / Refresh* takes a zip with a stage DAT and maps it to a disc file by the
@@ -175,12 +175,16 @@ Checked against Melee Unlocked 1.0.64 (December 2026; first written against 1.0.
   Checked on 1.0.57: character select at frame 120, the match on Battlefield at frame 244. 1.0.62 reads the same
   `MELEE_TEST_*` settings, `--match`, `--script` and `--mod-dir`.
 - **Native in-game editor.** `MELEE_GAME_DLL=<path>` makes the host load another `melee_game` library
-  (`--game-dll` sets it). The library must use the same host API as the install (1.0.54 is 38, 1.0.57 is 39, 1.0.62 is 41, 1.0.64 is 41),
+  (`--game-dll` sets it). The library must use the same host API as the install (1.0.54 is 38, 1.0.57 is 39, 1.0.62 is 41, 1.0.64 is 41, 1.0.67 is 44),
   or the game stops with `refused host API version`, so every Melee Unlocked update needs a rebuild:
   `scripts/install_native_module.py <checkout at the same vX.Y.Z tag> --build`. From 1.0.58 the game also
   applies `sourceport/patches/meleevs-native.patch` to the decomp, and `prepare_native_sources.py` refuses decomp
   sources with local changes, so the script takes its Battlefield and Final Destination hooks out before it runs
   that and puts them back after. The decomp itself (doldecomp/melee 039c4bf4) is the same from 1.0.57 to 1.0.62.
+  **1.0.67 changed:** host API 44, and `melee-native.patch` now adds `|| mu_replay_tag(*slot)` to the tag condition in
+  `ifnametag.c` without updating `meleevs-native.patch`, so `prepare_native_sources.py` failed with
+  `src/melee/if/ifnametag.c: patch does not apply`. The install script fixes that one context line in
+  `meleevs-native.patch` (`MU_PATCH_FIXES`) before preparing the sources; it does nothing once Melee Unlocked fixes it.
   On a matching build, `--match` attaches the editor.
   Releases build the library for `TESTED_MU_VERSION` and ship it twice: as a separate download and in the
   bundle's `game-library/melee_game-muX.Y.Z-linux-x86_64.so`. `serve.py` loads the bundled one by itself

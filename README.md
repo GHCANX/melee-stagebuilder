@@ -8,7 +8,7 @@ retail stage code drives. The same file works on Melee Unlocked's Source Port, i
 Moving and spinning shapes are baked as looping joint animations, so they are rollback-safe and draw smoothly
 at unlocked frame rates.
 
-Checked against **Melee Unlocked 1.0.64** (host API 41).
+Checked against **Melee Unlocked 1.0.67** (host API 44).
 
 ## Usage
 
@@ -71,7 +71,7 @@ bridge warns, in its console and under *In-game editor*, when the game library i
 bakes the stage with the in-game shapes into `exported/<name>/`, and the browser offers the zip.
 
 To build the game library, check out Melee Unlocked at the tag that matches your install (for example
-`v1.0.64`) and run:
+`v1.0.67`) and run:
 
 ```bash
 python3 scripts/install_native_module.py path/to/melee-unlocked --build
