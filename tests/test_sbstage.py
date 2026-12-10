@@ -138,18 +138,23 @@ class InGameExport(unittest.TestCase):
             self.assertFalse(self.lib.sb_editor_export_named(ed), default)
 
     def test_name_page(self):
-        """Y opens the stage menu; the Name row's page types a name with the D-Pad, X, B and A."""
-        from test_native_module import (SbEditorInput, SB_BTN_L, SB_BTN_R, SB_BTN_DUP, SB_BTN_DDOWN, SB_BTN_DRIGHT,
-                                        SB_BTN_DLEFT, SB_BTN_A, SB_BTN_B, SB_BTN_X, SB_BTN_Y)
+        """Y opens the stage menu; the Name row's page types a name on its keyboard: the stick, A, B, X and Y."""
+        from test_native_module import (SbEditorInput, SB_BTN_L, SB_BTN_R, SB_BTN_DUP, SB_BTN_DDOWN, SB_BTN_A,
+                                        SB_BTN_B, SB_BTN_X, SB_BTN_Y)
         ed = ctypes.create_string_buffer(self.size)
         self.lib.sb_editor_init(ed, b"Stage Builder")
 
-        def step(held=0, pressed=0):
-            self.lib.sb_editor_step(ed, ctypes.byref(SbEditorInput(0.0, 0.0, 0.0, 0.0, held, pressed)))
+        def step(held=0, pressed=0, sx=0.0, sy=0.0):
+            self.lib.sb_editor_step(ed, ctypes.byref(SbEditorInput(sx, sy, 0.0, 0.0, held, pressed)))
+
+        def push(sx=0.0, sy=0.0, times=1):
+            for _ in range(times):
+                step(sx=sx, sy=sy)
+                step()
 
         def hud():
-            buf = ctypes.create_string_buffer(512)
-            self.lib.sb_editor_hud_text_for_player(ed, 0, buf, 512)
+            buf = ctypes.create_string_buffer(1024)
+            self.lib.sb_editor_hud_text_for_player(ed, 0, buf, 1024)
             return buf.value.decode()
 
         step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)  # edit mode
@@ -161,19 +166,20 @@ class InGameExport(unittest.TestCase):
         self.assertIn("> Name: Stage Builder", hud())
         step(pressed=SB_BTN_A)                               # the name page, cursor after the last letter
         self.assertIn("Stage name", hud())
+        self.assertIn("(1)", hud())                          # the keyboard, its first key picked
         for _ in range(20):
-            step(pressed=SB_BTN_B)                           # delete it all (B deletes the letter before the end)
-        step(pressed=SB_BTN_DDOWN)                           # a new letter: ' ' -> 'A'
-        step(pressed=SB_BTN_DDOWN)                           # 'B'
-        step(pressed=SB_BTN_DRIGHT)
-        step(pressed=SB_BTN_DUP)                             # ' ' -> the last letter going up ('&')
-        step(pressed=SB_BTN_DDOWN)                           # back to ' '
-        step(pressed=SB_BTN_DDOWN)                           # 'A'
-        step(pressed=SB_BTN_X)                               # 'a'
-        step(pressed=SB_BTN_DRIGHT)
-        step(pressed=SB_BTN_DRIGHT)                          # past the end: nothing more
-        step(pressed=SB_BTN_DLEFT)
-        step(pressed=SB_BTN_A)                               # done
+            step(pressed=SB_BTN_B)                           # delete it all (B deletes the letter before the cursor)
+        self.assertIn("Stage name", hud())                   # still on the page
+        step(pressed=SB_BTN_X)                               # Caps on
+        push(sy=-1.0, times=3)                               # down to Z
+        push(sx=1.0, times=4)                                # B
+        step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_X)                               # Caps off
+        push(sy=1.0)                                         # up to g
+        push(sx=-1.0, times=4)                               # a
+        self.assertIn("(a)", hud())
+        step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_Y)                               # done
         self.assertIn("> Name: Ba", hud())
         self.assertTrue(self.lib.sb_editor_export_named(ed))
         step(pressed=SB_BTN_Y)                               # Y closes the menu too

@@ -121,7 +121,9 @@ def pack(doc, out, author=None, description=None, preview=None, needs_native=Non
     plan, _warn = bake.plan(doc, native=True)
     if needs_native is None:
         st = plan.get("stats", {})
-        needs_native = bool(st.get("native_behaviours") or st.get("native_objects"))
+        needs_native = bool(st.get("native_behaviours") or st.get("native_objects") or any(
+            isinstance(sh.get("behaviour"), dict) and sh["behaviour"].get("type") == "pendulum"
+            for sh in doc.get("shapes", [])))
     meta = {"format": FORMAT, "format_version": FORMAT_VERSION, "name": doc.get("name", "Stage"),
             "host": doc.get("host", "battlefield"), "needs_native": needs_native, "made_with": "sbstage.py"}
     if author:

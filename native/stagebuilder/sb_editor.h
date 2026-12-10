@@ -69,7 +69,8 @@ typedef enum SbMenuPage {
     SB_MENU_STAGE = 2,
     SB_MENU_PRESET = 3,
     SB_MENU_IMPORT = 4,   /* "Load stage": the .sbstage files in SB_IMPORT_DIR and SB_EXPORT_DIR */
-    SB_MENU_NAME = 5,     /* the stage's name, a letter at a time (Stage Settings, Name); menu_row = the letter */
+    SB_MENU_NAME = 5,     /* the stage's name, typed on an on-screen keyboard (Stage Settings, Name); menu_row = the
+                           * text cursor, kb_row / kb_col = the key picked */
     SB_MENU_COUNT = 6,
 } SbMenuPage;
 
@@ -181,6 +182,10 @@ typedef struct SbPlayerState {
     float    poly_draft[SB_ED_MAX_POLY_PTS][2];
     float    zoom;         /* editor camera framing scale: 1 = default, larger = further out (C-Stick) */
     uint32_t held;         /* SB_BTN_* this player held last step (the HUD shows the D-Pad Up layer while held) */
+    uint8_t  kb_row;       /* name page: the keyboard key the stick points at (row 0..SB_KB_ROWS-1, */
+    uint8_t  kb_col;       /*   column 0..SB_KB_COLS-1; on the bottom row the column picks Caps, Space or Done) */
+    uint8_t  kb_caps;      /* name page: 1 types capitals */
+    uint8_t  kb_repeat;    /* name page: frames the stick has been held over, for key repeat */
 } SbPlayerState;
 
 #define SB_ED_DEFAULT_DEPTH 20.0f  /* SbEdShape.depth 0 means this, as stagedoc */
@@ -217,9 +222,25 @@ typedef struct SbHudEntry {
     char    label[SB_HUD_LABEL_MAX];
 } SbHudEntry;
 
+/* The name page's on-screen keyboard, shown under the HUD box: four rows of SB_KB_COLS keys (digits, letters and
+ * the few signs a name may hold), then Caps, Space and Done. Positions are in key cells. */
+#define SB_KB_ROWS 5u
+#define SB_KB_COLS 11u
+#define SB_KB_MAX  48u  /* room for the 45 keys: 11 + 11 + 11 + 9, then Caps, Space, Done */
+typedef struct SbHudKey {
+    char    label[6];
+    uint8_t row, col;    /* the key's cell */
+    uint8_t width;       /* in cells */
+    uint8_t pad;
+} SbHudKey;
+
 typedef struct SbHud {
     char       title[56];
     SbHudEntry entries[SB_HUD_ROWS][SB_HUD_COLS];
+    uint8_t    kb_count;  /* keys in kb, 0: no keyboard */
+    uint8_t    kb_sel;    /* the key picked */
+    uint8_t    kb_pad[2];
+    SbHudKey   kb[SB_KB_MAX];
 } SbHud;
 
 /* "Load stage" page: the host lists the .sbstage files it finds (sb_list_sbstage) into import_names when a player

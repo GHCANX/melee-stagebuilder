@@ -63,9 +63,36 @@ static void op_outline(void* c, uint8_t idx, const float* xy, uint8_t m, uint16_
 }
 static void op_ledges(void* c, bool o, uint16_t i, bool l) { (void)c; (void)o; (void)i; (void)l; }
 static void op_oneway(void* c, bool o, uint16_t i, uint8_t s) { (void)c; (void)o; (void)i; (void)s; }
+static void op_tint(void* c, bool t, uint16_t i, uint32_t rgb) {
+    (void)c; (void)t; (void)i;
+    if (rgb && (rgb >> 24) != 1u) { fprintf(stderr, "slot tint %x\n", rgb); abort(); }
+}
+
+/* The behaviour engine's host: what it hands the game must be finite too. */
+static SbPoolLive* s_live;
+static void hop_rot(void* c, uint16_t j, float px, float py, float th) {
+    (void)c; float f[3] = { px, py, th }; need_finite("pendulum", 3, f);
+    if (th < -3.2f || th > 3.2f) { fprintf(stderr, "pendulum angle %f past a half turn\n", (double)th); abort(); }
+    if (s_live && (j & 0x8000u) && (j & 0x7FFFu) < SB_ED_MAX_SHAPES) s_live->angle[j & 0x7FFFu] = th;
+}
+static void hop_attacker(void* c, void* f, uint8_t h, int32_t lag) {
+    (void)c; (void)f;
+    if (h >= SB_MAX_HITBOXES || lag < 1 || lag > 10000) { fprintf(stderr, "attacker hit %u %d\n", h, lag); abort(); }
+}
+static void hop_shield(void* c, void* f, int32_t dmg, float dir, float x, float y) {
+    (void)c; (void)f; float v[3] = { dir, x, y }; need_finite("shield", 3, v);
+    if (dmg < 1 || dmg > 10000) { fprintf(stderr, "shield damage %d\n", dmg); abort(); }
+}
+static void hop_owner(void* c, uint16_t j, void* f, uint8_t port) {
+    (void)c; (void)f;
+    if (!(j & 0x8000u) || port >= 4u) { fprintf(stderr, "pendulum owner %x port %u\n", j, port); abort(); }
+    if (s_live && (j & 0x7FFFu) < SB_ED_MAX_SHAPES) s_live->tint[j & 0x7FFFu] = 0x01000000u | port;
+}
+static const SbHostOps k_host = { .set_joint_rotation = hop_rot, .attacker_hit = hop_attacker, .shield_hit = hop_shield,
+                                  .set_owner = hop_owner };
 
 static const SbLivePoolOps k_ops = { op_slot, op_coll, op_cursor, op_tri, op_tex, op_owner, op_depth,
-                                     op_outline, op_ledges, op_oneway };
+                                     op_outline, op_ledges, op_oneway, op_tint };
 
 /* ---- a stored zip, as the game's export writes it ---- */
 
@@ -132,7 +159,11 @@ static const char k_rich[] =
     "  {\"kind\": \"polygon\", \"solidity\": \"solid\", \"texture\": \"sand\", \"x\": 0, \"y\": -60, \"w\": 60, \"h\": 30,\n"
     "   \"points\": [[-30, -15], [30, -15], [20, 15], [0, 5], [-20, 15]]},\n"
     "  {\"kind\": \"polygon\", \"solidity\": \"deco\", \"texture\": \"cloud\", \"x\": 0, \"y\": 80, \"w\": 10, \"h\": 10,\n"
-    "   \"points\": [[0, 0], [10, 0], [0, 10]], \"behaviour\": {\"type\": \"spin\", \"period\": 2}}\n"
+    "   \"points\": [[0, 0], [10, 0], [0, 10]], \"behaviour\": {\"type\": \"spin\", \"period\": 2}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
+    "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
+    "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"
+    "   \"behaviour\": {\"type\": \"pendulum\", \"angle\": 90, \"length\": 58}}\n"
     " ],\n"
     " \"props\": [\n"
     "  {\"kind\": \"tree\", \"solid\": false, \"x\": -50, \"y\": 0, \"scale\": 1.5, \"rot\": 0},\n"
@@ -271,6 +302,38 @@ int main(int argc, char** argv) {
         memset(&live, 0, sizeof(live));
         live.outlines = 6;
         live.outline_verts = 16;
+        /* the effects a match runs: pendulums swing, get hit by a fighter swinging at them, and hit fighters */
+        static uint8_t sbb[65536];
+        static SbStageState st;
+        int nsbb = sb_editor_build_sbb2(ed, sbb, sizeof(sbb));
+        if (nsbb > 0 && sb_load_table(&st, sbb, (uint32_t)nsbb) >= 0) {
+            s_live = &live;
+            SbFighterSnapshot ft[2];
+            memset(ft, 0, sizeof(ft));
+            for (int k = 0; k < 2; k++) {
+                ft[k].gobj = &ft[k];
+                ft[k].slot = (uint8_t)(k * 2);
+                ft[k].port = (uint8_t)k;
+                ft[k].hitbox_count = 1;
+                ft[k].hitboxes[0] = (SbHitboxSnapshot){ 30.0f, 38.0f, 6.0f, 20.0f, 38.0f, 14.0f, k ? 361 : 45, 100, 40, 0 };
+                ft[k].shield = k == 1;
+                ft[k].shield_x = 40.0f; ft[k].shield_y = 38.0f; ft[k].shield_r = 10.0f;
+            }
+            SbHurtCapsule cap = { 25.0f, 30.0f, 35.0f, 46.0f, 4.0f };
+            SbStageHit hit;
+            for (int f = 0; f < 40; f++) {
+                ft[0].x = (float)(f % 7) * 10.0f - 30.0f;
+                sb_step_frame(&st, ft, 2, &k_host, NULL);
+                if (sb_pendulum_contact(&st, (uint8_t)(f % 12), 3, false, f & 1 ? 1.0f : -1.0f, &cap, 1, &hit) &&
+                    (hit.damage < 0 || hit.damage > 10000 || hit.angle < 0 || hit.angle >= 361 || hit.kbg < 0 ||
+                     hit.kbg > 10000 || hit.wdsk < 0 || hit.wdsk > 10000)) {
+                    fprintf(stderr, "iteration %ld: pendulum hit %d %d %d %d\n", i, hit.damage, hit.angle, hit.kbg,
+                            hit.wdsk);
+                    abort();
+                }
+            }
+            s_live = NULL;
+        }
         static const uint32_t k_frames[] = { 0u, 1u, 120u, 359u, 100000u, 0xFFFFFFF0u };
         for (size_t f = 0; f < sizeof(k_frames) / sizeof(k_frames[0]); f++) {
             uint16_t tris = 0;
