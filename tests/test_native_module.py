@@ -1812,6 +1812,63 @@ class NativeModuleTests(unittest.TestCase):
             shapes = json.load(f)["shapes"]
         self.assertEqual(shapes[-1]["behaviour"], {"type": "pendulum", "angle": 0.0, "length": 58.0})
 
+    def test_twin_pendulum_end_to_end(self):
+        """examples/twin_pendulum.json through the play path: the editor loads it, its SBB2 has two pendulums
+        (shapes 7 and 8, rope 58), and the two swing independently: a hit on one leaves the other at rest."""
+        path = os.path.join(REPO, "examples", "twin_pendulum.json")
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        sbb = ctypes.create_string_buffer(4096)
+        n = self.lib.sb_editor_build_sbb2(ed, sbb, 4096)
+        self.assertGreater(n, 0)
+        self.assertEqual(struct.unpack_from(">H", sbb.raw, 6)[0], 2)
+        keys = []
+        for i in range(2):
+            kind, _fl, grp, jobj = struct.unpack_from(">BBHH", sbb.raw, 36 + 36 * i)
+            a, b = struct.unpack_from(">ff", sbb.raw, 36 + 36 * i + 28)
+            self.assertEqual((kind, grp, jobj, a, b), (SB_BH_PENDULUM, 0x8007 + i, 0x8007 + i, 0.0, 58.0))
+            keys.append(grp)
+        left, right = keys
+        blob = sbb.raw[:n]
+
+        def rots(events):
+            return {e[1]: e for e in events if e[0] == "rot"}
+
+        for hit_key, hit_x, other_key in ((left, -68.4, right), (right, 68.4, left)):
+            state = ctypes.create_string_buffer(16384)
+            self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), 2)  # two behaviour entries
+            events = []
+            ops = self._pend_ops(events)
+            idle = SbFighterSnapshot(gobj=1, x=0.0, y=0.0, grounded=True, slot=0, port=0)
+            self.lib.sb_step_frame(state, ctypes.byref(idle), 1, ctypes.byref(ops), None)
+            r = rots(events)
+            self.assertEqual(r[left][2:4], (-68.4, 96.0))  # pivots 58 above the balls' rest (+-68.4, 38)
+            self.assertEqual(r[right][2:4], (68.4, 96.0))
+            self.assertEqual((r[left][4], r[right][4]), (0.0, 0.0))
+
+            # P1 hits only this ball from its inner side (towards the centre), so it swings outwards
+            side = 1.0 if hit_x < 0 else -1.0
+            attacker = SbFighterSnapshot(gobj=7, x=hit_x + 10.0 * side, y=30.0, grounded=True, slot=0, port=0,
+                                         hitbox_count=1)
+            attacker.hitboxes[0] = SbHitboxSnapshot(x=hit_x + 5.0 * side, y=38.0, radius=4.0,
+                                                    prev_x=hit_x + 15.0 * side, prev_y=38.0, damage=12.0,
+                                                    angle=45, kbg=100, bkb=30, index=2)
+            events.clear()
+            self.lib.sb_step_frame(state, ctypes.byref(attacker), 1, ctypes.byref(ops), None)
+            self.assertIn(("attacker", 7, 2, 6), events)
+            self.assertIn(("owner", hit_key, 7, 0), events)
+            self.assertFalse(any(e[0] == "owner" and e[1] == other_key for e in events))
+            hit_th, other_th = [], []
+            for _ in range(20):
+                events.clear()
+                self.lib.sb_step_frame(state, ctypes.byref(idle), 1, ctypes.byref(ops), None)
+                r = rots(events)
+                hit_th.append(r[hit_key][4])
+                other_th.append(r[other_key][4])
+            self.assertEqual(other_th, [0.0] * 20)  # the other ball never moves
+            self.assertGreater(abs(hit_th[-1]), 0.05)  # the hit one swings away from the attacker
+            self.assertEqual(math.copysign(1.0, hit_th[-1]), -side)
+
     def test_title_alpha_curve(self):
         self.assertEqual(self.lib.sb_title_alpha(0), 0)
         self.assertEqual(self.lib.sb_title_alpha(15), 255)

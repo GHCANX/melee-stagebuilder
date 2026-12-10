@@ -1,0 +1,28 @@
+{
+  "name": "Twin Pendulum",
+  "host": "battlefield",
+  "background": "sky",
+  "music": "yoshistory",
+  "title_card": true,
+  "blast": [-224, 224, 200, -108.8],
+  "camera": [-185, 185, 190, -85],
+  "camera_distance": [380, 1000],
+  "spawns": [[-38.8, 5], [38.8, 5], [-20, 5], [20, 5]],
+  "respawn": [0, 110],
+  "items": [[-20, 45], [20, 45], [0, 65], [-40, 10], [40, 10],
+            [0, 45], [-38, 40], [38, 40], [-55, 10], [55, 10]],
+  "shapes": [
+    {"kind": "polygon", "solidity": "solid", "texture": "grass", "x": 0, "y": -20, "ledges": true,
+     "points": [[-68.4, 15], [-44.4, 20], [44.4, 20], [68.4, 15], [60, -20], [-60, -20]]},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": -38.8, "y": 27.2, "w": 37.6, "h": 3},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 38.8, "y": 27.2, "w": 37.6, "h": 3},
+    {"kind": "box", "solidity": "deco", "texture": "metal", "x": -68.4, "y": 42, "w": 5.6, "h": 114, "z": -20, "depth": 10},
+    {"kind": "box", "solidity": "deco", "texture": "metal", "x": -68.4, "y": 97.5, "w": 6, "h": 5, "z": -10, "depth": 20},
+    {"kind": "box", "solidity": "deco", "texture": "metal", "x": 68.4, "y": 42, "w": 5.6, "h": 114, "z": -20, "depth": 10},
+    {"kind": "box", "solidity": "deco", "texture": "metal", "x": 68.4, "y": 97.5, "w": 6, "h": 5, "z": -10, "depth": 20},
+    {"kind": "circle", "solidity": "solid", "texture": "white", "x": -68.4, "y": 38, "w": 20.4, "h": 20.4,
+     "behaviour": {"type": "pendulum", "angle": 0, "length": 58}},
+    {"kind": "circle", "solidity": "solid", "texture": "white", "x": 68.4, "y": 38, "w": 20.4, "h": 20.4,
+     "behaviour": {"type": "pendulum", "angle": 0, "length": 58}}
+  ]
+}
