@@ -1,4 +1,4 @@
-# Used by --launch / Bake & Launch with --game-dll (a Melee Unlocked game library built with the native Stage
+# Used by mu_export.py --launch with --game-dll (a Melee Unlocked game library built with the native Stage
 # Builder module). That library boots straight into the --match stage by itself (99 stocks, no time limit), so
 # this script only opens the in-game editor (L + R + D-Pad Up on port 1) half a second into the match, then hands
 # every port back to the real controllers. Tokens are separated by spaces ('+' is not parsed).

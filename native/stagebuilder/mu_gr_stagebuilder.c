@@ -120,8 +120,8 @@ typedef struct SbRuntimeCtx {
     SbEditor     editor;       /* in-game controller stage editor (L+R+D-Pad Up to toggle) */
 } SbRuntimeCtx;
 
-/* What this module does, as plain text in the game library: stagebuilder/serve.py reads it (ingame.py,
- * game_dll_current) and warns when Bake & Launch would load a library from before these. */
+/* What this module does, as plain text in the game library, so a library can be told apart from one built
+ * before these features (look for SB_NATIVE_FEATURES in it). */
 __attribute__((used)) const char sb_native_features[] = "SB_NATIVE_FEATURES:livesave,ledges,export,oneway,editbaked,topbottom";
 
 static int s_session; /* a Stage Builder session is on (sb_session_begin, below) */
@@ -141,7 +141,7 @@ static uint32_t sb_doc_hash(const SbEdDoc* d) {
     return h;
 }
 
-#define SB_LIVE_SAVE_FRAMES 20u /* a third of a second: the browser editor polls every two */
+#define SB_LIVE_SAVE_FRAMES 20u /* a third of a second */
 
 /* Writes the in-game layer if it changed since it was last written. */
 static void sb_save_layer(SbRuntimeCtx* rc) {
@@ -1117,8 +1117,8 @@ static void sb_proc(HSD_GObj* gobj) {
         sb_live_reset(rc); /* every shape back in place while editing */
         sb_pool_sync(rc);
         host_update_cursor_3d(rc, cx, cy, true);
-        /* The browser editor mirrors the layer (serve.py /api/ingame): keep the file up to date while editing,
-         * not only when edit mode closes. */
+        /* Keep the layer file up to date while editing, not only when edit mode closes, so a crash or a quit
+         * loses at most a third of a second. */
         if (++rc->save_tick >= SB_LIVE_SAVE_FRAMES) {
             rc->save_tick = 0u;
             sb_save_layer(rc);

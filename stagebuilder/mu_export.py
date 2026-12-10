@@ -34,7 +34,6 @@ Melee Unlocked version, read from the install's README.txt (the updater keeps th
 import argparse
 import json
 import os
-import platform
 import re
 import shutil
 import subprocess
@@ -78,8 +77,8 @@ def dotnet():
     if found:
         return found
     raise SystemExit("error: dotnet is needed to run hsdtool: the .NET 10 runtime for a release download, "
-                     "the .NET 10 SDK to build it from source. Run ./stagebuilder.sh (stagebuilder.bat on Windows) "
-                     "or python3 stagebuilder/prereqs.py to install it.")
+                     "the .NET 10 SDK to build it from source. Run python3 stagebuilder/prereqs.py "
+                     "to install it.")
 
 
 _hsdtool_needs_build = prereqs.hsdtool_needs_build
@@ -283,27 +282,6 @@ def mu_version(path):
     return None
 
 
-GAME_LIBRARY_DIR = os.path.join(REPO, "game-library")
-
-
-def bundled_game_dll(version):
-    """The release bundle's in-game editor library for Melee Unlocked `version` (game-library/
-    melee_game-muX.Y.Z-linux-x86_64.so), or None: it is Linux x86-64 only and loads only into that version."""
-    if not version or not sys.platform.startswith("linux") or platform.machine().lower() not in ("x86_64", "amd64"):
-        return None
-    p = os.path.join(GAME_LIBRARY_DIR, f"melee_game-mu{version}-linux-x86_64.so")
-    return p if os.path.isfile(p) else None
-
-
-def bundled_game_dll_versions():
-    """Melee Unlocked versions the bundled in-game editor libraries are built for."""
-    try:
-        names = os.listdir(GAME_LIBRARY_DIR)
-    except OSError:
-        return []
-    return sorted(m.group(1) for n in names if (m := re.fullmatch(r"melee_game-mu([\d.]+)-linux-x86_64\.so", n)))
-
-
 def version_tuple(v):
     return tuple(int(x) for x in v.split("."))
 
@@ -368,7 +346,7 @@ def main(argv=None):
             print("note:", n)
     if a.install:
         print(f"installed:             {install(r['baked'], a.install, a.force)}")
-        # As the editor's Bake & Launch does: the in-game editor edits and exports this stage (not its default
+        # The in-game editor edits and exports this stage (not its default
         # one), and the fork's VS Mode Stage Builder row plays its slot.
         import ingame
         launched = dict(doc, slot=r["slot"]) if r.get("slot") else doc

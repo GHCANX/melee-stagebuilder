@@ -992,8 +992,7 @@ int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
 
 static int save_json_to(const SbEditor* ed, const char* path);
 
-/* Written to <path>.tmp and renamed over path, so the browser editor's server, which reads the file while the
- * game edits, never sees half of it. */
+/* Written to <path>.tmp and renamed over path, so a reader (or a crash) never sees half of it. */
 int sb_editor_save_json(const SbEditor* ed, const char* path) {
     if (!ed || !path) return -1;
     char tmp[512];

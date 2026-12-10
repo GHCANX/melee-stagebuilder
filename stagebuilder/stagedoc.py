@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """StageDoc: the description of a Stage Builder stage.
 
-The JSON form (below) is what the editor (editor/index.html) writes and what the Melee Unlocked baker
+The JSON form (below) is what the in-game editor writes (ingame_stage.json, stage.json in a .sbstage) and what
+the Melee Unlocked baker
 (bake.py, mu_export.py) reads. The fixed-size (4096-byte) binary form is the layout the console edition's
 in-game builder saved and exported (`.stagedoc` files next to its old `.xdelta` exports); it is still read, so
 those stages can be baked for Melee Unlocked, and written, for round trips. The binary form has fixed limits

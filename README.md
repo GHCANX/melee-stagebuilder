@@ -1,100 +1,60 @@
-# Melee Stage Builder for Melee Unlocked
+# Melee Stage Builder: tools and native module
 
-Build Super Smash Bros. Melee stages in your browser or inside the game, then bake them into stage files that
-[Melee Unlocked](https://github.com/hero88go/melee-unlocked) loads like any other stage mod.
+This repository is where the Stage Builder for [Melee Unlocked](https://github.com/hero88go/melee-unlocked) is
+developed. Players don't download anything from here: the Stage Builder ships built into the game library of
+**[melee-unlocked-stagebuilder](https://github.com/GHCANX/melee-unlocked-stagebuilder)**, a fork of Melee Unlocked.
+Get it from [that fork's releases](https://github.com/GHCANX/melee-unlocked-stagebuilder/releases). In the game you
+build stages with the in-game editor (**VS Mode > Stage Builder**), export them as `.sbstage` files, import other
+players' stages and play them on the **Custom stage** tile, online too.
+
+> **The browser editor is retired.** Earlier versions had a browser editor (`editor/index.html`) with a local
+> server (`stagebuilder.sh` / `serve.py`) for Bake & Launch. Everything it did is now done in the game, so it was
+> removed. Its local server also accepted requests from any website, so please don't run an old copy. It is still in
+> git history (before this change) and in the old v0.6.0 release, which is no longer maintained.
 
 Stages are **data only**: a rebuilt Battlefield (`GrNBa.dat`) or Final Destination (`GrNLa.dat`) file that the
-retail stage code drives. The same file works on Melee Unlocked's Source Port, its Static Recomp and Dolphin.
-Moving and spinning shapes are baked as looping joint animations, so they are rollback-safe and draw smoothly
-at unlocked frame rates.
+retail stage code drives. Moving and spinning shapes are baked as looping joint animations, so they are
+rollback-safe and draw smoothly at unlocked frame rates. Crumble, bounce, conveyor, breakable shapes, flippers and
+item spawners are run by the native module.
 
 Checked against **Melee Unlocked 1.0.67** (host API 44).
 
-## Usage
+## What is here, and what the fork takes from it
 
-**1. Get it.** Download `melee-stagebuilder-vX.Y.Z-any-os.zip` from the
-[latest release](https://github.com/GHCANX/melee-stagebuilder/releases/latest) and unpack it anywhere, or clone
-the repository (`git clone https://github.com/GHCANX/melee-stagebuilder`). The tool runs from its folder; it is
-not on PyPI.
+| Path | What | Used by the fork |
+|---|---|---|
+| `native/stagebuilder/` | The native module (C, GPL-3.0-or-later): the in-game editor, the live pool, behaviours, the `.sbstage` loader and exporter. See its [README](native/stagebuilder/README.md). | Copied into `sourceport/game/mexstages/stagebuilder/` |
+| `hsdtool/` | C# (.NET 10) tool on HSDRaw: bakes a plan into a host `.dat`, makes the base stage overlays (`base-overlay`), and checks files (`verify`, `dump-deep`, `synth-base`). | Built by the fork's `kit` job |
+| `stagebuilder/bake.py`, `base_plan.py` | The geometry and collision baker, and the editor base stage's plans (the live pool on an empty host). | `base_plan.py` + `bake.py` in the `kit` job |
+| `stagebuilder/stagedoc.py`, `sbstage.py` | The stage format (StageDoc JSON, old binary `.stagedoc`) and the shareable `.sbstage` zip: `sbstage.py check` / `pack`. | Rules the game's loader follows |
+| `stagebuilder/mu_export.py`, `ingame.py`, `iso.py`, `preview.py`, `prereqs.py` | Command-line baking from your own ISO, installing a stage into a Melee Unlocked folder (any slot), and the checks for Python, Pillow and .NET. | Optional, for developers and modders |
+| `scripts/` | `install_native_module.py` (build the module into plain Melee Unlocked), `mu_check.sh` and `mu_compat.py` (follow new Melee Unlocked releases). | |
+| `examples/` | Example stages. | |
+| `tests/` | Unit tests, the hsdtool checks, the native module tests and the `.sbstage` fuzzer. | |
+| `docs/stage_builder.md` | Design notes: the bake, the in-game editor, the fork's menus, `.sbstage`, m-ex findings and what was checked in game. | |
 
-**2. Run it** from that folder (on Windows, `stagebuilder.bat` with the same arguments):
+How it fits together:
 
-```bash
-./stagebuilder.sh --iso path/to/melee.iso --melee path/to/MeleeUnlocked --open
-```
+1. Change the module or tools here, on a branch, with the tests passing.
+2. Merge into `staging`; CI runs there, and `auto-merge.yml` brings `staging` into `main` when it passes.
+3. In the fork, copy `native/stagebuilder/` to `sourceport/game/mexstages/stagebuilder/` and write this repository's
+   commit into `sourceport/game/mexstages/stagebuilder/UPSTREAM` (one commit, "Sync Stage Builder module (...)").
+   The fork's `kit` job builds `StageBuilder/base_<host>.overlay.dat` with `hsdtool` and `base_plan.py` from that
+   commit, and its CI checks that the game's join of an overlay matches `hsdtool`'s own bake.
+4. The fork's releases carry the game library and the kit for players.
 
-You bring your own vanilla **Melee NTSC 1.02 ISO** (only read; nothing from it leaves your machine) and a
-Melee Unlocked install. The first run checks everything else and asks before it installs what is missing:
+## Command-line tools
 
-| Needs | Installed with |
-|---|---|
-| Python 3.10+ | your package manager (apt, dnf, pacman, zypper, apk, Homebrew) or winget |
-| Pillow | `pip install --user`, or the system package where pip is refused |
-| .NET 10 runtime (the SDK in a git clone, which builds `hsdtool` itself) | a download from Microsoft into `~/.dotnet`, no admin rights |
-
-Set `STAGEBUILDER_YES=1` to install without asking, or run `python3 stagebuilder/prereqs.py --check` to only
-check.
-
-**3. Build a stage.** The editor opens in your browser, served on `127.0.0.1:8765`:
-
-- **Bake Now** writes the stage to `exported/<name>/`.
-- **Bake & Launch** also starts Melee Unlocked with the stage loaded and goes straight into a 2-player VS
-  match on it (`--menu` starts on the main menu instead).
-- **In-game editor** (Linux): the release's `game-library/` holds it for one Melee Unlocked version. When your
-  install is that version it loads by itself, and Bake & Launch opens the match (99 stocks, no clock) in the
-  in-game editor. For another version, build the library (see [The editors](#the-editors)) and pass
-  `--game-dll path/to/melee_game.so`; `--no-ingame-editor` turns it off.
-
-`--melee` takes the install folder, the game binary or the `MeleeUnlocked` launcher; the tool prints the
-version actually installed. Without `--iso` and `--melee`, the editor still works: build, then **Save** a
-`<name>.json` to bake later.
-
-## The editors
-
-**Browser editor**: boxes, ramps, circles, slabs, free-form polygons, props, spawns, respawn, up to 20 item
-spawn points, camera bounds and blast zone, move and spin behaviours, music, light tint, up to three
-backgrounds, item frequencies and camera zoom. It checks the stage against Melee's 1,535-line collision budget
-as you work.
-
-**In-game editor** (native module): place and edit shapes in a running match, with
-crumble, bounce, conveyor and breakable shapes, flippers and item spawners. Up to four players can edit
-together online, each with their own cursor and private menu. **L + R + D-Pad Up** switches between editing
-and playtest. Edits are saved to `Mods/StageBuilder/ingame_stage.json`. Full controls are in
-[`native/stagebuilder/README.md`](native/stagebuilder/README.md).
-
-Shapes you place in the in-game editor are added to the open browser editor as you place them (within a couple
-of seconds, with the bridge started with `--melee`), and moving, deleting or changing one in the game (ledges
-included) changes it there too; the next Bake & Launch bakes them and takes them off the in-game layer. Shapes Bake & Launch baked can be
-selected and edited in the game too (moved, resized, deleted, ledges), and those changes reach the browser the
-same way. The
-bridge warns, in its console and under *In-game editor*, when the game library it launches is older than this. The in-game stage menu (**Y**, with nothing selected) has an **Export** row: the running bridge
-bakes the stage with the in-game shapes into `exported/<name>/`, and the browser offers the zip.
-
-To build the game library, check out Melee Unlocked at the tag that matches your install (for example
-`v1.0.67`) and run:
+These need Python 3.10+ with Pillow and .NET 10. `python3 stagebuilder/prereqs.py` checks them and offers to install
+what is missing (`--check` only reports). You bring your own vanilla **Melee NTSC 1.02 ISO**; it is only read.
 
 ```bash
-python3 scripts/install_native_module.py path/to/melee-unlocked --build
+python3 stagebuilder/sbstage.py check my_stage.sbstage          # validate a shared stage
+python3 stagebuilder/sbstage.py pack stage.json -o my.sbstage   # make one from a stage JSON
+python3 stagebuilder/mu_export.py my_stage.sbstage --iso path/to/melee.iso --native
 ```
 
-The library is written to `path/to/melee-unlocked/build-stagebuilder/`. A library from another version stops
-the game with `refused host API version`, so rebuild (or download the matching release) after every
-Melee Unlocked update. Each release ships a Linux library for the Melee Unlocked version it was checked
-against, in the bundle's `game-library/` and as a separate download; the manual **Build Custom Melee Unlocked** GitHub Actions workflow builds Linux and Windows binaries
-for other versions.
-
-## Command-line export
-
-```bash
-python3 stagebuilder/mu_export.py my_stage.json --iso path/to/melee.iso [--native] [--launch path/to/MeleeUnlocked]
-```
-
-`--native` adds the behaviour table that the in-game module reads (crumble, bounce, conveyor, breakable,
-objects, title card). `--install MU_DIR` copies the stage into `MU_DIR/Mods/Files`. `--mex` also writes an
-m-ex stage descriptor. Old `.stagedoc` files from the console edition still load. Run with `--help` for all
-options.
-
-`exported/<name>/` holds:
+`mu_export.py` takes a stage JSON or a `.sbstage` and writes `exported/<name>/`:
 
 | File | Use |
 |---|---|
@@ -102,24 +62,35 @@ options.
 | `files/GrNBa.dat` (or `GrNLa.dat`) | A files pack for `--mod-dir exported/<name>/files`, or copy it into `Mods/Files`. |
 | `screenshot_0.png` | Layout preview (shown in Mods). |
 | `<name>.plan.json` | The baked geometry, collision and settings, for inspection. |
-| `mex/` | With `--mex`: the stage file and an m-ex descriptor. |
+| `mex/` | With `--mex`: the stage file and an m-ex stage descriptor. |
 
-**Online play.** Melee Unlocked treats a built stage as a skin online: Unranked, Teams and Party keep
-Battlefield's own collision and draw your stage over it. Play built stages offline, or in Direct with
-*Mods in Direct* on at both ends.
+`--native` adds the behaviour table the native module reads (crumble, bounce, conveyor, breakable, objects, title
+card). `--install MU_DIR` copies the stage into `MU_DIR/Mods/Files` and makes it the fork's session stage, with its
+shapes editable in game; `--slot GrOp` bakes it for another stage's slot. `--launch` starts Melee Unlocked straight
+into a match on it. Run with `--help` for all options.
+
+A baked `.dat` is Battlefield's or Final Destination's file from your own disc, rebuilt: it holds Nintendo data and
+is for your own install only. Share stages as `.sbstage` files.
+
+## Building the module into plain Melee Unlocked
+
+For development without the fork, check out Melee Unlocked at a tag (for example `v1.0.67`) and run:
+
+```bash
+python3 scripts/install_native_module.py path/to/melee-unlocked --build
+```
+
+The library is written to `path/to/melee-unlocked/build-stagebuilder/`, and `mu_export.py --launch … --game-dll`
+loads it. A library from another version stops the game with `refused host API version`. The fork's own menus (VS
+Mode row, Custom stage tile, online stage transfer, base stage) are not part of this build.
 
 ## Development
 
-Run the tests (unittest; no game data needed, but they use the .NET 10 SDK, Node and gcc):
+Run the tests (no game data needed; they use the .NET 10 SDK and gcc, and skip what is missing):
 
 ```bash
 python3 -m unittest discover -s tests -v
 ```
-
-**Releases.** Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`: it runs the tests, builds the
-game library for `TESTED_MU_VERSION` (`stagebuilder/mu_export.py`) and the any-OS bundle, which carries that
-library in `game-library/` with its GPL-3.0 text and a `SOURCE.md` naming the exact source commits, and
-publishes them as a GitHub release. Run it by hand to get the same files as workflow artifacts without a release.
 
 **Staging and auto-merge.** CI runs only on the `staging` branch: open pull requests into `staging` (they run
 no checks by themselves; run the tests locally) and merge them there. Each push to `staging` runs CI once, and when it
@@ -127,26 +98,18 @@ passes `.github/workflows/auto-merge.yml` merges the commit CI tested into `main
 request `staging` -> `main` as a draft or label it `no-automerge`. The merge commit
 is made by `github-actions[bot]`, so no personal email lands in history.
 
-| Path | What |
-|---|---|
-| `editor/index.html` | The browser editor: one file, no build step. |
-| `stagebuilder.sh`, `stagebuilder.bat` | Launchers: find or install Python, run `prereqs.py` (Pillow, .NET 10), then `serve.py`. |
-| `stagebuilder/` | Python: `serve.py` (bridge), `mu_export.py` (export and launch), `bake.py` (geometry and collision), `prereqs.py`, `stagedoc.py`, `preview.py`, `iso.py`. |
-| `hsdtool/` | C# (.NET 10) tool that writes the plan into the host `.dat` with HSDRaw. |
-| `native/stagebuilder/` | Rollback-safe C module for Melee Unlocked: behaviours and the in-game editor. |
-| `scripts/install_native_module.py` | Installs the native module into a Melee Unlocked checkout and builds it. |
-| `examples/` | Example stages. |
-| `tests/` | `test_bake.py`, `test_hsdtool.py`, `test_editor.py`, `test_ingame.py`, `test_native_module.py`, `test_mu_compat.py`, `test_prereqs.py`. |
-| `docs/stage_builder.md` | Design notes: the bake, Melee Unlocked and m-ex findings, the format, and verification status. |
+**New Melee Unlocked releases.** `.github/workflows/watch-melee-unlocked.yml` checks hourly for a release newer than
+`TESTED_MU_VERSION` (`stagebuilder/mu_export.py`), builds the module against it and opens a `mu-compat/vX.Y.Z` pull
+request, or an issue when that fails.
+
+**Releases.** This repository no longer publishes releases. Players get the Stage Builder from the fork's releases.
 
 ## License
 
 Free for noncommercial use under the [PolyForm Noncommercial License 1.0.0](LICENSE.md): download it, change
 it, share it and build stages with it. Commercial use, including selling modified versions, needs a separate
 license; contact admin@ssbm.win. The native module in `native/stagebuilder/` is GPL-3.0-or-later, like Melee
-Unlocked, which it is built into; the `melee_game` library on the releases page and in the bundle's
-`game-library/` is Melee Unlocked's own GPL code at the tag in its name plus that module (its license and
-source links are beside it). `HSDRaw.dll` is MIT. Contributions are welcome; see
+Unlocked, which it is built into. `HSDRaw.dll` is MIT. Contributions are welcome; see
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 This project is not affiliated with Nintendo or HAL Laboratory. The repository holds no Nintendo game data:

@@ -1,4 +1,4 @@
-# Melee Unlocked --script used by --launch and the editor's Bake & Launch.
+# Melee Unlocked --script used by mu_export.py --launch.
 # With MELEE_TEST_GOTO_MAJOR=120:2 the game jumps to VS character select, MELEE_TEST_CSS_CHAR puts the
 # cursors on a fighter and MELEE_TEST_VS_STAGE skips stage select. This script then confirms both
 # players and presses START, and hands every port back to the real controllers 30 frames into the match.

@@ -93,22 +93,5 @@ class DotnetTest(unittest.TestCase):
         self.assertIn(".NET 10", err.getvalue())
 
 
-class BundledGameLibraryTest(unittest.TestCase):
-    def test_lookup_by_installed_version(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            so = os.path.join(tmp, "melee_game-mu1.0.62-linux-x86_64.so")
-            open(so, "wb").close()
-            with mock.patch.object(mu_export, "GAME_LIBRARY_DIR", tmp), \
-                    mock.patch.object(mu_export.sys, "platform", "linux"), \
-                    mock.patch.object(mu_export.platform, "machine", return_value="x86_64"):
-                self.assertEqual(mu_export.bundled_game_dll("1.0.62"), so)
-                self.assertIsNone(mu_export.bundled_game_dll("1.0.63"))
-                self.assertIsNone(mu_export.bundled_game_dll(None))
-                self.assertEqual(mu_export.bundled_game_dll_versions(), ["1.0.62"])
-            with mock.patch.object(mu_export, "GAME_LIBRARY_DIR", tmp), \
-                    mock.patch.object(mu_export.sys, "platform", "win32"):
-                self.assertIsNone(mu_export.bundled_game_dll("1.0.62"))
-
-
 if __name__ == "__main__":
     unittest.main()
