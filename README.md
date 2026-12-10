@@ -121,10 +121,11 @@ game library for `TESTED_MU_VERSION` (`stagebuilder/mu_export.py`) and the any-O
 library in `game-library/` with its GPL-3.0 text and a `SOURCE.md` naming the exact source commits, and
 publishes them as a GitHub release. Run it by hand to get the same files as workflow artifacts without a release.
 
-**Auto-merge.** `.github/workflows/auto-merge.yml` merges a pull request into `main` as soon as CI passes on
-it, when GHCANX opened it from a branch of this repository (Claude's pull requests included). Forks, other
-authors, drafts and pull requests labelled `no-automerge` wait for a manual merge. The merge commit is made by
-`github-actions[bot]`, so no personal email lands in history.
+**Staging and auto-merge.** CI runs only on the `staging` branch: open pull requests into `staging` (they run
+no checks by themselves; run the tests locally) and merge them there. Each push to `staging` runs CI once, and when it
+passes `.github/workflows/auto-merge.yml` opens the pull request `staging` -> `main` if there is none and merges it at
+the commit CI tested. Mark that pull request a draft or label it `no-automerge` to hold `main` back. The merge commit
+is made by `github-actions[bot]`, so no personal email lands in history.
 
 | Path | What |
 |---|---|
