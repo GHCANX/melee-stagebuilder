@@ -664,7 +664,7 @@ static SbRuntimeCtx* s_pend_rc = NULL;
 static lbColl_80008D30_arg1 s_pend_hit[SB_PEND_SLOTS]; /* scratch per fighter slot, rewritten before each use */
 
 static uint8_t sb_fighter_slot(const Fighter* fp) {
-    uint32_t slot = (uint32_t)fp->player_id * 2u + (fp->x221F_b4 ? 1u : 0u);
+    uint32_t slot = (uint32_t)fp->player_idx * 2u + (fp->is_sub_fighter ? 1u : 0u);
     return slot < SB_PEND_SLOTS ? (uint8_t)slot : (uint8_t)(SB_PEND_SLOTS - 1u);
 }
 
@@ -701,7 +701,7 @@ static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
     }
     uint8_t slot = sb_fighter_slot(fp);
     SbStageHit hit;
-    if (!sb_pendulum_contact(&rc->state, slot, fp->player_id, fp->x221B_b0, fp->facing_dir, caps, n, &hit)) return false;
+    if (!sb_pendulum_contact(&rc->state, slot, fp->player_idx, fp->x221B_b0, fp->facing_dir, caps, n, &hit)) return false;
     lbColl_80008D30_arg1* d = &s_pend_hit[slot];
     memset(d, 0, sizeof(*d));
     d->state = HitCapsule_Enabled;
@@ -1291,7 +1291,7 @@ static void sb_proc(HSD_GObj* gobj) {
             }
         }
         sn->slot = sb_fighter_slot(fp);
-        sn->port = fp->player_id;
+        sn->port = fp->player_idx;
         sn->shield = fp->x221B_b0 && fp->shield_hit.bone;
         sn->shield_x = sn->shield_y = sn->shield_r = 0.0f;
         if (sn->shield) {
