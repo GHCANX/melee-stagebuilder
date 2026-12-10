@@ -47,8 +47,7 @@ venv/
 !hsdtool/lib/HSDRaw.dll
 build-*/
 
-# Node, editors and OS files
-node_modules/
+# Editors and OS files
 .vscode/
 .idea/
 .DS_Store

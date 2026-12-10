@@ -6,7 +6,7 @@
 
 A .sbstage is a zip with:
 
-  stage.json   the StageDoc (what the browser editor saves and the in-game editor exports)
+  stage.json   the StageDoc (what the in-game editor exports, or a stage JSON packed here)
   meta.json    {"format": "sbstage", "format_version": 1, "name", "host", "needs_native", ...}
   preview.png  optional, at most 1280 x 720
 
@@ -123,7 +123,7 @@ def pack(doc, out, author=None, description=None, preview=None, needs_native=Non
         st = plan.get("stats", {})
         needs_native = bool(st.get("native_behaviours") or st.get("native_objects"))
     meta = {"format": FORMAT, "format_version": FORMAT_VERSION, "name": doc.get("name", "Stage"),
-            "host": doc.get("host", "battlefield"), "needs_native": needs_native, "made_with": "browser editor"}
+            "host": doc.get("host", "battlefield"), "needs_native": needs_native, "made_with": "sbstage.py"}
     if author:
         meta["author"] = author
     if description:

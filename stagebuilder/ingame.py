@@ -1,34 +1,29 @@
 #!/usr/bin/env python3
-"""The in-game editor's files, seen from the browser editor's side.
+"""The in-game editor's files, for the command-line tools.
 
 The native in-game editor (native/stagebuilder/) keeps its own layer of shapes on top of the baked stage. It
 writes it, as StageDoc JSON, to Mods/StageBuilder/ingame_stage.json in the Melee Unlocked folder (the game's
-working folder) while edit mode is open, whenever the stage changes, and reads it again at the next match. This
-module:
+working folder) while edit mode is open, whenever the stage changes, and reads it again at the next match. When
+mu_export.py --install puts a stage into a Melee Unlocked folder, this module:
 
-  - reads that layer, so the browser editor can mirror it into the stage (serve.py /api/ingame);
-  - tells whether a game library has the native features this editor relies on (game_dll_current);
-  - after Bake & Launch, takes out of the layer what the launched stage now bakes, so nothing is drawn and
-    collided with twice (drop_baked);
-  - remembers the launched stage (Mods/StageBuilder/base_stage.json), and bakes it together with the layer
-    when the in-game editor asks for an export (the stage menu's Export writes export_request.json; the result
-    goes to export_status.txt as "ok <zip path>" or "error <message>").
+  - remembers the installed stage, with where each shape was baked, in Mods/StageBuilder/base_stage.json, so the
+    in-game editor can edit its shapes (remember_launch);
+  - takes out of the layer what that stage now bakes, so nothing is drawn and collided with twice (drop_baked);
+  - points Stage Builder sessions (the fork's VS Mode row) at the stage's slot (session_stage.txt).
 
-  python3 stagebuilder/ingame.py show --melee MU_DIR
-  python3 stagebuilder/ingame.py export --melee MU_DIR --iso melee.iso [-o exported/]
+merge() gives the stage with a layer added (what the game's own Export writes into a .sbstage).
+
+  python3 stagebuilder/ingame.py show --melee MU_DIR    print the in-game layer's shapes
 """
 import argparse
 import json
 import math
 import os
-import re
 import sys
 
 REL_DIR = os.path.join("Mods", "StageBuilder")
 INGAME = "ingame_stage.json"
 BASE = "base_stage.json"
-REQUEST = "export_request.json"
-STATUS = "export_status.txt"
 # The stage a Stage Builder session plays on (the fork's VS Mode > Stage Builder row): an external stage id.
 SESSION = "session_stage.txt"
 SESSION_STAGE = {"battlefield": 31, "finaldestination": 32}
@@ -178,46 +173,6 @@ def read_layer(mu_dir):
     return read_json(path(mu_dir, INGAME)) if mu_dir else None
 
 
-def read_layer_settled(mu_dir, tries=3, wait=0.05):
-    """read_layer, tried again if the file does not parse: older game libraries write it in place, so a read can
-    land half way through. None if it still does not parse."""
-    import time
-    for i in range(tries):
-        layer = read_layer(mu_dir)
-        if isinstance(layer, dict):
-            return layer
-        if i + 1 < tries:
-            time.sleep(wait)
-    return None
-
-
-# The native module's feature list (native/stagebuilder/mu_gr_stagebuilder.c, sb_native_features), kept in the
-# game library as plain text. A library without it is from before live saving, ledges and Export; one without
-# "editbaked" cannot edit the shapes Bake & Launch baked.
-NATIVE_FEATURES = b"SB_NATIVE_FEATURES:"
-NATIVE_NEEDED = ("livesave", "ledges", "export", "oneway", "editbaked", "topbottom")
-
-
-def game_dll_features(game_dll):
-    """The feature names a game library's native Stage Builder module lists, [] if none, None if unreadable."""
-    try:
-        with open(game_dll, "rb") as f:
-            raw = f.read()
-    except OSError:
-        return None
-    i = raw.find(NATIVE_FEATURES)
-    if i < 0:
-        return []
-    end = raw.find(b"\0", i)
-    return raw[i + len(NATIVE_FEATURES):end if end > 0 else i + 256].decode("ascii", "replace").split(",")
-
-
-def game_dll_current(game_dll):
-    """Whether a game library has every feature this editor uses (True when it cannot be read: no false alarm)."""
-    feats = game_dll_features(game_dll)
-    return feats is None or all(n in feats for n in NATIVE_NEEDED)
-
-
 def drop_baked(mu_dir, doc):
     """Takes out of the in-game layer whatever doc (the stage just launched) bakes. Returns how many went."""
     p = path(mu_dir, INGAME)
@@ -259,7 +214,7 @@ def _name(v, names, default):
 def explicit_shape(s):
     """A shape as the in-game editor reads it (sb_editor_load_json takes names and has its own defaults): the
     stage's defaults filled in, numbers turned into names. Every other key, and x, y and the corners, stay as
-    they are, so the shape still matches the browser's copy."""
+    they are, so the shape still matches the stage's copy."""
     import stagedoc
     if not isinstance(s, dict):
         return s
@@ -308,8 +263,7 @@ def session_stage(doc):
 
 
 def remember_launch(mu_dir, doc, plan=None):
-    """Keeps the launched stage, for exports from the in-game editor and for the in-game editor to edit its
-    shapes, and takes it out of the layer. Also points Stage Builder sessions (the fork's VS Mode row) at its
+    """Keeps the installed stage, for the in-game editor to edit its shapes, and takes it out of the layer. Also points Stage Builder sessions (the fork's VS Mode row) at its
     host's slot."""
     base = {k: v for k, v in doc.items() if k not in BAKE_KEYS}
     info = bake_info(doc, plan)
@@ -323,69 +277,23 @@ def remember_launch(mu_dir, doc, plan=None):
     return drop_baked(mu_dir, doc)
 
 
-def _status_text(msg):
-    # SisLib (the game's text) drops '+', '[' and ']'; one line.
-    return re.sub(r"[\[\]+\r\n]+", " ", str(msg)).strip()[:150]
-
-
-def export_pending(mu_dir, bake, out_dir):
-    """Bakes a waiting export request. bake(doc, out_dir) -> mu_export.export's result. Returns
-    {"ok", "zip" | "error", "name", "added"} or None when nothing waits."""
-    req_p = path(mu_dir, REQUEST)
-    if not os.path.isfile(req_p):
-        return None
-    layer = read_json(req_p)
-    base = read_json(path(mu_dir, BASE))
-    try:
-        os.remove(req_p)
-    except OSError:
-        pass
-    if not isinstance(layer, dict):
-        res = dict(ok=False, error="the export request is not readable JSON")
-    else:
-        doc = merge(base if isinstance(base, dict) else None, layer)
-        added = {k: len(v) for k, v in new_in(layer, base if isinstance(base, dict) else {}).items()}
-        try:
-            r = bake(doc, out_dir)
-            res = dict(ok=True, zip=os.path.abspath(r["zip"]), name=doc.get("name", "Stage"), added=added,
-                       warnings=r.get("warnings", []))
-        except Exception as e:  # noqa: BLE001 - every failure goes back to the game
-            res = dict(ok=False, error=str(e) or e.__class__.__name__, name=doc.get("name", "Stage"))
-    line = f"ok {res['zip']}" if res["ok"] else f"error {_status_text(res['error'])}"
-    os.makedirs(os.path.dirname(req_p), exist_ok=True)
-    with open(path(mu_dir, STATUS), "w", encoding="utf-8") as f:
-        f.write(line + "\n")
-    return res
-
-
 def main(argv=None):
     here = os.path.dirname(os.path.abspath(__file__))
     sys.path.insert(0, here)
     import mu_export
-    ap = argparse.ArgumentParser(description="The native in-game editor's shapes and exports")
-    ap.add_argument("cmd", choices=("show", "export"))
+    ap = argparse.ArgumentParser(description="The native in-game editor's shapes")
+    ap.add_argument("cmd", choices=("show",))
     ap.add_argument("--melee", default=os.environ.get("MELEE_UNLOCKED"), required=os.environ.get("MELEE_UNLOCKED") is None,
                     help="Melee Unlocked install folder or game binary ($MELEE_UNLOCKED)")
-    ap.add_argument("--iso", default=os.environ.get("MELEE_ISO"), help="Melee NTSC 1.02 ISO, for export ($MELEE_ISO)")
-    ap.add_argument("-o", "--out", default="exported")
     a = ap.parse_args(argv)
     mu_dir = mu_dir_of(mu_export.resolve_melee_exe(a.melee))
-    if a.cmd == "show":
-        layer = read_layer(mu_dir)
-        if layer is None:
-            print(f"no in-game stage at {path(mu_dir, INGAME)}")
-            return 1
-        json.dump({k: layer.get(k, []) for k in PLACED}, sys.stdout, indent=2)
-        print()
-        return 0
-    if not a.iso:
-        ap.error("export needs --iso")
-    res = export_pending(mu_dir, lambda d, o: mu_export.export(d, o, iso_path=a.iso, native=True), a.out)
-    if res is None:
-        print(f"no export request at {path(mu_dir, REQUEST)}")
+    layer = read_layer(mu_dir)
+    if layer is None:
+        print(f"no in-game stage at {path(mu_dir, INGAME)}")
         return 1
-    print(f"exported {res['zip']}" if res["ok"] else f"error: {res['error']}")
-    return 0 if res["ok"] else 1
+    json.dump({k: layer.get(k, []) for k in PLACED}, sys.stdout, indent=2)
+    print()
+    return 0
 
 
 if __name__ == "__main__":

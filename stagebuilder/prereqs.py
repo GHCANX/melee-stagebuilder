@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Check, and with your OK install, what Stage Builder needs besides Python: Pillow and .NET 10.
 
-stagebuilder.sh and stagebuilder.bat run this before the editor server (they find or install Python 3.10+
-themselves). It can also be run on its own:
+mu_export.py and the tests need them (hsdtool runs on .NET). Run it on its own:
 
   python3 stagebuilder/prereqs.py          check, and ask before installing anything missing
   python3 stagebuilder/prereqs.py --yes    install what is missing without asking (STAGEBUILDER_YES=1 does the same)
   python3 stagebuilder/prereqs.py --check  only report; exit 1 if something is missing
 
-.NET is needed to run hsdtool. A release download ships hsdtool prebuilt and needs the .NET 10 runtime; a git
-checkout builds it, which needs the .NET 10 SDK. When neither is found, the newest .NET 10 build is downloaded
+.NET is needed to run hsdtool. A git checkout builds it, which needs the .NET 10 SDK (a prebuilt hsdtool only
+needs the .NET 10 runtime). When neither is found, the newest .NET 10 build is downloaded
 from Microsoft (builds.dotnet.microsoft.com, checked against the SHA-512 in Microsoft's release list) and
 unpacked into ~/.dotnet: no administrator rights, nothing outside that folder changes. Pillow is installed
 with pip (--user), or from the system's package manager where pip refuses (PEP 668).

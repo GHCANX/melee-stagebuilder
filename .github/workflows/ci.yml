@@ -40,60 +40,21 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-
       - name: Build hsdtool
         run: dotnet build -c Release hsdtool
 
-      - name: Run test suite (Python, C#, JS, C native module)
+      - name: Run test suite (Python, C#, C native module)
         run: python -m unittest discover -s tests -v
-
-      - name: Launcher finds everything (stagebuilder.sh)
-        if: runner.os != 'Windows'
-        run: ./stagebuilder.sh --help
-
-      - name: Launcher finds everything (stagebuilder.bat)
-        if: runner.os == 'Windows'
-        shell: cmd
-        run: stagebuilder.bat --help
-
-  launcher-bare-debian:
-    # stagebuilder.sh on a system with no Python, Pillow or .NET: it installs Python and Pillow with apt and
-    # downloads the .NET 10 SDK into ~/.dotnet, which then builds and runs hsdtool.
-    runs-on: ubuntu-latest
-    container:
-      image: debian:bookworm-slim
-    steps:
-      - name: Install CA certificates only (as on any desktop)
-        run: apt-get update && apt-get install -y --no-install-recommends ca-certificates
-
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-
-      - name: First run installs the prerequisites
-        env:
-          STAGEBUILDER_YES: "1"
-        run: sh ./stagebuilder.sh --help
-
-      - name: Second run has nothing to install
-        run: sh ./stagebuilder.sh --help </dev/null
-
-      - name: The downloaded SDK builds and runs hsdtool
-        run: python3 -m unittest tests.test_hsdtool tests.test_prereqs -v
 
   test-debian:
     runs-on: ubuntu-latest
     container:
-      image: mcr.microsoft.com/dotnet/sdk:10.0  # Debian 13 (trixie): .NET 10 has no Bookworm image; launcher-bare-debian still covers Bookworm
+      image: mcr.microsoft.com/dotnet/sdk:10.0  # Debian 13 (trixie)
     steps:
-      - name: Install Debian toolchain (Python, Pillow, gcc, Node.js, git)
+      - name: Install Debian toolchain (Python, Pillow, gcc, git)
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends git python3 python3-pil gcc libc6-dev nodejs
+          apt-get install -y --no-install-recommends git python3 python3-pil gcc libc6-dev
 
       - uses: actions/checkout@v7
         with:

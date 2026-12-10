@@ -1,7 +1,8 @@
 # Stage Builder for Melee Unlocked: design notes
 
 This explains why the Stage Builder was rewritten, how a stage is baked, what Melee Unlocked and m-ex offer a stage
-builder, and what has and has not been verified. For setup and usage (`./stagebuilder.sh --iso … --melee … --open`),
+builder, and what has and has not been verified. Players use the Stage Builder through
+[melee-unlocked-stagebuilder](https://github.com/GHCANX/melee-unlocked-stagebuilder); for how this repository feeds it,
 start with the [README](../README.md).
 
 ## Why the console design does not fit Melee Unlocked
@@ -26,25 +27,26 @@ every stage plain data, shaped so that a retail stage's own code drives it.
 ## Pipeline
 
 ```
-editor/index.html ──save──▶ stage.json ──bake.py──▶ plan.json ──hsdtool bake (+ GrNBa.dat from your ISO)──▶ GrNBa.dat
+in-game editor ──Export──▶ stage.json ──bake.py──▶ plan.json ──hsdtool bake (+ GrNBa.dat from your ISO)──▶ GrNBa.dat
                                                                                     └─▶ zip / files pack / preview / m-ex
 ```
 
-- **Editor**: one HTML file. Its geometry follows `bake.py` (outlines, depth order, the line estimate).
+- **Stage**: the StageDoc JSON the in-game editor writes (`ingame_stage.json`, or `stage.json` in a `.sbstage`
+  export), or one written by hand like `examples/`. The in-game editor draws and collides placed shapes the way
+  `bake.py` bakes them (outlines, spike pruning, line types), so a stage looks the same once baked.
 - **`bake.py`**: all the geometry, in Python so it can be tested without game data. It turns each shape into
   a clockwise world-space outline. Caps are ear-clipped. It builds the collision lines and groups in the
   layout `coll_data` needs, and reports what cannot be baked.
 - **`hsdtool bake`** (`hsdtool/Bake.cs`): builds the meshes, materials, prop models, joint animations,
   backgrounds and points with HSDRaw, and writes them into the host file.
 
-**Prerequisites.** `stagebuilder.sh` / `stagebuilder.bat` find Python 3.10+ (or install it with the package
-manager or winget, after asking), then run `stagebuilder/prereqs.py`. It checks Pillow (pip `--user`, then the
-system package where PEP 668 refuses pip) and .NET 10 (LTS, supported to November 2028; `hsdtool` rolls forward to a newer major runtime): the runtime when `hsdtool` is prebuilt and newer than its
-sources (a release bundle), the SDK when it must be built (a git checkout). A missing .NET is the newest 10.0
-archive for this machine from Microsoft's `releases.json`, checked against its SHA-512 and unpacked into
-`~/.dotnet`, so no admin rights and no system-wide change. `mu_export.dotnet()` uses the same search, and skips
-a `dotnet` on `PATH` older than 10. `hsdtool` is built with `InvariantGlobalization`, so that runtime needs
-no ICU.
+**Prerequisites.** Python 3.10+ with Pillow, and .NET 10 (LTS, supported to November 2028; `hsdtool` rolls
+forward to a newer major runtime). `stagebuilder/prereqs.py` checks them and, after asking, installs what is
+missing: Pillow with pip `--user` (the system package where PEP 668 refuses pip), and the SDK (or the runtime, for a
+prebuilt `hsdtool` newer than its sources) as the newest 10.0 archive for this machine from Microsoft's
+`releases.json`, checked against its SHA-512 and unpacked into `~/.dotnet`, so no admin rights and no system-wide
+change. `mu_export.dotnet()` uses the same search, and skips a `dotnet` on `PATH` older than 10. `hsdtool` is built
+with `InvariantGlobalization`, so that runtime needs no ICU.
 
 ## The host: Battlefield (or Final Destination)
 
@@ -134,8 +136,8 @@ budget is the only limit: shapes, props and polygon points are no longer capped 
 | Crumble, bounce, conveyor, breakable | blob | static with a warning; with `--native`, an `SBB2` table run by the native module |
 | Flipper, item spawner objects | blob | left out with a warning; with `--native`, run by the native module |
 | Title card | blob | Mods page shows the name and preview; with `--native`, shown in the match by the native module |
-| Editor | in the match | browser, and in the match with the native module (`--game-dll`; its shapes show in the browser) |
-| Export | memory card, then xdelta | zip, files pack, m-ex descriptor (from the browser, or the in-game stage menu) |
+| Editor | in the match | in the match, with the native module (the fork's VS Mode > Stage Builder) |
+| Export | memory card, then xdelta | `.sbstage` from the in-game stage menu; zip, files pack, m-ex descriptor from `mu_export.py` |
 
 ## Melee Unlocked features this uses
 
@@ -167,7 +169,7 @@ Checked against Melee Unlocked 1.0.67 (December 2026; first written against 1.0.
   binary (`melee_source`, `melee_source_compat` for processors without AVX2). The game binary takes `--iso`
   and `--mod-dir`; `mu_export.py --launch` resolves a launcher path or folder to it.
 - **Booting into a match.** Release builds refuse `--boot-match`, and `--match <stage>:<p1>:<p2>` only replaces
-  the stage and fighters of a VS match started from the menus. So `--launch` and Bake & Launch also set
+  the stage and fighters of a VS match started from the menus. So `mu_export.py --launch` also sets
   `MELEE_TEST_GOTO_MAJOR=120:2` (jump to VS character select), `MELEE_TEST_CSS_CHAR=2` (cursors on Fox) and
   `MELEE_TEST_VS_STAGE=31` or `32` (skip stage select), and pass `--script stagebuilder/boot_match.txt`, which
   presses A for both ports and START, then hands the pads back 30 frames into the match (`@release 30`). The
@@ -186,14 +188,8 @@ Checked against Melee Unlocked 1.0.67 (December 2026; first written against 1.0.
   `src/melee/if/ifnametag.c: patch does not apply`. The install script fixes that one context line in
   `meleevs-native.patch` (`MU_PATCH_FIXES`) before preparing the sources; it does nothing once Melee Unlocked fixes it.
   On a matching build, `--match` attaches the editor.
-  Releases build the library for `TESTED_MU_VERSION` and ship it twice: as a separate download and in the
-  bundle's `game-library/melee_game-muX.Y.Z-linux-x86_64.so`. `serve.py` loads the bundled one by itself
-  when `--game-dll` is not given and the install's version (README.txt) matches the name; otherwise it says
-  the in-game editor is off. Because the library is Melee Unlocked's GPL-3.0 code plus the GPL module, the
-  bundle carries it in its own folder with the GPL text (`LICENSE-GPL-3.0.txt`, copied from the Melee Unlocked
-  checkout it was built from) and `SOURCE.md`, which names the Melee Unlocked and Stage Builder commits; the
-  module and `install_native_module.py` are in the bundle too. It is a separate program in the same archive
-  (GPL-3.0 section 5's aggregate), so the rest of the bundle keeps its PolyForm license.
+  Players get the library with the module built in from the fork's releases; this repository no longer
+  publishes a game library of its own.
   New releases are checked by `.github/workflows/watch-melee-unlocked.yml`. GitHub sends release events only
   to the repository that made the release, so it polls: every hour it compares Melee Unlocked's newest
   `vX.Y.Z` tag with `TESTED_MU_VERSION`. For a newer release, on branch `mu-compat/vX.Y.Z`, it reads
@@ -208,33 +204,27 @@ Checked against Melee Unlocked 1.0.67 (December 2026; first written against 1.0.
   retry one. `scripts/mu_check.sh <melee-unlocked checkout>` also works by hand. None of this replaces the
   in-game check.
   Shapes placed in a match are drawn from a pool baked at the end of the mover map gobj (64 box slots, 112
-  triangle slots, cursor, texture palette, info joint; the editor keeps 256 collision lines for it, so the
-  browser editor's budget is 1,535 minus 256). Findings from the 1.0.57 decomp used by the editor:
+  triangle slots, cursor, texture palette, info joint; the editor keeps 256 collision lines for it, so a
+  stage's own budget is 1,535 minus 256). Findings from the 1.0.57 decomp used by the editor:
   SisLib texts have a render callback that runs before the glyphs with the HUD camera set
   (`hsd_3A76.c`), so the HUD box and button shapes are drawn there; `HSD_SisLib_803A746C` moves a sub-text.
   `itFlipper_Spawn` only reads its joint's world position, and a flipper with `isStageFixed` and no anchor stays
   where it was spawned. The match camera is clamped to `stage_info.cam_info` bounds and depth, and frames every
   active `CmSubject`, so the editor widens the bounds and turns the fighters' subjects off while editing.
 
-  **Between the two editors.** The in-game editor's shapes are a layer over the baked stage, kept in
+  **The in-game layer.** The in-game editor's shapes are a layer over the baked stage, kept in
   `Mods/StageBuilder/ingame_stage.json` in the game folder. While edit mode is open the game writes it whenever
   the stage changes (checked every 20 frames, written to `ingame_stage.json.tmp` and renamed, so it is never
-  read half written), and again when edit mode closes. The bridge server (`serve.py --melee`,
-  `stagebuilder/ingame.py`) reads it, and the browser editor polls `/api/ingame` every 2 s and mirrors it into
-  the stage: what the game placed is added, what it deleted is taken out, a shape it moved is replaced, and a
-  change to anything else (ledges, type, texture, effects) is copied onto the browser's copy, key by key, so a
-  change made in the browser to another key stays. It compares against the layer it last brought in (kept in
-  the browser's local storage), so a shape deleted in the browser is not brought back until the game changes
-  it; such shapes show dashed in cyan with *Add back*. Things match when kind, position, size or corners and
-  turn agree to two decimals (what the game writes). The game library carries
-  `SB_NATIVE_FEATURES:livesave,ledges,export,oneway,editbaked,topbottom`; the bridge looks for it in the `--game-dll` it launches and
-  warns, in its console and the browser's *In-game editor* panel, when a feature is missing.
-  Bake & Launch keeps the launched stage as `Mods/StageBuilder/base_stage.json` and takes everything it bakes
-  off the in-game layer, so nothing is drawn or collided with twice. Close the game before launching again:
-  a game still open writes its whole layer back when edit mode next closes.
-  **Editing the baked stage in a match.** Bake & Launch writes, with the stage in `base_stage.json`, where each
+  read half written), and again when edit mode closes. The game library carries
+  `SB_NATIVE_FEATURES:livesave,ledges,export,oneway,editbaked,topbottom` as plain text, so a library can be told
+  apart from one built before these. `mu_export.py --install` keeps the installed stage as
+  `Mods/StageBuilder/base_stage.json` and takes everything it bakes off the in-game layer (`ingame.drop_baked`),
+  so nothing is drawn or collided with twice. Close the game before installing again: a game still open writes
+  its whole layer back when edit mode next closes. (Until 2026-12 a browser editor mirrored this layer through a
+  local server; it was retired, see git history.)
+  **Editing the baked stage in a match.** `mu_export.py --install` writes, with the stage in `base_stage.json`, where each
   shape was baked (`bake_map`, from `bake.plan`'s `shape_map`: collision group, DObj on map gobj 0's layout joint,
-  mover on map gobj 6), how many static shapes and movers there are, and a `bake_id` for the launch; shapes and
+  mover on map gobj 6), how many static shapes and movers there are, and a `bake_id` for the install; shapes and
   objects are written with names and defaults filled in (`ingame.explicit_shape`), as the in-game editor reads
   them. At match start the native module checks that the loaded stage has that many DObjs and mover joints, then
   puts the baked shapes (tagged `"baked": index`) and objects ahead of the in-game layer's own, so they can be
@@ -243,10 +233,9 @@ Checked against Melee Unlocked 1.0.67 (December 2026; first written against 1.0.
   deleted, its DObj or mover joint and its collision group are hidden (`mpJointHide`, fighters on it dropped) and
   the pool draws the changed one; undo brings the baked one back. The layer file then carries the launch's
   `bake_id` and holds the whole stage (`ingame.is_whole`): Export starts from it (a changed baked shape keeps the
-  keys the game does not write, such as tint), and the next Bake & Launch drops the tags. Shapes the editor cannot
+  keys the game does not write, such as tint), and the next install drops the tags. Shapes the editor cannot
   hold (a polygon with more than 16 corners, more than 64 shapes in all) stay as baked and out of the editor, and
   a `base_stage.json` from another stage turns this off. Props and item points are not editable in the game.
-  The browser editor pairs a tagged shape that moved in the game with its own copy, so its other keys stay.
   **Ledges in a match.** Holding D-Pad Up and pressing X turns the selected shape's ledges on or off (select it
   with A, A again to let go of the grab, keep the cursor on it), on shapes placed in the game and baked shapes alike. The ledge search
   (`mplib.c`, around line 3474) reads `LINE_FLAG_LEDGE` (bit 9) from each floor line's `MapLine.lo_flags`, dynamic
@@ -261,12 +250,9 @@ Checked against Melee Unlocked 1.0.67 (December 2026; first written against 1.0.
   (`sb_apply_one_way`) switches each line of a one-way slot or loop on or off by the kind it was given, and sets
   `LINE_FLAG_PLATFORM` in `lo_flags` (drop-through) for platforms only. Platforms placed in the game used to
   collide on every side; they now match the baked ones. A one-way wedge or polygon drawn with edge bars (no free
-  outline loop) only gets bars for its colliding edges. The browser marks a one-way shape's colliding edges in
-  yellow (floors) or blue (ceilings), with ticks on the side that blocks, and ledge corners in green.
+  outline loop) only gets bars for its colliding edges.
   **Export from the game.** The stage menu's Export row first writes `Mods/StageBuilder/exports/<slug>.sbstage`
-  itself, with no editor server (see *Shareable stages* below), and the HUD title says `Exported <slug>.sbstage`.
-  That is all: the game no longer asks the browser editor's server to bake an export (`stagebuilder/ingame.py`
-  still bakes an `export_request.json` written by hand).
+  itself (see *Shareable stages* below), and the HUD title says `Exported <slug>.sbstage`. Nothing else runs.
 - **m-ex discs.** A disc with `MxDt.dat` is detected as m-ex and plays on both engines. The Source Port loads
   its files and builds a native row for each added stage (`sourceport/game/shim/mu_mex_stage.c`). It matches
   every callback and table word of the row against the retail rows. A row whose words all name retail code
@@ -285,8 +271,8 @@ the menus ends the session.
 - The session stage is the host of the stage the editor saved (`ingame_stage.json`): Battlefield (31) or Final
   Destination (32). Changing the Host row, or loading a shared stage with the other host, saves it and the HUD says
   `Host changes when you restart the session`; the stage file cannot change under a running match. A stage installed
-  in another slot wins: when `Mods/StageBuilder/session_stage.txt` names a stage other than 31 or 32 (Bake & Launch
-  and `mu_export.py --install --slot` write it, `ingame.remember_launch`), the session plays that slot.
+  in another slot wins: when `Mods/StageBuilder/session_stage.txt` names a stage other than 31 or 32 (`mu_export.py
+  --install --slot` writes it, `ingame.remember_launch`), the session plays that slot.
   `mu_export.py --install` also writes `base_stage.json`, so a session opens the installed stage with its shapes
   editable. With neither file, it is Battlefield.
 - **The editor's base stage.** The editor needs the live pool baked into the stage file. So that nobody bakes
@@ -324,9 +310,9 @@ plain Melee Unlocked plays it only in that stage's own slot. The fork plays it i
 
 - The baker marks every stage file with a root symbol `sb_stage_battlefield` or `sb_stage_finaldestination`
   (`hsdtool` `WriteStageMarker`; `hsdtool verify` checks it).
-- `mu_export.py --slot GrOp` (or `"slot": "GrOp"` in the stage, the browser editor's *Stage slot*) installs it as
-  that slot's file: `files/GrOp.dat`, `<Name> (GrOp).dat` in the zip, and Bake & Launch boots into that stage and
-  points sessions at it (`session_stage.txt`). The slots are `bake.SLOTS`: every VS stage but Corneria (its file
+- `mu_export.py --slot GrOp` (or `"slot": "GrOp"` in the stage) installs it as
+  that slot's file: `files/GrOp.dat`, `<Name> (GrOp).dat` in the zip, `--launch` boots into that stage and
+  `--install` points sessions at it (`session_stage.txt`). The slots are `bake.SLOTS`: every VS stage but Corneria (its file
   name has no `.dat`).
 - At a match, the fork's stage table (`ground.c` `mu_stage_data`, `mexstages/stagebuilder_fork/sb_slots.c`) reads
   the slot file's public roots once per run. A marked file gets the host's row (callbacks, map gobjs) with the slot's
@@ -351,7 +337,7 @@ with your stage, so it keeps Nintendo's data and is for your own install only. T
 …` takes it like a stage JSON).
 
 - **From the game:** the stage menu's Export row writes `Mods/StageBuilder/exports/<slug>.sbstage` by itself
-  (`sb_editor_export_sbstage`, a stored zip), so it works without the editor server. The file is named after the
+  (`sb_editor_export_sbstage`, a stored zip). The file is named after the
   stage when the player gave it a name (the Name row; exporting again replaces it), otherwise after the time
   (`<yyyy>_<mm>_<dd>_<hh>_<mm>_<slug>.sbstage`, never replacing an earlier one).
 - **Into the game:** put `.sbstage` files in `Mods/StageBuilder/imports/`. The stage menu's third page, *Load
@@ -429,18 +415,14 @@ Done here, with no game data:
   plan (`hsdtool verify`): collision arrays and links, the mover joint layout and links, `anim_loops`, the
   lights kept on gobj 6, the points and their count field, and the music. It also checks the zip, files pack,
   m-ex output and `--install`.
-- `tests/test_ingame.py`: the in-game layer's shapes (boxes included) as the browser sees them, with the
-  browser's matching checked against `ingame.py` in node; merging into the stage; a launch taking baked shapes
-  off the layer; the layer file staying readable by the in-game editor; export requests baked and answered;
-  the server's `/api/ingame` and launch routes (and a half-written layer); the browser mirroring what the game adds,
-  moves, deletes and changes, and a launch deleting nothing; the game library's feature check. `tests/test_prereqs.py`: the .NET check and download choice,
-  archive path checks, and the bundled game library lookup. `tests/test_native_module.py` covers ledges (D-Pad Up and X turning them on
+- `tests/test_ingame.py`: what the in-game layer adds to a stage (boxes included); merging into the stage; an
+  install taking baked shapes off the layer and letting the game edit them; the layer file staying readable by
+  the in-game editor. `tests/test_prereqs.py`: the .NET check and download choice and archive path checks.
+  `tests/test_native_module.py` covers ledges (D-Pad Up and X turning them on
   and off again, the HUD layer, ledge bits on the pool's slots and loops, floors kept whole), one-way shapes (X cycling
   all five types, JSON round trip, which lines each slot and loop collide on, edge bars for colliding edges
   only, ledges on every solid type and the from-below ledge stubs) and the stage menu's Export row.
   `tests/test_bake.py` covers one-way and top-and-bottom lines for shapes, slabs and movers, and their ledges.
-- The editor was driven headless in Chromium: shapes and a polygon added, play mode, save. There were no
-  console errors, and the saved JSON baked.
 
 **In game:** exported stages have been launched in Melee Unlocked on Linux with `--mod-dir`, and the native
 in-game editor (`--game-dll`) was checked in matches on 1.0.57. A full in-game pass on 1.0.62 is still pending,

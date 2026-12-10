@@ -98,7 +98,7 @@ class HsdtoolRoundTrip(unittest.TestCase):
                 self.assertTrue(all(parts), parts)
 
     def test_cli_install_remembers_stage(self):
-        """mu_export.py --install, as Bake & Launch: the in-game editor gets the stage (base_stage.json), so its Export
+        """mu_export.py --install: the in-game editor gets the stage (base_stage.json), so its Export
         holds this stage and not the editor's default, and Stage Builder sessions play its slot."""
         mu = os.path.join(self.tmp, "mu_cli")
         os.makedirs(mu)
@@ -169,52 +169,8 @@ class HsdtoolRoundTrip(unittest.TestCase):
                              capture_output=True, text=True)
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
 
-    def test_bridge_server_bake(self):
-        import json
-        import threading
-        import urllib.request
-        from http.server import ThreadingHTTPServer
-        import serve
-
-        out_dir = os.path.join(self.tmp, "out_srv")
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), serve.make_handler(host_dat=self.base, out_dir=out_dir))
-        port = srv.server_address[1]
-        th = threading.Thread(target=srv.serve_forever, daemon=True)
-        th.start()
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status") as resp:
-                st = json.loads(resp.read().decode("utf-8"))
-            self.assertTrue(st["ok"] and st["has_iso"])
-
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/stages") as resp:
-                lib = json.loads(resp.read().decode("utf-8"))
-            self.assertIn("starter.json", lib["examples"])
-
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/stage?name=starter.json") as resp:
-                st_doc = json.loads(resp.read().decode("utf-8"))
-            self.assertIn("shapes", st_doc)
-
-            payload = json.dumps({
-                "doc": {"name": "Bridge Stage", "shapes": [{"kind": "box", "x": 0, "y": -15, "w": 140, "h": 30}]},
-                "native": False,
-            }).encode("utf-8")
-            req = urllib.request.Request(f"http://127.0.0.1:{port}/api/bake", data=payload,
-                                         headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req) as resp:
-                res = json.loads(resp.read().decode("utf-8"))
-            self.assertTrue(res["ok"])
-            self.assertEqual(res["slug"], "bridge_stage")
-            self.assertTrue(os.path.exists(res["zip"]))
-
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/download?slug=bridge_stage") as resp:
-                zip_bytes = resp.read()
-            self.assertTrue(zip_bytes.startswith(b"PK"))
-        finally:
-            srv.shutdown()
-            srv.server_close()
-
     def test_old_plan_format_is_a_clear_error(self):
-        """A plan from an older bake.py (a stale editor server) must fail with a message, not an unhandled
+        """A plan from an older or newer bake.py must fail with a message, not an unhandled
         exception (SIGABRT on Linux)."""
         import bake
         self.assertIn(bake.PLAN_FORMAT, open(os.path.join(mu_export.HSDTOOL_DIR, "Bake.cs")).read())
@@ -225,7 +181,7 @@ class HsdtoolRoundTrip(unittest.TestCase):
                               os.path.join(self.tmp, "old.dat")], capture_output=True, text=True)
         self.assertEqual(res.returncode, 1, res.stderr)
         self.assertIn("hsdtool: the plan is mu-stage-plan/1", res.stderr)
-        with self.assertRaisesRegex(RuntimeError, "restart it and bake again"):
+        with self.assertRaisesRegex(RuntimeError, "rebuild hsdtool"):
             mu_export.hsdtool("bake", self.base, plan_path, os.path.join(self.tmp, "old.dat"))
 
     def test_base_overlay(self):
