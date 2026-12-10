@@ -5,6 +5,7 @@
 
 The C# side has its own round trip on a synthetic host file: tests/test_hsdtool.py (needs the .NET 10 SDK)."""
 import glob
+import math
 import json
 import os
 import sys
@@ -229,6 +230,43 @@ class CollisionLayout(unittest.TestCase):
         self.assertEqual(plat["prop"], bake.P_DROP | bake.P_FLOOR_ONLY)
         self.assertEqual(len(plan["static"]), 1)
         self.check_layout(plan)
+
+    def test_swing_and_pendulum(self):
+        """A swing bakes as a looping animation about a pivot above it, with its rope; a pendulum needs the native
+        module (static at rest without it); both round-trip through the binary layout and reject bad numbers."""
+        shapes = [dict(kind="box", x=0, y=-10, w=100, h=20),
+                  dict(kind="slab", solidity="platform", x=-30, y=40, w=30, h=4,
+                       behaviour=dict(type="swing", angle=30, length=50, period=200)),
+                  dict(kind="circle", x=30, y=38, w=20, h=20, behaviour=dict(type="pendulum", angle=-20))]
+        plan, warn = bake.plan(doc(shapes=shapes))
+        self.assertEqual(len(plan["movers"]), 1)
+        mv = plan["movers"][0]
+        self.assertEqual(mv["pivot"], [-30.0, 90.0])
+        self.assertEqual(mv["anim"]["type"], "swing")
+        self.assertEqual(mv["anim"]["period"], 200)
+        self.assertAlmostEqual(mv["anim"]["angle"], math.radians(30))
+        self.assertEqual(len(mv["meshes"]), 2)  # the rope, then the slab
+        self.assertEqual(mv["meshes"][0]["texture"], bake.ROPE_TEXTURE)
+        code = [w for w in warn if "needs stage code" in w]
+        self.assertEqual(len(code), 1)
+        self.assertIn("'pendulum'", code[0])
+        plan_n, warn_n = bake.plan(doc(shapes=shapes), native=True)
+        self.assertEqual([w for w in warn_n if "needs stage code" in w], [])
+        self.assertEqual(plan_n["stats"]["native_behaviours"], 0)  # drawn live by the module, not from the table
+        self.assertEqual(len(plan_n["static"]), 2)  # floor, pendulum at rest
+        defaults, _ = bake.plan(doc(shapes=[dict(kind="box", x=0, y=0, w=10, h=10, behaviour="swing")]))
+        self.assertEqual(defaults["movers"][0]["pivot"], [0.0, 40.0])
+        self.assertEqual(defaults["movers"][0]["anim"]["period"], 180)
+        self.assertAlmostEqual(defaults["movers"][0]["anim"]["angle"], math.radians(45))
+
+        d = doc(shapes=shapes)
+        back = stagedoc.unpack(stagedoc.pack(d))
+        self.assertEqual(back["shapes"][1]["behaviour"], dict(type="swing", period=200, angle=30.0, length=50.0))
+        self.assertEqual(back["shapes"][2]["behaviour"], dict(type="pendulum", angle=-20.0, length=0.0))
+        for bad in (dict(type="swing", angle=200), dict(type="pendulum", length=301), dict(type="pendulum", angle="nan"),
+                    dict(type="swing", length=-1)):
+            with self.subTest(bad=bad), self.assertRaises((stagedoc.DocError, ValueError)):
+                bake.plan(doc(shapes=[dict(kind="box", x=0, y=0, w=10, h=10, behaviour=bad)]))
 
     def test_code_behaviours_warn(self):
         plan, warn = bake.plan(load(os.path.join(REPO, "examples", "behaviours.json")))

@@ -19,6 +19,9 @@ static float read_bef32(const uint8_t* p) {
     return f;
 }
 
+#define SB_PI 3.14159265f
+#define SB_PEND_NO_OWNER 0xFFu
+
 static float clampf_nan(float v, float lo, float hi) {
     if (!(v == v)) return 0.0f;
     if (v < lo) return lo;
@@ -88,6 +91,12 @@ int sb_load_table(SbStageState* st, const uint8_t* data, uint32_t len) {
         bs->timer = 0;
         bs->cooldown = 0;
         bs->fall_y = 0.0f;
+        if (bs->desc.kind == SB_BH_PENDULUM) {
+            /* starting angle, degrees: anything outside one turn (or not a number) starts it hanging */
+            float a0 = clampf_nan(bs->desc.param_a, -180.0f, 180.0f);
+            bs->theta = a0 * (SB_PI / 180.0f);
+        }
+        bs->owner = SB_PEND_NO_OWNER;
     }
 
     uint32_t obj_base = SB_BEHAV_HEADER_SIZE + (uint32_t)nbh * SB_BEHAV_ENTRY_SIZE;
@@ -142,6 +151,189 @@ static bool shape_clear_of_fighters(const SbBehaviourDesc* d, const SbFighterSna
     return true;
 }
 
+
+/* ---- Pendulum (Pendulum Pit's physics) ---- */
+
+static float pend_length(const SbBehaviourDesc* d) {
+    return sb_hang_length(SB_BH_PENDULUM, d->param_b);
+}
+
+/* Ball radius: half the shape's larger side, within reason. */
+static float pend_radius(const SbBehaviourDesc* d) {
+    float w = clampf_nan(d->w, 0.0f, 400.0f), h = clampf_nan(d->h, 0.0f, 400.0f);
+    float r = (w > h ? w : h) * 0.5f;
+    return r < 1.0f ? 1.0f : r;
+}
+
+void sb_pendulum_pivot(const SbBehaviourDesc* d, float* px, float* py) {
+    *px = clampf_nan(d->x, -20000.0f, 20000.0f);
+    *py = clampf_nan(d->y, -20000.0f, 20000.0f) + pend_length(d);
+}
+
+static void pend_ball(const SbBehaviourState* bs, float* bx, float* by) {
+    float px, py, L = pend_length(&bs->desc);
+    sb_pendulum_pivot(&bs->desc, &px, &py);
+    *bx = px + L * sinf(bs->theta);
+    *by = py - L * cosf(bs->theta);
+}
+
+static float pend_speed(const SbBehaviourState* bs) {
+    return fabsf(bs->omega * pend_length(&bs->desc));
+}
+
+static bool pend_dangerous(const SbBehaviourState* bs) {
+    return bs->hitstop == 0u && pend_speed(bs) >= SB_PEND_MIN_SPEED;
+}
+
+static float pend_contact_damage(const SbBehaviourState* bs) {
+    return SB_PEND_DMG_BASE + (pend_speed(bs) - SB_PEND_MIN_SPEED) * SB_PEND_DMG_PER_SPEED;
+}
+
+/* Squared distance from (px, py) to the segment a-b; the closest point in *cx, *cy. */
+static float seg_dist2(float px, float py, float ax, float ay, float bx, float by, float* cx, float* cy) {
+    float ux = bx - ax, uy = by - ay, uu = ux * ux + uy * uy, k = 0.0f;
+    if (uu > 0.0f) {
+        k = ((px - ax) * ux + (py - ay) * uy) / uu;
+        if (k < 0.0f) k = 0.0f;
+        if (k > 1.0f) k = 1.0f;
+    }
+    *cx = ax + ux * k;
+    *cy = ay + uy * k;
+    float dx = px - *cx, dy = py - *cy;
+    return dx * dx + dy * dy;
+}
+
+static int32_t lag_frames(float lag_damage) {
+    return (int32_t)(lag_damage * SB_PEND_LAG_MUL + SB_PEND_LAG_ADD);
+}
+
+static void step_pendulum(SbBehaviourState* bs, const SbFighterSnapshot* fighters, uint32_t fighter_count,
+                          const SbHostOps* ops, void* ctx) {
+    float L = pend_length(&bs->desc), r = pend_radius(&bs->desc);
+    float bx, by;
+    pend_ball(bs, &bx, &by);
+    float s = sinf(bs->theta), c = cosf(bs->theta);
+    for (uint32_t i = 0; i < SB_PEND_SLOTS; i++) if (bs->hurt_cd[i]) bs->hurt_cd[i]--;
+
+    for (uint32_t f = 0; f < fighter_count; f++) {
+        const SbFighterSnapshot* ft = &fighters[f];
+        uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+        if (bs->hit_cd[slot]) { bs->hit_cd[slot]--; continue; }
+
+        /* A fast ball reaching a raised shield bounces off it (checked a frame of travel early, so the block lands
+         * before the ball can touch the body inside the bubble). */
+        if (pend_dangerous(bs) && ft->port != bs->owner && ft->shield) {
+            float sx = ft->shield_x - bx, sy = ft->shield_y - by;
+            float reach = clampf_nan(ft->shield_r, 0.0f, 100.0f) + r + pend_speed(bs);
+            if (sx * sx + sy * sy <= reach * reach) {
+                float dmg = pend_contact_damage(bs);
+                int32_t idmg = (int32_t)dmg;
+                if (idmg < 1) idmg = 1;
+                bs->omega = -bs->omega * SB_PEND_SHIELD_REST;
+                bs->pending_w = 0.0f;
+                int32_t lag = lag_frames(dmg);
+                if (lag > 255) lag = 255;
+                if (lag > (int32_t)bs->hitstop) bs->hitstop = (uint8_t)lag;
+                bs->hit_cd[slot] = SB_PEND_COOLDOWN;
+                float d = sqrtf(sx * sx + sy * sy), ex = bx, ey = by;
+                if (d > 0.0f) { ex = bx + sx * r / d; ey = by + sy * r / d; }
+                if (ops && ops->shield_hit) ops->shield_hit(ctx, ft->gobj, idmg, ft->x > bx ? -1.0f : 1.0f, ex, ey);
+                continue;
+            }
+        }
+
+        uint8_t nh = ft->hitbox_count > SB_MAX_HITBOXES ? (uint8_t)SB_MAX_HITBOXES : ft->hitbox_count;
+        for (uint8_t h = 0; h < nh; h++) {
+            const SbHitboxSnapshot* hb = &ft->hitboxes[h];
+            float rr = clampf_nan(hb->radius, 0.0f, 200.0f) + r;
+            float qx, qy;
+            if (seg_dist2(bx, by, hb->prev_x, hb->prev_y, hb->x, hb->y, &qx, &qy) > rr * rr) continue;
+            /* Pushed away from the attacker along the hit's angle (from the left it goes right). */
+            float away = bx >= ft->x ? 1.0f : -1.0f;
+            float a = (hb->angle == 361 ? SB_PEND_ANGLE_361 : clampf_nan((float)hb->angle, -360.0f, 360.0f))
+                      * (SB_PI / 180.0f);
+            float vx = cosf(a) * away, vy = sinf(a);
+            float dmg = clampf_nan(hb->damage, 0.0f, 999.0f);
+            float strength = dmg + clampf_nan((float)hb->bkb, 0.0f, 999.0f) * SB_PEND_BKB_SCALE
+                                 + clampf_nan((float)hb->kbg, 0.0f, 999.0f) * SB_PEND_KBG_SCALE;
+            bs->pending_w += (vx * c + vy * s) * strength * SB_PEND_IMPULSE / L; /* tangent of rising theta */
+            float ldmg = dmg * SB_PEND_LAG_DMG_MUL;
+            int32_t idmg = (int32_t)ldmg;
+            if (idmg < 1) idmg = 1;
+            int32_t lag = lag_frames(ldmg);
+            if (lag > 255) lag = 255;
+            if (lag > (int32_t)bs->hitstop) bs->hitstop = (uint8_t)lag;
+            bs->hit_cd[slot] = SB_PEND_COOLDOWN;
+            bs->owner = ft->port;
+            if (ops && ops->attacker_hit) ops->attacker_hit(ctx, ft->gobj, hb->index, idmg);
+            break;
+        }
+    }
+
+    /* Rigid pendulum (full loops allowed), frozen during hitstop. A hit against the swing reverses it at full
+     * strength instead of only cancelling it; one with the swing adds to it. */
+    float max_w = SB_PEND_MAX_SPEED / L;
+    if (bs->hitstop) {
+        bs->hitstop--;
+        if (bs->hitstop == 0u && bs->pending_w != 0.0f) {
+            if ((bs->pending_w > 0.0f) != (bs->omega > 0.0f)) bs->omega = bs->pending_w;
+            else bs->omega += bs->pending_w;
+            bs->pending_w = 0.0f;
+        }
+        bs->pending_w = clampf_nan(bs->pending_w, -4.0f * max_w, 4.0f * max_w);
+    } else {
+        bs->omega += bs->pending_w;
+        bs->pending_w = 0.0f;
+        bs->omega -= SB_PEND_GRAVITY / L * s;
+        bs->omega *= SB_PEND_DAMP;
+        bs->omega = clampf_nan(bs->omega, -max_w, max_w);
+        bs->theta += bs->omega;
+        if (bs->theta > SB_PI) bs->theta -= 2.0f * SB_PI;
+        if (bs->theta < -SB_PI) bs->theta += 2.0f * SB_PI;
+    }
+    bs->theta = clampf_nan(bs->theta, -SB_PI, SB_PI);
+    if (ops && ops->set_joint_rotation && bs->desc.jobj_idx != SB_NO_INDEX) {
+        float px, py;
+        sb_pendulum_pivot(&bs->desc, &px, &py);
+        ops->set_joint_rotation(ctx, bs->desc.jobj_idx, px, py, bs->theta);
+    }
+}
+
+bool sb_pendulum_contact(SbStageState* st, uint8_t slot, uint8_t port, bool shield, float facing,
+                         const SbHurtCapsule* caps, uint32_t cap_count, SbStageHit* out) {
+    if (!st || !out || !caps) return false;
+    if (slot >= SB_PEND_SLOTS) slot = (uint8_t)(SB_PEND_SLOTS - 1u);
+    if (cap_count > 32u) cap_count = 32u;
+    uint16_t n = st->behav_count > SB_MAX_BEHAVIOURS ? (uint16_t)SB_MAX_BEHAVIOURS : st->behav_count;
+    for (uint16_t i = 0; i < n; i++) {
+        SbBehaviourState* bs = &st->behaviours[i];
+        if (bs->desc.kind != SB_BH_PENDULUM || !pend_dangerous(bs)) continue;
+        if (port == bs->owner || bs->hurt_cd[slot] || shield) continue; /* the owner (and their Nana) is immune */
+        float bx, by, r = pend_radius(&bs->desc);
+        pend_ball(bs, &bx, &by);
+        for (uint32_t k = 0; k < cap_count; k++) {
+            const SbHurtCapsule* hc = &caps[k];
+            float cx, cy, rr = r + clampf_nan(hc->radius, 0.0f, 100.0f);
+            if (seg_dist2(bx, by, hc->ax, hc->ay, hc->bx, hc->by, &cx, &cy) > rr * rr) continue;
+            /* Launched from the ball's centre through the contact point. A stage hit takes its horizontal
+             * direction from the victim's facing (launched backwards), so mirror it for right-facing victims. */
+            float deg = atan2f(cy - by, cx - bx) * (180.0f / SB_PI);
+            if (!(deg == deg)) deg = 90.0f;
+            if (facing > 0.0f) deg = 180.0f - deg;
+            if (deg < 0.0f) deg += 360.0f;
+            if (deg >= 360.0f) deg -= 360.0f;
+            float extra = pend_speed(bs) - SB_PEND_MIN_SPEED;
+            out->angle = (int32_t)(deg + 0.5f);
+            out->damage = (int32_t)pend_contact_damage(bs);
+            out->kbg = (int32_t)(SB_PEND_KBG_BASE + extra * SB_PEND_KBG_PER_SPEED);
+            out->wdsk = (int32_t)(SB_PEND_WDSK_BASE + extra * SB_PEND_WDSK_PER_SPEED);
+            bs->hurt_cd[slot] = SB_PEND_COOLDOWN;
+            return true;
+        }
+    }
+    return false;
+}
+
 static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters, uint32_t fighter_count,
                             const SbHostOps* ops, void* ctx) {
     bool stood[SB_MAX_BEHAVIOURS];
@@ -175,11 +367,15 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
         }
     }
 
-    /* 2. Crumble & breakable timers, shake/fall offsets, and fighter-safe regrow. */
+    /* 2. Crumble & breakable timers, shake/fall offsets, and fighter-safe regrow; pendulums. */
     for (uint16_t i = 0; i < st->behav_count; i++) {
         SbBehaviourState* bs = &st->behaviours[i];
         if (bs->cooldown > 0) bs->cooldown--;
         uint8_t ty = bs->desc.kind;
+        if (ty == SB_BH_PENDULUM) {
+            step_pendulum(bs, fighters, fighter_count, ops, ctx);
+            continue;
+        }
         if (ty != SB_BH_CRUMBLE && ty != SB_BH_BREAKABLE) continue;
         uint16_t regrow = (ty == SB_BH_BREAKABLE && bs->desc.period) ? bs->desc.period : SB_REGROW_FRAMES;
 

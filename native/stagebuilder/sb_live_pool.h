@@ -55,6 +55,7 @@ typedef struct SbPoolLive {
     float    offset[SB_ED_MAX_SHAPES][2];  /* per-shape x, y offset */
     uint8_t  outlines;                     /* outline collision loops the host has (0: edge bars only) */
     uint8_t  outline_verts;                /* corners per outline loop (at most SB_POOL_MAX_OUTLINE_VERTS) */
+    float    angle[SB_ED_MAX_SHAPES];      /* pendulum shapes: radians turned about the pivot (counter-clockwise) */
 } SbPoolLive;
 
 #define SB_POOL_MAX_OUTLINE_VERTS 32u
@@ -62,7 +63,9 @@ typedef struct SbPoolLive {
 #define SB_POOL_EDIT_TEXTURE 9u     /* checker: polygon drafts and corner markers */
 #define SB_POOL_FLIPPER_TEXTURE 5u  /* metal: flipper markers while editing */
 #define SB_POOL_ITEM_TEXTURE 7u     /* lava: item spawner markers while editing */
-#define SB_POOL_OBJECT_MARKER 8.0f  /* marker half-size, matching the editor's 10-unit grab box */
+#define SB_POOL_OBJECT_MARKER 8.0f
+#define SB_POOL_ROPE_TEXTURE 4u     /* wood: the rope of a swing or pendulum, from its pivot to its centre */
+#define SB_POOL_ROPE_WIDTH 1.5f  /* marker half-size, matching the editor's 10-unit grab box */
 
 /* Box slots only (no fills): kept for hosts without triangle slots. */
 SB_API uint16_t sb_live_pool_sync(const SbEditor* ed, uint16_t pool_capacity,

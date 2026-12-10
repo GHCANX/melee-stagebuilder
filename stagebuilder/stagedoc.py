@@ -51,11 +51,13 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
                  +10 rot s16 (1/65536 turn, counter-clockwise), +12 2 reserved
   0x870  576   behaviours[48] (Phase 5; one per shape slot, 12 bytes each; all zero = none, so docs from
                before Phase 5 load unchanged):
-                 +00 type u8      BEHAVIOURS: 0 none, 1 move, 2 spin, 3 crumble, 4 bounce, 5 conveyor
+                 +00 type u8      BEHAVIOURS: 0 none, 1 move, 2 spin, 3 crumble, 4 bounce, 5 conveyor,
+                                  6 breakable, 7 swing, 8 pendulum
                  +01 flags u8     bit0 spin clockwise
                  +02 period u16   frames per cycle (move, spin; 0 = 240 / 360)
-                 +04 a f32        move: dx; bounce: launch speed (0 = 4.5); conveyor: speed (+ = along +x)
-                 +08 b f32        move: dy
+                 +04 a f32        move: dx; bounce: launch speed (0 = 4.5); conveyor: speed (+ = along +x);
+                                  swing: angle either way (degrees, 0 = 45); pendulum: starting angle (degrees)
+                 +08 b f32        move: dy; swing, pendulum: length (centre to pivot; 0 = 40 / 58)
   0xAB0  352   polygons[8], 44 bytes each (a shape of kind 4 "polygon" names entry (flags >> 4) & 7):
                  +00 n u8         points (3..10), +01 3 reserved
                  +04 v[10][2] s16 points around the shape's centre, 16384 = w (x) or h (y); unrotated
@@ -70,7 +72,11 @@ JSON form (what humans edit): see examples/demo.json. A shape may carry "behavio
 "period"} | {"type": "spin", "period", "clockwise"} | {"type": "crumble"} | {"type": "bounce", "power"} |
 {"type": "conveyor", "speed"} (examples/behaviours.json). A "polygon" shape takes "points": 3..10 [x, y] in world
 units around its "x", "y" (before "rot"); w and h come from them (at most 8 polygons; edges must not cross).
-"breakable" behaviour: {"type": "breakable", "period"} (frames until it returns; 0 = 240). "objects": up to 12
+"breakable" behaviour: {"type": "breakable", "period"} (frames until it returns; 0 = 240). A "swing" shape
+{"type": "swing", "angle", "length", "period"} hangs from a pivot "length" units straight above its centre and swings
+"angle" degrees either way each "period" frames (defaults 45, 40, 180). A "pendulum" shape {"type": "pendulum",
+"angle", "length"} hangs the same way (length default 58) and starts "angle" degrees out: attacks push it round and,
+once it moves fast enough, it hits fighters (Pendulum Pit's physics; needs the native module). "objects": up to 12
 {"kind": "flipper", "x", "y"} or {"kind": "item", "item": ITEMS name or index, "respawn": seconds, "x", "y"}. Shapes take "kind"/"solidity"/"texture" by
 name or number, "rot" in degrees, "tint" as [r, g, b] or "#rrggbb", "ledges"/"mirror" booleans, "depth"
 (units, multiple of 5, 5..500, default 20) and "z" (units, multiple of 5, -200..200; + = in front).
@@ -116,7 +122,9 @@ MUSIC = ["mutecity", "battlefield", "finaldestination", "fountain", "yoshistory"
 LIGHTS = dict(day=[255, 255, 255], morning=[255, 236, 200], dusk=[255, 170, 125], night=[100, 118, 190],
               cave=[150, 138, 120], ice=[185, 220, 255], toxic=[160, 240, 135], inferno=[255, 120, 90])
 FLAG_LEDGES, FLAG_MIRROR = 1, 2
-BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakable"]
+BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum"]
+HANG_BEHAVIOURS = (7, 8)   # swing, pendulum: "angle" (degrees) in a, "length" in b
+MAX_HANG_LENGTH = 300.0    # gr_stagebuilder.h SB_PEND_MAX_LENGTH
 OBJ_OFF, OBJ_SIZE, MAX_OBJ = 0xC10, 12, 12
 OBJ_KINDS = ["flipper", "item"]
 # Common items an item spawner can make (ItemKind 0..0x22, builder.c S_IT*)
@@ -195,6 +203,12 @@ def _behaviour(v, what):
         a = float(v.get("power", 0))
     elif ty == 5:
         a = float(v.get("speed", 0))
+    elif ty in HANG_BEHAVIOURS:
+        a, b = float(v.get("angle", 0)), float(v.get("length", 0))
+        if not (math.isfinite(a) and -180.0 <= a <= 180.0):
+            raise DocError(f"{what}: angle -180..180 degrees")
+        if not (math.isfinite(b) and 0.0 <= b <= MAX_HANG_LENGTH):
+            raise DocError(f"{what}: length 0..{MAX_HANG_LENGTH:g} units (0 = default)")
     if not (math.isfinite(a) and math.isfinite(b)) or abs(a) > 2000 or abs(b) > 2000:
         raise DocError(f"{what}: values out of range")
     return (ty, flags, period, a, b)
@@ -429,6 +443,8 @@ def unpack(b):
                 bh["power"] = round(ba, 4)
             elif ty == 5:
                 bh["speed"] = round(ba, 4)
+            elif ty in HANG_BEHAVIOURS:
+                bh["angle"], bh["length"] = round(ba, 4), round(bb, 4)
             s["behaviour"] = bh
         d["shapes"].append(s)
     for i in range(nprop):

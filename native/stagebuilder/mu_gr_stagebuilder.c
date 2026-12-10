@@ -21,6 +21,7 @@
 #include <melee/cm/types.h>
 #include <melee/ft/fighter.h>
 #include <melee/ft/ft_081B.h>
+#include <melee/ft/ftdevice.h>
 #include <melee/ft/ftlib.h>
 #include <melee/ft/kinds/ftCommon/ftCo_Fall.h>
 #include <melee/gr/ground.h>
@@ -34,6 +35,10 @@
 #include <melee/it/item.h>
 #include <melee/it/kinds/itflipper.h>
 #include <melee/it/types.h>
+#include <melee/lb/lb_00B0.h>
+#include <melee/lb/lbaudio_ax.h>
+#include <melee/lb/lbcollision.h>
+#include <melee/ef/efsync.h>
 #include <melee/mp/mplib.h>
 #include <melee/mp/types.h>
 #include <sysdolphin/baselib/controller.h>
@@ -247,6 +252,52 @@ static void host_apply_conveyor(void* ctx, void* fighter_gobj, float dx, float d
     Fighter* fp = GET_FIGHTER(fg);
     fp->cur_pos.x += dx;
     fp->cur_pos.y += dy;
+}
+
+/* Pendulum: a shape placed in the editor turns in the live pool (SbPoolLive.angle). A baked pendulum is never
+ * drawn as baked (sb_editor_shape_pristine), so only shape keys come here. */
+static void host_set_joint_rotation(void* ctx, uint16_t jobj_idx, float px, float py, float theta) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    (void)px;
+    (void)py;
+    if (!SB_ED_IS_SHAPE_KEY(jobj_idx)) return;
+    uint16_t i = (uint16_t)(jobj_idx & 0x7FFFu);
+    if (i < SB_ED_MAX_SHAPES) rc->live.angle[i] = theta;
+}
+
+/* A fighter's hitbox hit a stage object: hitlag as for a hit on an item (the game's own end-of-frame path) and the
+ * hitbox's own hit sound (Pendulum Pit's physics.c). */
+static void host_attacker_hit(void* ctx, void* fighter_gobj, uint8_t hitbox, int32_t lag_damage) {
+    (void)ctx;
+    HSD_GObj* fg = (HSD_GObj*)fighter_gobj;
+    if (!fg) return;
+    Fighter* fp = GET_FIGHTER(fg);
+    if (!fp) return;
+    if (lag_damage > fp->dmg.x1924) {
+        fp->dmg.x1924 = lag_damage;
+        fp->dmg.x1928 = 0.0f;
+    }
+    if (hitbox < SB_MAX_HITBOXES) lbColl_80005BB0(&fp->x914[hitbox], -1);
+}
+
+/* A stage object hit a raised shield: the game's "shield hit by a non-fighter" path, as for items (ftcoll.c):
+ * shield damage, shieldstun and pushback away from the object, a spark and a hit sound by strength. */
+static void host_shield_hit(void* ctx, void* fighter_gobj, int32_t damage, float push_dir, float x, float y) {
+    (void)ctx;
+    HSD_GObj* fg = (HSD_GObj*)fighter_gobj;
+    if (!fg) return;
+    Fighter* fp = GET_FIGHTER(fg);
+    if (!fp) return;
+    fp->x19A0_shieldDamageTaken += damage;
+    fp->x19BC_shieldDamageTaken3 = 6; /* not a player */
+    if (damage > fp->x19A4) {
+        fp->x19A4 = damage;
+        fp->specialn_facing_dir = push_dir;
+        fp->x19B0 = 0;
+    }
+    Vec3 pos = { x, y, 0.0f };
+    efSync_Spawn(0x41C, NULL, &pos);
+    lbAudioAx_800237A8(damage >= 16 ? 0x59 : damage >= 10 ? 0x5A : 0x5B, 127, 64);
 }
 
 static void* host_spawn_flipper(void* ctx, uint16_t jobj_idx, float x, float y) {
@@ -602,7 +653,66 @@ static const SbHostOps k_host_ops = {
     .spawn_item        = host_spawn_item,
     .query_item        = host_query_item,
     .update_title_card = host_update_title_card,
+    .set_joint_rotation = host_set_joint_rotation,
+    .attacker_hit      = host_attacker_hit,
+    .shield_hit        = host_shield_hit,
 };
+
+/* ---- Pendulum hits on fighters: the game's per-fighter stage hazard check (ftCo_800C07F8, device type 1, the
+ * ordinary stage hazard Pendulum Pit used). The match this module runs in, for the callback. */
+static SbRuntimeCtx* s_pend_rc = NULL;
+static lbColl_80008D30_arg1 s_pend_hit[SB_PEND_SLOTS]; /* scratch per fighter slot, rewritten before each use */
+
+static uint8_t sb_fighter_slot(const Fighter* fp) {
+    uint32_t slot = (uint32_t)fp->player_id * 2u + (fp->x221F_b4 ? 1u : 0u);
+    return slot < SB_PEND_SLOTS ? (uint8_t)slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+}
+
+/* The radius of a joint's world matrix (its x axis' length): the game scales hurtboxes and the shield by it. */
+static float sb_bone_scale(HSD_JObj* bone) {
+    HSD_JObjSetupMatrix(bone);
+    float a = bone->mtx[0][0], b = bone->mtx[1][0], c = bone->mtx[2][0];
+    return sqrtf(a * a + b * b + c * c);
+}
+
+static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
+    (void)gobj;
+    SbRuntimeCtx* rc = s_pend_rc;
+    if (!rc || !fobj || !arg || rc->editor.active) return false;
+    Fighter* fp = GET_FIGHTER(fobj);
+    if (!fp) return false;
+    bool any = false;
+    for (uint16_t i = 0; i < rc->state.behav_count && !any; i++) any = rc->state.behaviours[i].desc.kind == SB_BH_PENDULUM;
+    if (!any) return false;
+    SbHurtCapsule caps[15];
+    uint32_t n = 0;
+    for (int i = 0; i < fp->hurt_capsules_len && i < 15; i++) {
+        HurtCapsule* hc = &fp->hurt_capsules[i].capsule;
+        if (hc->state != HurtCapsule_Enabled || !hc->bone) continue;
+        Vec3 pa, pb;
+        lb_8000B1CC(hc->bone, &hc->a_offset, &pa);
+        lb_8000B1CC(hc->bone, &hc->b_offset, &pb);
+        caps[n].ax = pa.x;
+        caps[n].ay = pa.y;
+        caps[n].bx = pb.x;
+        caps[n].by = pb.y;
+        caps[n].radius = hc->scale * sb_bone_scale(hc->bone);
+        n++;
+    }
+    uint8_t slot = sb_fighter_slot(fp);
+    SbStageHit hit;
+    if (!sb_pendulum_contact(&rc->state, slot, fp->player_id, fp->x221B_b0, fp->facing_dir, caps, n, &hit)) return false;
+    lbColl_80008D30_arg1* d = &s_pend_hit[slot];
+    memset(d, 0, sizeof(*d));
+    d->state = HitCapsule_Enabled;
+    d->damage = (u32)hit.damage;
+    d->kb_angle = hit.angle;
+    d->unkC = (u32)hit.kbg;   /* knockback growth */
+    d->unk10 = (u32)hit.wdsk; /* set knockback */
+    d->unk14 = 0u;            /* base knockback */
+    *(void**)arg = d;
+    return true;
+}
 
 /* Client-local port index for rendering ONLY this player's private text menu online.
  * Defaults to port 0 locally; Melee Unlocked online hooks can override via sb_set_local_port(). */
@@ -1149,6 +1259,7 @@ static void sb_proc(HSD_GObj* gobj) {
     sb_pool_sync(rc);
 
     SbFighterSnapshot snaps[SB_MAX_FIGHTERS];
+    memset(snaps, 0, sizeof(snaps));
     uint32_t nf = 0;
     for (HSD_GObj* fg = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER]; fg != NULL && nf < SB_MAX_FIGHTERS; fg = fg->next) {
         Fighter* fp = GET_FIGHTER(fg);
@@ -1163,12 +1274,31 @@ static void sb_proc(HSD_GObj* gobj) {
             ? sb_floor_key(rc, mpJointFromLine(fp->coll_data.floor.index)) : -1;
         sn->hitbox_count = 0;
         for (int h = 0; h < SB_MAX_HITBOXES; h++) {
-            if (fp->x914[h].state != HitCapsule_Disabled) {
+            const HitCapsule* hc = &fp->x914[h];
+            if (hc->state != HitCapsule_Disabled) {
                 SbHitboxSnapshot* hb = &sn->hitboxes[sn->hitbox_count++];
-                hb->x = fp->x914[h].x4C.x; /* the hitbox's world position (b_offset is relative to its bone) */
-                hb->y = fp->x914[h].x4C.y;
-                hb->radius = fp->x914[h].scale;
+                hb->x = hc->x4C.x; /* the hitbox's world position (b_offset is relative to its bone) */
+                hb->y = hc->x4C.y;
+                hb->prev_x = hc->x58.x; /* last frame's: the hitbox sweeps from there */
+                hb->prev_y = hc->x58.y;
+                /* the radius the game uses: scale times the fighter's size, unless flagged absolute */
+                hb->radius = hc->x43_b1 ? hc->scale : hc->scale * fp->x34_scale.y;
+                hb->damage = hc->damage;
+                hb->angle = hc->kb_angle;
+                hb->kbg = (int32_t)hc->x24;
+                hb->bkb = (int32_t)hc->x2C;
+                hb->index = (uint8_t)h;
             }
+        }
+        sn->slot = sb_fighter_slot(fp);
+        sn->port = fp->player_id;
+        sn->shield = fp->x221B_b0 && fp->shield_hit.bone;
+        sn->shield_x = sn->shield_y = sn->shield_r = 0.0f;
+        if (sn->shield) {
+            HSD_JObj* sb = fp->shield_hit.bone;
+            sn->shield_r = sb_bone_scale(sb); /* the bubble joint is scaled to the shield's radius */
+            sn->shield_x = sb->mtx[0][3];
+            sn->shield_y = sb->mtx[1][3];
         }
     }
     sb_step_frame(&rc->state, snaps, nf, &k_host_ops, rc);
@@ -1406,6 +1536,10 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
     }
     GObj_InitUserData(ctrl, 0, HSD_Free, rc);
     HSD_GObj_SetupProc(ctrl, sb_proc, 4);
+    /* Pendulums hit fighters through the game's stage hazard check. It has one slot, which Battlefield's and Final
+     * Destination's code leave free; registered for every match, it does nothing without a pendulum. */
+    s_pend_rc = rc;
+    if (rc->mover_gobj && ft_804D6570 == 0) ftCo_800C07F8((Ground_GObj*)rc->mover_gobj, 1, (void*)sb_pend_device);
 }
 
 void sb_attach_runtime(int mover_map_id) {

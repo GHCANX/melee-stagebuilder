@@ -93,7 +93,27 @@ PROP_MATERIAL = [4, 2, 1, 4, 5, 1, 0, 0]
 BGM = [None, 85, 92, 49, 96, 6, 3, 97, 4, 34, 75, 66]
 BACKGROUNDS = ["sky", "space", "sunset", "night", "host"]
 # Data-only behaviours (the rest need stage code).
-DATA_BEHAVIOURS = {"none", "move", "spin"}
+DATA_BEHAVIOURS = {"none", "move", "spin", "swing"}
+# Swing and pendulum: how far the pivot is above the shape's centre when its length is 0 (gr_stagebuilder.h).
+HANG_DEFAULT_LENGTH = {"swing": 40.0, "pendulum": 58.0}
+ROPE_WIDTH = 1.5        # sb_live_pool.h SB_POOL_ROPE_WIDTH
+ROPE_TEXTURE = 4        # wood (SB_POOL_ROPE_TEXTURE)
+
+
+def hang_length(bty, b):
+    """A swing or pendulum's length (its behaviour's b) as the game reads it (gr_stagebuilder.h sb_hang_length)."""
+    if not b:
+        return HANG_DEFAULT_LENGTH[bty]
+    return min(max(float(b), 5.0), stagedoc.MAX_HANG_LENGTH)
+
+
+def _rope_mesh(s, index, pivot, origin=(0.0, 0.0)):
+    """The rope of a swing or pendulum: a thin strip from its pivot down to its centre, in its own plane."""
+    hw = ROPE_WIDTH / 2
+    (px, py), (cx, cy) = pivot, (s["x"], s["y"])
+    outline = [(px - hw, py), (px + hw, py), (cx + hw, cy), (cx - hw, cy)]
+    rope = dict(s, solidity=1, texture=ROPE_TEXTURE, tint=[255, 255, 255], uvscale=0)
+    return _mesh(rope, outline, index, origin)
 
 # The MU edition has no fixed-size buffer: limits come from the collision budget instead.
 LIMITS = dict(max_shapes=512, max_props=256, max_items=MAX_ITEM_SPAWNS, max_poly=512, max_poly_points=64, max_objects=32)
@@ -381,7 +401,7 @@ def plan(doc, native=False):
         solid = s["solidity"]                  # 0 deco, 1 solid, 2 platform, 3 from above, 4 from below, 5 top and bottom
         mat = TEX_MATERIAL[s["texture"]]
         # Animated movers (move/spin) AND native crumble/breakable shapes get a joint pair under map gobj 6.
-        needs_joint = bty in ("move", "spin") or (native and bty in NATIVE_JOINT_BEHAVIOURS)
+        needs_joint = bty in ("move", "spin", "swing") or (native and bty in NATIVE_JOINT_BEHAVIOURS)
         dynamic = needs_joint
         # Ledges on any solid type: the game grabs at the ends of a floor chain whose lines carry the ledge bit.
         ledges = bool(solid and s["flags"] & stagedoc.FLAG_LEDGES)
@@ -431,17 +451,25 @@ def plan(doc, native=False):
         b = s["behaviour"]
         if needs_joint:
             mover_idx = len(movers)
-            if bty in ("move", "spin"):
-                period = max(2, b[2]) if b[2] else (240 if bty == "move" else 360)
+            pivot = [s["x"], s["y"]]
+            meshes = [_mesh(s, outline, i)]
+            if bty in ("move", "spin", "swing"):
+                period = max(2, b[2]) if b[2] else {"move": 240, "spin": 360, "swing": 180}[bty]
                 anim = dict(type=bty, period=period)
                 if bty == "move":
                     anim.update(dx=b[3], dy=b[4])
+                elif bty == "swing":
+                    # the shape hangs from a pivot straight above it and turns about it, rope and all
+                    angle = b[3] if b[3] else 45.0
+                    anim.update(angle=math.radians(max(-180.0, min(180.0, angle))))
+                    pivot = [s["x"], s["y"] + hang_length("swing", b[4])]
+                    meshes.insert(0, _rope_mesh(s, i, pivot))
                 else:
                     anim.update(clockwise=bool(b[1] & stagedoc.BHF_CW))
             else:
                 anim = dict(type="static")
             shape_map.append([group if group is not None else -1, -1, mover_idx])
-            movers.append(dict(pivot=[s["x"], s["y"]], anim=anim, meshes=[_mesh(s, outline, i)],
+            movers.append(dict(pivot=pivot, anim=anim, meshes=meshes,
                                groups=[group] if group is not None else []))
             if native and orig_bty in NATIVE_JOINT_BEHAVIOURS:
                 # parent joint = 1 + 2 * mover_idx (for shake/fall), child joint = 2 + 2 * mover_idx (mesh+coll)
@@ -455,6 +483,8 @@ def plan(doc, native=False):
                 ))
         else:
             shape_map.append([group if group is not None else -1, len(static_meshes), -1])
+            # A pendulum is baked at rest, without its rope: in a match the native module hides it and draws it
+            # from the live pool (the in-game editor never treats a baked pendulum as left as baked), rope and all.
             static_meshes.append(_mesh(s, outline, i))
             if native and orig_bty in NATIVE_GROUP_BEHAVIOURS and group is not None:
                 native_behaviours.append(dict(
