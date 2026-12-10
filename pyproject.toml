@@ -5,15 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "melee-stagebuilder"
 version = "0.1.0"
-description = "Cross-platform Stage Builder for Super Smash Bros. Melee Unlocked"
+description = "Stage Builder tools and native module for Melee Unlocked (source for melee-unlocked-stagebuilder)"
 readme = "README.md"
 license = { text = "PolyForm-Noncommercial-1.0.0" }
 requires-python = ">=3.10"
 dependencies = ["Pillow"]
 
 [project.scripts]
-melee-stagebuilder = "stagebuilder.serve:main"
-melee-stagebuilder-serve = "stagebuilder.serve:main"
+melee-stagebuilder-sbstage = "stagebuilder.sbstage:main"
 melee-stagebuilder-export = "stagebuilder.mu_export:main"
 melee-stagebuilder-bake = "stagebuilder.bake:main"
 

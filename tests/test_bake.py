@@ -89,7 +89,7 @@ class CollisionLayout(unittest.TestCase):
         self.check_layout(plan)
 
     def test_polygon_spike_is_pruned(self):
-        """A polygon outline that doubles back over its own first edge (as the browser editor can save) bakes with
+        """A polygon outline that doubles back over its own first edge (as an older editor could save) bakes with
         no overlapping wall lines at the joining corner."""
         sq = [[-50, 0], [50, 0], [50, -40], [-50, -40]]
         spiked = sq + [[-50, 0.0006], [-50, 5.0055]]  # back up past the start, then the closing edge comes down

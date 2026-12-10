@@ -966,7 +966,7 @@ class NativeModuleTests(unittest.TestCase):
         _ = ops
 
     def test_baked_shapes_join_the_in_game_editor(self):
-        """base_stage.json (written on Bake & Launch with where each shape was baked) puts the baked shapes into the
+        """base_stage.json (written by mu_export.py --install with where each shape was baked) puts the baked shapes into the
         in-game editor: left alone they stay as baked (no pool slots, their effects on the baked group and joint),
         changed or deleted they are hidden as baked and the pool draws the change, and the layer file, written for
         that launch, holds them as they are now."""
@@ -1053,7 +1053,7 @@ class NativeModuleTests(unittest.TestCase):
         _ = ops
 
     def test_in_game_editor_reads_layer_written_by_ingame_py(self):
-        """The browser side rewrites ingame_stage.json (ingame.drop_baked); the in-game editor must still read it."""
+        """mu_export.py --install rewrites ingame_stage.json (ingame.drop_baked); the in-game editor must still read it."""
         import ingame
         layer = {"name": "Layer", "shapes": [
             {"kind": "box", "solidity": "solid", "texture": "stone", "x": -120.0, "y": 55.0, "w": 40.0, "h": 20.0,

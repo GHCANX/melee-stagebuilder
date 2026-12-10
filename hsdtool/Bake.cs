@@ -45,8 +45,7 @@ static class Bake
         if (format != PlanFormat)
             throw new Exception(format.StartsWith("mu-stage-plan/")
                 ? $"the plan is {format} but this hsdtool bakes {PlanFormat}: the plan was made by an older or newer "
-                  + "stagebuilder/bake.py than hsdtool. If the editor server (serve.py) was running while the code was "
-                  + "updated, restart it and bake again"
+                  + "stagebuilder/bake.py than hsdtool. Update both from the same commit (rebuild hsdtool) and bake again"
                 : $"not a {PlanFormat} file");
         string host = plan.GetProperty("host").GetString()!;
         var roles = Hosts[host];

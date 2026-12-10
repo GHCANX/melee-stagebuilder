@@ -238,8 +238,8 @@ typedef struct SbEditor {
     uint32_t      redo_count;
     SbEdDoc       undo_stack[SB_ED_UNDO_DEPTH];
     SbEdDoc       redo_stack[SB_ED_UNDO_DEPTH];
-    /* The baked stage's shapes, so the editor can edit them too (sb_editor_load_baked, from the base_stage.json the
-     * browser editor's server writes on Bake & Launch). A shape tagged with `baked` that still matches its entry
+    /* The baked stage's shapes, so the editor can edit them too (sb_editor_load_baked, from the base_stage.json that
+     * mu_export.py --install writes). A shape tagged with `baked` that still matches its entry
      * here is drawn by the baked stage; once changed or deleted the host hides the baked one (its DObj or mover
      * joint, and its collision group) and the live pool draws the changed one. */
     uint16_t      baked_count;                 /* 0: the baked stage is not editable */
@@ -296,7 +296,7 @@ SB_API int  sb_read_text_file(const char* path, char* buf, uint32_t cap);
 SB_API int  sb_remove_file(const char* path);
 
 /* Files of the in-game editor, relative to the game folder. SB_EXPORT_REQUEST / SB_EXPORT_STATUS are the old bridge
- * to the browser editor's server (stagebuilder/ingame.py): the game no longer writes them. */
+ * to the retired browser editor's server: the game no longer writes them. */
 #define SB_INGAME_STAGE   "Mods/StageBuilder/ingame_stage.json"
 #define SB_BASE_STAGE     "Mods/StageBuilder/base_stage.json"
 #define SB_EXPORT_REQUEST "Mods/StageBuilder/export_request.json"
