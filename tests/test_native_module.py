@@ -409,8 +409,8 @@ class NativeModuleTests(unittest.TestCase):
         for _ in range(15):
             step2(p1=SbEditorInput(stick_x=1.0, stick_y=1.0), p2=SbEditorInput(stick_x=-1.0, stick_y=1.0))
 
-        # P1 opens its private Stage menu (Z + D-Pad Up) while P2 places a box at P2's cursor
-        step2(p1=SbEditorInput(held=SB_BTN_Z, pressed=SB_BTN_DUP), p2=SbEditorInput(pressed=SB_BTN_A))
+        # P1 opens its private Stage menu (Y) while P2 places a box at P2's cursor
+        step2(p1=SbEditorInput(pressed=SB_BTN_Y), p2=SbEditorInput(pressed=SB_BTN_A))
 
         hud1 = ctypes.create_string_buffer(512)
         hud2 = ctypes.create_string_buffer(512)
@@ -951,10 +951,12 @@ class NativeModuleTests(unittest.TestCase):
         sync()
         self.assertFalse(ledges[(True, 0)])
         self.assertTrue(ledges[(False, next(i for i, o in owners.items() if o == 1))])
-        # the stage menu: Export is its sixth row
+        # the stage menu (Y, with nothing selected: move the cursor off the wedge first): Export is its seventh row
         toggle()
-        step(held=SB_BTN_Z, pressed=SB_BTN_DUP)
-        for _ in range(5):
+        for _ in range(80):
+            step(sy=-1.0)
+        step(pressed=SB_BTN_Y)
+        for _ in range(6):
             step(pressed=SB_BTN_DDOWN)
         self.assertTrue(any(lbl.startswith("> Export") for lbl in hud_labels()))
         self.assertEqual(ed.raw[1], 0)
@@ -1301,10 +1303,21 @@ class NativeModuleTests(unittest.TestCase):
         grab("polygon draft")
         step(pressed=SB_BTN_B)
         step(pressed=SB_BTN_B)
-        step(held=SB_BTN_Z, pressed=SB_BTN_DUP)
-        for r in range(6):
+        step(pressed=SB_BTN_Y)
+        for r in range(7):
             grab(f"stage row {r}")
             step(pressed=SB_BTN_DDOWN)
+        step(pressed=SB_BTN_DUP)
+        step(pressed=SB_BTN_A)                       # the Name row's page
+        grab("name page")
+        for _ in range(30):
+            step(pressed=SB_BTN_DRIGHT)
+            step(pressed=SB_BTN_DDOWN)
+        grab("name page, long name")
+        step(pressed=SB_BTN_A)
+        grab("stage row 5, long name")
+        for _ in range(5):
+            step(pressed=SB_BTN_DUP)
         step(pressed=SB_BTN_DRIGHT)
         for r in range(6):
             grab(f"templates row {r}")

@@ -590,8 +590,60 @@ static void place_active_tool_player(SbEditor* ed, SbPlayerState* pl) {
     }
 }
 
-#define SB_STAGE_ROWS 6u /* host, music, light, sky, title card, export */
-#define SB_STAGE_ROW_EXPORT 5u
+#define SB_STAGE_ROWS 7u /* host, music, light, sky, title card, name, export */
+#define SB_STAGE_ROW_NAME 5u
+#define SB_STAGE_ROW_EXPORT 6u
+
+/* The letters a stage name is made of on a controller, in D-Pad Up / Down order (a space first). */
+static const char k_name_chars[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_!'.&";
+#define SB_NAME_MAX ((uint8_t)(sizeof(((SbEdDoc*)0)->name) - 1u))
+
+static int name_char_index(char c) {
+    for (int i = 0; k_name_chars[i]; i++)
+        if (k_name_chars[i] == c) return i;
+    return 0;
+}
+
+/* The name page: D-Pad Up / Down changes the letter at the cursor, D-Pad Left / Right moves the cursor (Right past
+ * the end adds a letter), X switches its case, B deletes it, A or Y is done. Trailing spaces go. */
+static void step_name_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInput* in) {
+    char* name = ed->doc.name;
+    uint8_t len = (uint8_t)strlen(name);
+    if (pl->menu_row > len) pl->menu_row = len;
+    const int count = (int)sizeof(k_name_chars) - 1;
+    if (in->pressed & (SB_BTN_DUP | SB_BTN_DDOWN)) {
+        if (pl->menu_row == len) {
+            if (len >= SB_NAME_MAX) return;
+            name[len] = ' ';
+            name[++len] = '\0';
+        }
+        int i = name_char_index(name[pl->menu_row]);
+        i = (in->pressed & SB_BTN_DUP) ? (i + count - 1) % count : (i + 1) % count;
+        name[pl->menu_row] = k_name_chars[i];
+    }
+    if ((in->pressed & SB_BTN_X) && pl->menu_row < len) {
+        char c = name[pl->menu_row];
+        if (c >= 'a' && c <= 'z') name[pl->menu_row] = (char)(c - 'a' + 'A');
+        else if (c >= 'A' && c <= 'Z') name[pl->menu_row] = (char)(c - 'A' + 'a');
+    }
+    if (in->pressed & SB_BTN_DLEFT) {
+        if (pl->menu_row > 0) pl->menu_row--;
+    }
+    if (in->pressed & SB_BTN_DRIGHT) {
+        if (pl->menu_row < len && pl->menu_row + 1u <= SB_NAME_MAX) pl->menu_row++;
+    }
+    if ((in->pressed & SB_BTN_B) && len > 0) {
+        uint8_t at = pl->menu_row < len ? pl->menu_row : (uint8_t)(len - 1u);
+        memmove(name + at, name + at + 1, (size_t)(len - at));
+        len--;
+        if (pl->menu_row > len) pl->menu_row = len;
+    }
+    if (in->pressed & (SB_BTN_A | SB_BTN_Y)) {
+        while (len > 0 && name[len - 1u] == ' ') name[--len] = '\0';
+        pl->menu_page = SB_MENU_STAGE;
+        pl->menu_row = SB_STAGE_ROW_NAME;
+    }
+}
 
 /* The menu's pages, in D-Pad Left / Right order. */
 static uint8_t next_menu_page(uint8_t page, bool back) {
@@ -603,6 +655,10 @@ static uint8_t next_menu_page(uint8_t page, bool back) {
 }
 
 static void step_private_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInput* in) {
+    if (pl->menu_page == SB_MENU_NAME) {
+        step_name_menu(ed, pl, in);
+        return;
+    }
     if (in->pressed & SB_BTN_DUP) {
         if (pl->menu_row > 0) pl->menu_row--;
     }
@@ -619,12 +675,17 @@ static void step_private_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInp
         if (pl->menu_page == SB_MENU_IMPORT) ed->import_refresh = (uint8_t)(1u + (uint8_t)(pl - ed->players));
         return;
     }
-    if (in->pressed & SB_BTN_B) {
+    if (in->pressed & (SB_BTN_B | SB_BTN_Y)) { /* Y opens the menu and closes it */
         pl->menu_page = SB_MENU_NONE;
         return;
     }
     if (in->pressed & SB_BTN_A) {
-        if (pl->menu_page == SB_MENU_STAGE && pl->menu_row == SB_STAGE_ROW_EXPORT) {
+        if (pl->menu_page == SB_MENU_STAGE && pl->menu_row == SB_STAGE_ROW_NAME) {
+            push_undo(ed);
+            pl->menu_page = SB_MENU_NAME;
+            pl->menu_row = (uint8_t)strlen(ed->doc.name); /* the cursor after the last letter */
+            if (pl->menu_row > SB_NAME_MAX) pl->menu_row = SB_NAME_MAX;
+        } else if (pl->menu_page == SB_MENU_STAGE && pl->menu_row == SB_STAGE_ROW_EXPORT) {
             ed->export_request = (uint8_t)(1u + (uint8_t)(pl - ed->players)); /* changes nothing: no undo step */
         } else if (pl->menu_page == SB_MENU_STAGE) {
             push_undo(ed);
@@ -682,15 +743,15 @@ static void step_one_player(SbEditor* ed, uint8_t port, const SbEditorInput* in)
         return;
     }
 
-    /* Z + D-Pad Up toggles this player's PRIVATE text menu (never visible to other players online). */
-    if ((in->held & SB_BTN_Z) && (in->pressed & SB_BTN_DUP)) {
-        pl->menu_page = (pl->menu_page == SB_MENU_NONE) ? SB_MENU_STAGE : SB_MENU_NONE;
-        pl->menu_row = 0;
-        pl->grabbing = false;
-        return;
-    }
     if (pl->menu_page != SB_MENU_NONE) {
         step_private_menu(ed, pl, in);
+        return;
+    }
+    /* Y with nothing selected opens this player's PRIVATE text menu (never visible to other players online). Not
+     * Z + D-Pad Up: Melee Unlocked's lobby chat opens with that. With a shape selected, Y changes its effect. */
+    if ((in->pressed & SB_BTN_Y) && pl->sel_kind == SB_SEL_NONE && !pl->grabbing) {
+        pl->menu_page = SB_MENU_STAGE;
+        pl->menu_row = 0;
         return;
     }
 
@@ -1448,22 +1509,39 @@ static bool sb_file_exists(const char* path) {
     return true;
 }
 
-/* Each export gets its own file, <date>_<time>_<slug>.sbstage (2026_12_09_14_55_customstage.sbstage), so a new export
- * never overwrites an earlier one; a second export in the same minute gets _2, _3, ... */
+/* Whether the stage has a name of the player's own (Stage Settings, Name), not the editor's default: then an export
+ * is named after it. */
+bool sb_editor_export_named(const SbEditor* ed) {
+    if (!ed) return false;
+    const char* n = ed->doc.name;
+    bool any = false;
+    for (const char* c = n; *c; c++) any |= (*c >= 'A' && *c <= 'Z') || (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9');
+    return any && strcmp(n, "Stage Builder") != 0 && strcmp(n, "Custom stage") != 0;
+}
+
+/* A stage with a name of its own exports to <slug>.sbstage (My Stage: my-stage.sbstage), replacing that file, so
+ * exporting it again updates it. Otherwise each export gets its own file, <date>_<time>_<slug>.sbstage
+ * (2026_12_09_14_55_stage-builder.sbstage), so it never overwrites an earlier one; a second export in the same minute
+ * gets _2, _3, ... */
 int sb_editor_export_sbstage(const SbEditor* ed, const char* dir, char* out_path, uint32_t cap) {
     if (!ed || !dir) return -1;
     char slug[64], base[96], path[512], tmp[512];
     sb_slug(ed->doc.name, slug, sizeof(slug));
-    int when[5];
-    sb_local_time(when);
-    for (int i = 0; i < 5; i++) when[i] = when[i] < 0 ? 0 : when[i] % (i ? 100 : 10000);
-    if (snprintf(base, sizeof(base), "%04d_%02d_%02d_%02d_%02d_%s", when[0], when[1], when[2], when[3], when[4], slug)
-        >= (int)sizeof(base))
-        return -1;
-    if (snprintf(path, sizeof(path), "%s/%s.sbstage", dir, base) >= (int)sizeof(path)) return -1;
-    for (int n = 2; sb_file_exists(path); n++) {
-        if (n > 99) return -1;
-        if (snprintf(path, sizeof(path), "%s/%s_%d.sbstage", dir, base, n) >= (int)sizeof(path)) return -1;
+    if (sb_editor_export_named(ed)) {
+        if (snprintf(base, sizeof(base), "%s", slug) >= (int)sizeof(base)) return -1;
+        if (snprintf(path, sizeof(path), "%s/%s.sbstage", dir, base) >= (int)sizeof(path)) return -1;
+    } else {
+        int when[5];
+        sb_local_time(when);
+        for (int i = 0; i < 5; i++) when[i] = when[i] < 0 ? 0 : when[i] % (i ? 100 : 10000);
+        if (snprintf(base, sizeof(base), "%04d_%02d_%02d_%02d_%02d_%s", when[0], when[1], when[2], when[3], when[4],
+                     slug) >= (int)sizeof(base))
+            return -1;
+        if (snprintf(path, sizeof(path), "%s/%s.sbstage", dir, base) >= (int)sizeof(path)) return -1;
+        for (int n = 2; sb_file_exists(path); n++) {
+            if (n > 99) return -1;
+            if (snprintf(path, sizeof(path), "%s/%s_%d.sbstage", dir, base, n) >= (int)sizeof(path)) return -1;
+        }
     }
     if (snprintf(tmp, sizeof(tmp), "%s/%s.stage.json.tmp", dir, base) >= (int)sizeof(tmp)) return -1;
     sb_make_parent_dirs(path);
@@ -1937,21 +2015,55 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
 
     if (pl->menu_page == SB_MENU_STAGE) {
         snprintf(h->title, sizeof(h->title), "P%u  Stage Settings", P);
+        char shown_name[20]; /* a row is 26 characters: "> Name: " and at most 16 of the name, then ".." */
+        if (!ed->doc.name[0]) snprintf(shown_name, sizeof(shown_name), "none");
+        else if (strlen(ed->doc.name) <= 16u) snprintf(shown_name, sizeof(shown_name), "%s", ed->doc.name);
+        else snprintf(shown_name, sizeof(shown_name), "%.16s..", ed->doc.name);
         const char* vals[SB_STAGE_ROWS] = {
             k_host_names[ed->doc.host % 2u], k_music_names[ed->doc.music % 12u],
             k_light_names[ed->doc.light % 8u], k_bg_names[ed->doc.backgrounds[0] % 5u],
-            ed->doc.title_card ? "On" : "Off", "zip for Mods"
+            ed->doc.title_card ? "On" : "Off", shown_name,
+            sb_editor_export_named(ed) ? "named file" : "dated file"
         };
-        static const char* const rows[SB_STAGE_ROWS] = { "Host", "Music", "Light", "Sky", "Title", "Export" };
+        static const char* const rows[SB_STAGE_ROWS] = { "Host", "Music", "Light", "Sky", "Title", "Name", "Export" };
         unsigned first = (pl->menu_row >= SB_HUD_ROWS) ? (unsigned)(pl->menu_row - SB_HUD_ROWS + 1u) : 0u;
         for (unsigned r = 0; r < SB_HUD_ROWS && first + r < SB_STAGE_ROWS; r++) {
             hud_put(h, (int)r, 0, 0, 0, 0, ANY, "%s %s: %s", (pl->menu_row == first + r) ? ">" : " ", rows[first + r],
                     vals[first + r]);
         }
         hud_put(h, 0, 1, G(DUPDOWN), 0, 0, ANY, "Pick setting");
-        hud_put(h, 1, 1, G(A), 0, 0, ANY, pl->menu_row == SB_STAGE_ROW_EXPORT ? "Export the stage" : "Change it");
+        hud_put(h, 1, 1, G(A), 0, 0, ANY, pl->menu_row == SB_STAGE_ROW_EXPORT ? "Export the stage"
+                                           : pl->menu_row == SB_STAGE_ROW_NAME ? "Type a name" : "Change it");
         hud_put(h, 2, 1, G(DLEFTRIGHT), 0, 0, ANY, "Other pages");
         hud_put(h, 3, 1, G(B), 0, 0, ANY, "Close menu");
+        return true;
+    }
+    if (pl->menu_page == SB_MENU_NAME) {
+        snprintf(h->title, sizeof(h->title), "P%u  Stage name (the exported file's name)", P);
+        /* The name with the letter at the cursor in parentheses (the game's text drops brackets), at most 24
+         * characters around the cursor; an underscore stands for a space or the place after the last letter. */
+        char shown[2 * sizeof(ed->doc.name) + 4];
+        size_t k = 0, len = strlen(ed->doc.name);
+        for (size_t i = 0; i <= len && k + 4 < sizeof(shown); i++) {
+            char c = i < len ? ed->doc.name[i] : '\0';
+            if (i == pl->menu_row) {
+                shown[k++] = '(';
+                shown[k++] = (c == ' ' || c == '\0') ? '_' : c;
+                shown[k++] = ')';
+            } else if (c) {
+                shown[k++] = c;
+            }
+        }
+        shown[k] = '\0';
+        const char* from = shown;
+        size_t at = pl->menu_row + 2u; /* the cursor's place in shown */
+        if (k > 24u) from = shown + (at > 20u ? (at - 20u < k - 24u ? at - 20u : k - 24u) : 0u);
+        hud_put(h, 0, 0, 0, 0, 0, ANY, "  %.24s", from);
+        hud_put(h, 1, 0, G(DUPDOWN), 0, 0, ANY, "Letter");
+        hud_put(h, 1, 1, G(DLEFTRIGHT), 0, 0, ANY, "Move");
+        hud_put(h, 2, 0, G(X), 0, 0, ANY, "Upper or lower case");
+        hud_put(h, 2, 1, G(B), 0, 0, ANY, "Delete letter");
+        hud_put(h, 3, 0, G(A), 0, 0, ANY, "Done");
         return true;
     }
     if (pl->menu_page == SB_MENU_IMPORT) {
@@ -2057,7 +2169,7 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
     hud_put(h, 2, 1, G(A), 0, 0, ANY, "On a shape: edit it");
     hud_put(h, 3, 0, G(Z), G(L), 0, HOLD, "Undo");
     hud_put(h, 3, 1, G(Z), G(R), 0, HOLD, "Redo");
-    hud_put(h, 4, 0, G(Z), G(DUP), 0, HOLD, "Stage menu");
+    hud_put(h, 4, 0, G(Y), 0, 0, ANY, "Stage menu");
     hud_put(h, 4, 1, G(L), G(R), G(DUP), HOLD, "Playtest");
     return true;
 }

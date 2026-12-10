@@ -347,9 +347,11 @@ with your stage, so it keeps Nintendo's data and is for your own install only. T
 …` takes it like a stage JSON).
 
 - **From the game:** the stage menu's Export row writes `Mods/StageBuilder/exports/<slug>.sbstage` by itself
-  (`sb_editor_export_sbstage`, a stored zip), so it works without the editor server.
+  (`sb_editor_export_sbstage`, a stored zip), so it works without the editor server. The file is named after the
+  stage when the player gave it a name (the Name row; exporting again replaces it), otherwise after the time
+  (`<yyyy>_<mm>_<dd>_<hh>_<mm>_<slug>.sbstage`, never replacing an earlier one).
 - **Into the game:** put `.sbstage` files in `Mods/StageBuilder/imports/`. The stage menu's third page, *Load
-  stage* (`Z + D-Pad Up`, then `D-Pad Right` twice), lists them and the game's own exports; `A` loads one into the
+  stage* (`Y` with nothing selected, then `D-Pad Right` twice), lists them and the game's own exports; `A` loads one into the
   editor in place of your stage, drawn by the live pool, with nothing baked (`sb_list_sbstage`,
   `sb_editor_import_sbstage`). The game reads stored zips only (what Export and `sbstage.py pack` write), checks
   the same things as `sbstage.read` that it can (file names, sizes, CRCs, `format_version`), and keeps stage.json to
