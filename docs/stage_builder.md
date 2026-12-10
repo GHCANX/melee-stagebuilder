@@ -406,6 +406,21 @@ are baked. `crumble`, `bounce`, `conveyor` and `breakable` are baked into the `S
 otherwise warned about. A `pendulum` (`angle`, `length`) is baked at rest; the native module hides that copy and runs
 it in the match (below).
 
+### Worn crumble
+
+A crumble with a `wear` time (`{"type": "crumble", "wear", "meteor", "period"}`) is Crumble Tiles' tile
+(melee-physics-stages `tools/physics_stages/crumble_tiles.c`), run by `gr_stagebuilder.c`; without one it is the
+classic crumble. Each fighter standing on it, or hanging on its ledge with its near top corner up to 20 units ahead
+(3 behind, at most 40 below the top), wears it a point a frame. A downward hit on its top (sin(angle) at most -0.5, not
+the Sakurai angle, within the hitbox's radius + 6 of the top) with strength 8 or more (damage + bkb x 0.10 + kbg x
+0.05, as the pendulum) wears it strength x `meteor`, once every 20 frames per fighter. From half wear it cracks
+(sound 0x5A, once), shakes up to 1.2 units and darkens to 45% (the pool's `set_slot_tint`, through the host's
+`set_tint`); at `wear` it falls (sound 0x56): it stops colliding but is still drawn (`set_solid`, `SbPoolLive.ghost`)
+and drops at 0.35 per frame per frame for 50 frames, then it is gone. It comes back `period` frames later (default 240)
+once no fighter is within 6 units of it. The host reads the ledge from the fighter's state (`ftCo_MS_CliffCatch` and
+the 11 ledge states after it) and facing. Not ported: the tile tumbling as it falls, its unfolding as it regrows, and
+the countdown digits under it. Its state lives in the module's match state, so rollback restores it.
+
 ### Swing and pendulum
 
 Both hang from a pivot `length` units straight above the shape's centre (defaults 40 and 58, at most 300) and draw a

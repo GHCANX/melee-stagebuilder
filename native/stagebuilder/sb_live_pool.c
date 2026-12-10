@@ -378,8 +378,9 @@ static void put_rope(PoolWriter* pw, const SbEdShape* s, float ox, float oy, flo
     pw->tint = tint;
 }
 
+/* ghost: drawn like a decoration (filled, no collision), as a falling worn crumble. */
 static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t frame, float pend_angle, float ox,
-                      float oy) {
+                      float oy, bool ghost) {
     float sx = s->x + ox, sy = s->y + oy, rot = s->rot_deg * SB_POOL_DEG2RAD;
     if (live) animate(s, frame, pend_angle, &sx, &sy, &rot);
     pw->z = s->z;
@@ -387,7 +388,7 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
     pw->z = s->z;
     pw->depth = s->depth > 0.0f ? s->depth : SB_ED_DEFAULT_DEPTH;
     float c = cosf(rot), sn = sinf(rot);
-    bool solid = s->solidity != SB_SOLID_DECO;
+    bool solid = s->solidity != SB_SOLID_DECO && !ghost;
     bool coll = live && solid;
     pw->ledges = solid && (s->flags & SB_SHAPE_LEDGES) != 0u;
     pw->solidity = s->solidity < SB_SOLIDITY_COUNT ? s->solidity : (uint8_t)SB_SOLID_FULL;
@@ -482,7 +483,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         pw.owner = i;
         pw.tint = (playing && live && (live->tint[i] >> 24) == 1u) ? live->tint[i] : 0u;
         put_shape(&pw, &ed->doc.shapes[i], playing, live ? live->frame : 0u, (playing && live) ? live->angle[i] : 0.0f,
-                  ox, oy);
+                  ox, oy, playing && live && ((live->ghost >> i) & 1u));
     }
     pw.owner = SB_POOL_NO_OWNER;
     pw.tint = 0u;

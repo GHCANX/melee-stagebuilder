@@ -841,6 +841,40 @@ static void sb_hide_icons(SbRuntimeCtx* rc) {
         if (rc->icon[k]) HSD_JObjSetFlagsAll(rc->icon[k], JOBJ_HIDDEN);
 }
 
+/* Worn crumble: a shape placed in the editor darkens in the live pool (SbPoolLive.tint). Baked joints keep their
+ * material. */
+static void host_set_tint(void* ctx, uint16_t jobj_idx, uint32_t rgb) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (!SB_ED_IS_SHAPE_KEY(jobj_idx)) return;
+    uint16_t i = (uint16_t)(jobj_idx & 0x7FFFu);
+    if (i < SB_ED_MAX_SHAPES) rc->live.tint[i] = rgb;
+}
+
+/* Worn crumble: falling, a shape stops colliding but is still drawn: a pool shape is drawn as a ghost
+ * (SbPoolLive.ghost), a baked one loses its collision group while its joint stays. */
+static void host_set_solid(void* ctx, uint16_t group_idx, bool solid) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (SB_ED_IS_SHAPE_KEY(group_idx)) {
+        uint16_t i = (uint16_t)(group_idx & 0x7FFFu);
+        if (i >= SB_ED_MAX_SHAPES) return;
+        if (solid) rc->live.ghost &= ~((uint64_t)1u << i);
+        else rc->live.ghost |= (uint64_t)1u << i;
+        return;
+    }
+    if (group_idx == SB_NO_INDEX || group_idx >= 256) return;
+    CollJoint* joints = mpGetGroundCollJoint();
+    if (!joints || !joints[group_idx].inner) return;
+    if (solid) mpJointUnhide(group_idx);
+    else mpJointHide(group_idx);
+}
+
+/* A stage sound: the game's common sound ids, full volume, centred (Crumble Tiles' crack and fall). */
+static void host_play_sound(void* ctx, int32_t sfx) {
+    (void)ctx;
+    if (sfx < 0 || sfx > 0xFFFF) return;
+    lbAudioAx_800237A8(sfx, 127, 64);
+}
+
 static const SbHostOps k_host_ops = {
     .set_group_enabled = host_set_group_enabled,
     .set_joint_hidden  = host_set_joint_hidden,
@@ -855,6 +889,9 @@ static const SbHostOps k_host_ops = {
     .attacker_hit      = host_attacker_hit,
     .shield_hit        = host_shield_hit,
     .set_owner         = host_set_owner,
+    .set_tint          = host_set_tint,
+    .set_solid         = host_set_solid,
+    .play_sound        = host_play_sound,
 };
 
 /* ---- Pendulum hits on fighters: the game's per-fighter stage hazard check (ftCo_800C07F8, device type 1, the
@@ -1517,6 +1554,9 @@ static void sb_proc(HSD_GObj* gobj) {
         }
         sn->slot = sb_fighter_slot(fp);
         sn->port = fp->player_idx;
+        /* on a ledge: CliffCatch through CliffJumpQuick2, the twelve ledge states (Crumble Tiles' crumble_tiles.c) */
+        sn->on_ledge = fp->motion_id >= ftCo_MS_CliffCatch && fp->motion_id <= ftCo_MS_CliffCatch + 11;
+        sn->facing = fp->facing_dir;
         sn->shield = fp->x221B_b0 && fp->shield_hit.bone;
         sn->shield_x = sn->shield_y = sn->shield_r = 0.0f;
         if (sn->shield) {
