@@ -31,6 +31,7 @@ typedef struct PoolWriter {
     uint8_t outline_cap, outline_used, outline_verts;
     bool ledges;     /* the shape being written is solid (any type) with ledges on */
     uint8_t solidity; /* SbSolidity of the shape being written (SB_SOLID_FULL for drafts and markers) */
+    uint32_t tint;    /* colour of the slots being written (0: the plain material) */
 } PoolWriter;
 
 static void put_one_way(PoolWriter* pw, bool outline, uint16_t idx, bool coll) {
@@ -55,6 +56,7 @@ static bool edge_collides(uint8_t solidity, uint8_t kind) {
 
 static void put_depth(PoolWriter* pw, bool tri, uint16_t slot) {
     if (pw->ops->set_slot_depth) pw->ops->set_slot_depth(pw->ctx, tri, slot, pw->z, pw->depth);
+    if (pw->ops->set_slot_tint) pw->ops->set_slot_tint(pw->ctx, tri, slot, pw->tint);
 }
 
 static void put_block(PoolWriter* pw, float x, float y, float w, float h, float rot_rad, bool coll) {
@@ -330,8 +332,19 @@ static void put_ledge_stubs(PoolWriter* pw, const float pts[][2], uint8_t n) {
     pw->ledges = saved_ledges;
 }
 
-/* Where a move/spin shape is at this frame of playtest (bake.py / Bake.cs MoverAnim). */
-static void animate(const SbEdShape* s, uint32_t frame, float* x, float* y, float* rot) {
+/* Where a move/spin/swing shape is at this frame of playtest (bake.py / Bake.cs MoverAnim); a pendulum is turned
+ * about its pivot by the angle its behaviour reached (pend_angle). */
+static void animate(const SbEdShape* s, uint32_t frame, float pend_angle, float* x, float* y, float* rot) {
+    if (s->behav_kind == SB_BH_SWING || s->behav_kind == SB_BH_PENDULUM) {
+        float ang = s->behav_kind == SB_BH_SWING ? sb_swing_angle(s->behav_a, s->behav_period, frame) : pend_angle;
+        if (!(ang == ang) || ang > 7.0f || ang < -7.0f) ang = 0.0f; /* the engine keeps it within a half turn */
+        float L = sb_hang_length(s->behav_kind, s->behav_b);
+        float px = *x, py = *y + L; /* the pivot, straight above the centre */
+        *x = px + L * sinf(ang);
+        *y = py - L * cosf(ang);
+        *rot += ang;
+        return;
+    }
     if (s->behav_kind == SB_BH_MOVE) {
         uint32_t period = s->behav_period >= 2u ? s->behav_period : 240u;
         float t = (float)(frame % period) / (float)period;
@@ -345,9 +358,32 @@ static void animate(const SbEdShape* s, uint32_t frame, float* x, float* y, floa
     }
 }
 
-static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t frame, float ox, float oy) {
+/* A swing or pendulum's rope: a thin decoration strip from its pivot to its centre (cx, cy). */
+static void put_rope(PoolWriter* pw, const SbEdShape* s, float ox, float oy, float cx, float cy) {
+    if (s->behav_kind != SB_BH_SWING && s->behav_kind != SB_BH_PENDULUM) return;
+    float px = s->x + ox, py = s->y + oy + sb_hang_length(s->behav_kind, s->behav_b);
+    float dx = cx - px, dy = cy - py, len = sqrtf(dx * dx + dy * dy);
+    if (len < 0.5f || pw->tri_cap == 0u) return;
+    float nx = -dy / len * SB_POOL_ROPE_WIDTH * 0.5f, ny = dx / len * SB_POOL_ROPE_WIDTH * 0.5f;
+    float q[4][2] = { { px + nx, py + ny }, { cx + nx, cy + ny }, { cx - nx, cy - ny }, { px - nx, py - ny } };
+    uint8_t tex = pw->texture;
+    bool ledges = pw->ledges;
+    uint32_t tint = pw->tint;
+    pw->texture = (uint8_t)SB_POOL_ROPE_TEXTURE;
+    pw->ledges = false;
+    pw->tint = 0u; /* the rope keeps its wood colour */
+    put_fill(pw, q, 4);
+    pw->texture = tex;
+    pw->ledges = ledges;
+    pw->tint = tint;
+}
+
+static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t frame, float pend_angle, float ox,
+                      float oy) {
     float sx = s->x + ox, sy = s->y + oy, rot = s->rot_deg * SB_POOL_DEG2RAD;
-    if (live) animate(s, frame, &sx, &sy, &rot);
+    if (live) animate(s, frame, pend_angle, &sx, &sy, &rot);
+    pw->z = s->z;
+    put_rope(pw, s, ox, oy, sx, sy);
     pw->z = s->z;
     pw->depth = s->depth > 0.0f ? s->depth : SB_ED_DEFAULT_DEPTH;
     float c = cosf(rot), sn = sinf(rot);
@@ -427,7 +463,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
     if (!ed || !ops) return 0u;
     PoolWriter pw = { ops, ctx, box_capacity, 0u, ops->set_tri_transform ? tri_capacity : 0u, 0u,
                       (uint8_t)SB_POOL_EDIT_TEXTURE, SB_POOL_NO_OWNER, 0.0f, SB_POOL_DRAFT_DEPTH,
-                      live ? live->outlines : 0u, 0u, live ? live->outline_verts : 0u, false, (uint8_t)SB_SOLID_FULL };
+                      live ? live->outlines : 0u, 0u, live ? live->outline_verts : 0u, false, (uint8_t)SB_SOLID_FULL, 0u };
     if (ed->active) {
         for (uint8_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
             const SbPlayerState* pl = &ed->players[p];
@@ -444,9 +480,12 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         if (sb_editor_shape_pristine(ed, i)) continue;
         float ox = (playing && live) ? live->offset[i][0] : 0.0f, oy = (playing && live) ? live->offset[i][1] : 0.0f;
         pw.owner = i;
-        put_shape(&pw, &ed->doc.shapes[i], playing, live ? live->frame : 0u, ox, oy);
+        pw.tint = (playing && live && (live->tint[i] >> 24) == 1u) ? live->tint[i] : 0u;
+        put_shape(&pw, &ed->doc.shapes[i], playing, live ? live->frame : 0u, (playing && live) ? live->angle[i] : 0.0f,
+                  ox, oy);
     }
     pw.owner = SB_POOL_NO_OWNER;
+    pw.tint = 0u;
     pw.ledges = false;
     pw.solidity = (uint8_t)SB_SOLID_FULL;
     pw.z = 0.0f;

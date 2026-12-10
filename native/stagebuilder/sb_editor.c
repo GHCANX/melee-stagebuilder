@@ -145,7 +145,7 @@ static const char* const k_textures[] = {
     "sand", "checker", "white", "water", "tile", "grate", "cloud", "space"
 };
 static const char* const k_behaviours[] = {
-    "none", "move", "spin", "crumble", "bounce", "conveyor", "breakable"
+    "none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum"
 };
 static const char* const k_props[] = {
     "tree", "bush", "rock", "crate", "pipe", "column", "flag", "torch"
@@ -359,7 +359,9 @@ bool sb_editor_mirror_selected(SbEditor* ed, uint8_t port) {
         if (copy.kind == 4) {
             for (uint8_t j = 0; j < copy.poly_count; j++) copy.poly_pts[j][0] = -copy.poly_pts[j][0];
         }
-        if (copy.behav_kind == SB_BH_MOVE || copy.behav_kind == SB_BH_CONVEYOR) copy.behav_a = -copy.behav_a;
+        if (copy.behav_kind == SB_BH_MOVE || copy.behav_kind == SB_BH_CONVEYOR || copy.behav_kind == SB_BH_SWING ||
+            copy.behav_kind == SB_BH_PENDULUM)
+            copy.behav_a = -copy.behav_a;
         uint16_t idx = ed->doc.shape_count++;
         ed->doc.shapes[idx] = copy;
         pl->sel_kind = SB_SEL_SHAPE;
@@ -974,12 +976,14 @@ static void step_one_player(SbEditor* ed, uint8_t port, const SbEditorInput* in)
         else if (in->pressed & SB_BTN_X) s->solidity = (uint8_t)((s->solidity + 1u) % SB_SOLIDITY_COUNT);
         if (in->pressed & SB_BTN_DDOWN) s->texture = (uint8_t)((s->texture + 1u) % 16u);
         if (in->pressed & SB_BTN_Y) {
-            s->behav_kind = (uint8_t)((s->behav_kind + 1u) % 7u);
+            s->behav_kind = (uint8_t)((s->behav_kind + 1u) % SB_BH_COUNT);
             s->behav_period = 0;
             s->behav_a = (s->behav_kind == SB_BH_MOVE) ? 30.0f :
                          (s->behav_kind == SB_BH_BOUNCE) ? SB_DEFAULT_BOUNCE_POWER :
-                         (s->behav_kind == SB_BH_CONVEYOR) ? SB_DEFAULT_CONVEYOR_SPEED : 0.0f;
-            s->behav_b = 0.0f;
+                         (s->behav_kind == SB_BH_CONVEYOR) ? SB_DEFAULT_CONVEYOR_SPEED :
+                         (s->behav_kind == SB_BH_SWING) ? SB_DEFAULT_SWING_ANGLE : 0.0f;
+            s->behav_b = (s->behav_kind == SB_BH_SWING) ? SB_DEFAULT_SWING_LENGTH :
+                         (s->behav_kind == SB_BH_PENDULUM) ? SB_DEFAULT_PEND_LENGTH : 0.0f;
         }
     } else if (pl->sel_kind == SB_SEL_OBJECT && pl->sel_index >= 0 && pl->sel_index < (int32_t)ed->doc.obj_count) {
         SbEdObject* ob = &ed->doc.objects[pl->sel_index];
@@ -1007,11 +1011,16 @@ static void put_be32(uint8_t* p, uint32_t v) {
 }
 static void put_bef32(uint8_t* p, float f) { uint32_t b = 0; memcpy(&b, &f, 4); put_be32(p, b); }
 
+/* Behaviours the native module runs from the SBB2 table (move, spin and swing are animations). */
+static bool sb_native_behaviour(uint8_t k) {
+    return (k >= SB_BH_CRUMBLE && k <= SB_BH_BREAKABLE) || k == SB_BH_PENDULUM;
+}
+
 int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
     uint16_t nbh = 0;
     for (uint16_t i = 0; i < ed->doc.shape_count; i++) {
         uint8_t k = ed->doc.shapes[i].behav_kind;
-        if (k >= SB_BH_CRUMBLE && k <= SB_BH_BREAKABLE) nbh++;
+        if (sb_native_behaviour(k)) nbh++;
     }
     uint16_t nob = ed->doc.obj_count;
     uint32_t need = SB_BEHAV_HEADER_SIZE + (uint32_t)nbh * SB_BEHAV_ENTRY_SIZE + (uint32_t)nob * SB_OBJ_ENTRY_SIZE;
@@ -1027,7 +1036,7 @@ int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
     uint32_t off = SB_BEHAV_HEADER_SIZE;
     for (uint16_t i = 0; i < ed->doc.shape_count; i++) {
         const SbEdShape* s = &ed->doc.shapes[i];
-        if (s->behav_kind < SB_BH_CRUMBLE || s->behav_kind > SB_BH_BREAKABLE) continue;
+        if (!sb_native_behaviour(s->behav_kind)) continue;
         out[off + 0] = s->behav_kind;
         out[off + 1] = s->behav_cw ? 1u : 0u;
         if (sb_editor_shape_pristine(ed, i)) {
@@ -1137,13 +1146,15 @@ static int save_json_to(const SbEditor* ed, const char* path) {
         if (s->flags & SB_SHAPE_LEDGES) fprintf(f, ", \"ledges\": true");
         if (s->flags & SB_SHAPE_MIRROR) fprintf(f, ", \"mirror\": true");
         if (s->baked && ed->baked_count) fprintf(f, ", \"baked\": %u", (unsigned)(s->baked - 1u));
-        if (s->behav_kind > 0 && s->behav_kind < 7u) {
+        if (s->behav_kind > 0 && s->behav_kind < SB_BH_COUNT) {
             fprintf(f, ", \"behaviour\": {\"type\": \"%s\"", k_behaviours[s->behav_kind]);
             if (s->behav_period) fprintf(f, ", \"period\": %u", s->behav_period);
             if (s->behav_kind == SB_BH_MOVE) fprintf(f, ", \"dx\": %.2f, \"dy\": %.2f", s->behav_a, s->behav_b);
             else if (s->behav_kind == SB_BH_SPIN) fprintf(f, ", \"clockwise\": %s", s->behav_cw ? "true" : "false");
             else if (s->behav_kind == SB_BH_BOUNCE) fprintf(f, ", \"power\": %.2f", s->behav_a);
             else if (s->behav_kind == SB_BH_CONVEYOR) fprintf(f, ", \"speed\": %.2f", s->behav_a);
+            else if (s->behav_kind == SB_BH_SWING || s->behav_kind == SB_BH_PENDULUM)
+                fprintf(f, ", \"angle\": %.2f, \"length\": %.2f", s->behav_a, s->behav_b);
             fprintf(f, "}");
         }
         fprintf(f, "}%s\n", (i + 1u < d->shape_count) ? "," : "");
@@ -1288,8 +1299,8 @@ static bool parse_shape(const char* item, SbEdShape* s) {
         if (s->poly_count < 3u) exact = false;
     }
     const char* bh = strstr(item, "\"behaviour\"");
-    if (bh && json_extract_str(bh, "type", tmp, sizeof(tmp)) && find_name_idx(tmp, k_behaviours, 7) < 0) exact = false;
-    if (bh && json_extract_str(bh, "type", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_behaviours, 7)) >= 0) {
+    if (bh && json_extract_str(bh, "type", tmp, sizeof(tmp)) && find_name_idx(tmp, k_behaviours, SB_BH_COUNT) < 0) exact = false;
+    if (bh && json_extract_str(bh, "type", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_behaviours, SB_BH_COUNT)) >= 0) {
         s->behav_kind = (uint8_t)idx;
         float fv = 0.0f;
         if (json_extract_num(bh, "period", &fv)) s->behav_period = (uint16_t)sb_clampf(fv, 0.0f, SB_LOAD_PERIOD_MAX);
@@ -1297,6 +1308,13 @@ static bool parse_shape(const char* item, SbEdShape* s) {
         else if (s->behav_kind == SB_BH_SPIN) { if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? 1u : 0u; }
         else if (s->behav_kind == SB_BH_BOUNCE) json_extract_num(bh, "power", &s->behav_a);
         else if (s->behav_kind == SB_BH_CONVEYOR) json_extract_num(bh, "speed", &s->behav_a);
+        else if (s->behav_kind == SB_BH_SWING || s->behav_kind == SB_BH_PENDULUM) {
+            /* angle: swing either way / starting angle, degrees; length: centre to pivot (stagedoc.normalize) */
+            json_extract_num(bh, "angle", &s->behav_a);
+            json_extract_num(bh, "length", &s->behav_b);
+            s->behav_a = sb_clampf(s->behav_a, -180.0f, 180.0f);
+            s->behav_b = sb_clampf(s->behav_b, 0.0f, SB_PEND_MAX_LENGTH);
+        }
         s->behav_a = sb_clampf(s->behav_a, -SB_LOAD_BEHAV_MAX, SB_LOAD_BEHAV_MAX);
         s->behav_b = sb_clampf(s->behav_b, -SB_LOAD_BEHAV_MAX, SB_LOAD_BEHAV_MAX);
     }
@@ -1557,7 +1575,7 @@ static bool sb_needs_native(const SbEdDoc* d) {
     if (d->obj_count) return true;
     for (uint16_t i = 0; i < d->shape_count; i++) {
         uint8_t k = d->shapes[i].behav_kind;
-        if (k != SB_BH_NONE && k != SB_BH_MOVE && k != SB_BH_SPIN) return true;
+        if (k != SB_BH_NONE && k != SB_BH_MOVE && k != SB_BH_SPIN && k != SB_BH_SWING) return true;
     }
     return false;
 }
@@ -1891,6 +1909,8 @@ bool sb_editor_shape_pristine(const SbEditor* ed, uint16_t i) {
     if (!ed || i >= ed->doc.shape_count) return false;
     const SbEdShape* s = &ed->doc.shapes[i];
     if (!s->baked || s->baked > ed->baked_count || !ed->baked_ok[s->baked - 1u]) return false;
+    /* a pendulum moves by what happens in the match: the live pool always draws it, never the baked copy */
+    if (s->behav_kind == SB_BH_PENDULUM) return false;
     /* the first shape carrying this tag is the baked one; a copy (pasted, mirrored) is a new shape */
     for (uint16_t j = 0; j < i; j++) if (ed->doc.shapes[j].baked == s->baked) return false;
     return same_shape(s, &ed->baked[s->baked - 1u]);
@@ -2070,7 +2090,8 @@ static const char* const k_texture_names[] = {
     "Grass", "Dirt", "Stone", "Brick", "Wood", "Metal", "Ice", "Lava",
     "Sand", "Checker", "White", "Water", "Tile", "Grate", "Cloud", "Space"
 };
-static const char* const k_effect_names[] = { "None", "Move", "Spin", "Crumble", "Bounce", "Conveyor", "Breakable" };
+static const char* const k_effect_names[] = { "None", "Move", "Spin", "Crumble", "Bounce", "Conveyor", "Breakable",
+                                              "Swing", "Pendulum" };
 static const char* const k_host_names[] = { "Battlefield", "Final Dest" };
 static const char* const k_music_names[] = {
     "Mute City", "Battlefield", "Final Dest", "Fountain", "Yoshi's Story", "Corneria",
@@ -2250,7 +2271,7 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
         hud_put(h, 1, 1, G(L), G(R), 0, ANY, "Turn");
         hud_put(h, 2, 0, G(X), 0, 0, ANY, "Type: %s", k_solidity_names[s->solidity % SB_SOLIDITY_COUNT]);
         hud_put(h, 2, 1, G(DDOWN), 0, 0, ANY, "Texture: %s", k_texture_names[s->texture % 16u]);
-        hud_put(h, 3, 0, G(Y), 0, 0, ANY, "Effect: %s", k_effect_names[s->behav_kind % 7u]);
+        hud_put(h, 3, 0, G(Y), 0, 0, ANY, "Effect: %s", k_effect_names[s->behav_kind % SB_BH_COUNT]);
         hud_put(h, 3, 1, G(L), G(X), 0, HOLD, "Mirror");
         hud_put(h, 4, 0, G(DUP), 0, 0, HOLD, "Depth, Ledges: %s", (s->flags & SB_SHAPE_LEDGES) ? "On" : "Off");
         hud_put(h, 4, 1, G(L), G(R), G(DUP), HOLD, "Playtest");

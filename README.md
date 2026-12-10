@@ -13,9 +13,10 @@ players' stages and play them on the **Custom stage** tile, online too.
 > git history (before this change) and in the old v0.6.0 release, which is no longer maintained.
 
 Stages are **data only**: a rebuilt Battlefield (`GrNBa.dat`) or Final Destination (`GrNLa.dat`) file that the
-retail stage code drives. Moving and spinning shapes are baked as looping joint animations, so they are
-rollback-safe and draw smoothly at unlocked frame rates. Crumble, bounce, conveyor, breakable shapes, flippers and
-item spawners are run by the native module.
+retail stage code drives. Moving, spinning and swinging shapes are baked as looping joint animations, so they are
+rollback-safe and draw smoothly at unlocked frame rates. Crumble, bounce, conveyor, breakable and pendulum shapes,
+flippers and item spawners are run by the native module. `examples/pendulum_pit.json` is Pendulum Pit, the first of
+the xdelta physics stages ported to a `.sbstage`.
 
 Checked against **Melee Unlocked 1.0.67** (host API 44).
 
