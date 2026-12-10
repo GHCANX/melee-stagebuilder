@@ -125,8 +125,14 @@ class SbHudEntry(ctypes.Structure):
     _fields_ = [("glyphs", ctypes.c_uint8 * 3), ("combo", ctypes.c_uint8), ("label", ctypes.c_char * 24)]
 
 
+class SbHudKey(ctypes.Structure):
+    _fields_ = [("label", ctypes.c_char * 6), ("row", ctypes.c_uint8), ("col", ctypes.c_uint8),
+                ("width", ctypes.c_uint8), ("pad", ctypes.c_uint8)]
+
+
 class SbHud(ctypes.Structure):
-    _fields_ = [("title", ctypes.c_char * 56), ("entries", (SbHudEntry * 2) * 5)]
+    _fields_ = [("title", ctypes.c_char * 56), ("entries", (SbHudEntry * 2) * 5), ("kb_count", ctypes.c_uint8),
+                ("kb_sel", ctypes.c_uint8), ("kb_pad", ctypes.c_uint8 * 2), ("kb", SbHudKey * 48)]
 
 
 class SbLivePoolOps(ctypes.Structure):
@@ -1195,7 +1201,7 @@ class NativeModuleTests(unittest.TestCase):
         _, sync, boxes, _, _ = self._pool_recorder()
         nb0, _ = sync(ed)
         # a square polygon, then poke a spike in by hand: the corner list ends going up the first edge and back
-        doc_off = 4 + 4 * 160  # SbEditor: active, export_request, pad, 4 SbPlayerState
+        doc_off = 4 + 4 * 164  # SbEditor: active, export_request, pad, 4 SbPlayerState
         for _ in range(4):
             step(pressed=SB_BTN_DRIGHT)
         for mx, my in [(0, 0), (10, 0), (0, 10), (-10, 0)]:
@@ -1257,6 +1263,137 @@ class NativeModuleTests(unittest.TestCase):
             step(cy=1.0)
         self.assertAlmostEqual(zoom(), 0.5, places=4)  # clamped
 
+    def test_name_keyboard(self):
+        """The name page is typed on an on-screen keyboard: the stick picks a key (one key a push, then repeating),
+        A types it at the cursor, B deletes the letter before it, X or the Caps key switches case, Y or Done is done."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Kb")
+        hud = SbHud()
+        doc_off = 4 + 4 * 164
+        name = lambda: ed.raw[doc_off:doc_off + 24].split(b"\0")[0].decode()
+
+        def step(pressed=0, held=0, sx=0.0, sy=0.0):
+            inp = SbEditorInput(sx, sy, 0.0, 0.0, held, pressed)
+            self.lib.sb_editor_step(ed, ctypes.byref(inp))
+
+        def picked():
+            self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+            return hud.kb[hud.kb_sel].label.decode()
+
+        def push(sx=0.0, sy=0.0):
+            step(sx=sx, sy=sy)
+            step()
+
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        step(pressed=SB_BTN_Y)
+        for _ in range(5):
+            step(pressed=SB_BTN_DDOWN)
+        step(pressed=SB_BTN_A)  # the Name row: its keyboard
+        self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+        self.assertTrue(hud.title.decode().startswith("P1  Stage name"))
+        self.assertEqual(hud.kb_count, 45)
+        rows = {}
+        for i in range(hud.kb_count):
+            k = hud.kb[i]
+            rows.setdefault(k.row, []).append(k.label.decode())
+            for ch in "+[]":
+                self.assertNotIn(ch, k.label.decode())
+            self.assertLessEqual(k.col + k.width, 11)
+        self.assertEqual("".join(rows[0]), "1234567890-")
+        self.assertEqual(rows[4], ["Caps", "Space", "Done"])
+        self.assertEqual(picked(), "1")
+        # B at the end of "Kb" deletes letters; the name keeps the keyboard's case
+        step(pressed=SB_BTN_B)
+        step(pressed=SB_BTN_B)
+        self.assertEqual(name(), "")
+        push(sy=-1.0)  # down to Q
+        self.assertEqual(picked(), "q")  # "Kb" was not empty when opened: Caps stays off
+        step(pressed=SB_BTN_X)
+        self.assertEqual(picked(), "Q")
+        step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_X)
+        push(sx=1.0)
+        push(sx=1.0)
+        step(pressed=SB_BTN_A)  # e
+        self.assertEqual(name(), "Qe")
+        # a held stick moves one key, waits, then repeats
+        for _ in range(15):
+            step(sx=1.0)
+        self.assertEqual(picked(), "r")
+        for _ in range(11):
+            step(sx=1.0)
+        step()
+        self.assertEqual(picked(), "y")  # 2 more, 16 and 21 frames in
+        # rows wrap, and a shorter row keeps the column in range
+        for _ in range(6):
+            push(sx=1.0)
+        self.assertEqual(picked(), "q")  # past _ back to the row's start
+        push(sx=-1.0)
+        self.assertEqual(picked(), "_")
+        push(sy=-1.0)
+        push(sy=-1.0)
+        self.assertEqual(picked(), "!")  # the last key of "ZXCVBNM.!"
+        push(sy=-1.0)
+        self.assertEqual(picked(), "Done")
+        push(sx=-1.0)
+        self.assertEqual(picked(), "Space")
+        step(pressed=SB_BTN_A)
+        push(sx=-1.0)
+        step(pressed=SB_BTN_A)  # Caps
+        self.assertEqual(picked(), "Caps")
+        push(sy=1.0)
+        self.assertEqual(picked(), "Z")  # up from Caps: its first column
+        push(sy=-1.0)
+        push(sy=-1.0)
+        self.assertEqual(picked(), "1")  # the bottom row wraps to the top
+        step(pressed=SB_BTN_A)
+        self.assertEqual(name(), "Qe 1")
+        # D-Pad Left moves the cursor: A types there, B deletes before it
+        step(pressed=SB_BTN_DLEFT)
+        step(pressed=SB_BTN_DLEFT)
+        step(pressed=SB_BTN_A)
+        self.assertEqual(name(), "Qe1 1")
+        step(pressed=SB_BTN_B)
+        step(pressed=SB_BTN_B)
+        self.assertEqual(name(), "Q 1")
+        buf = ctypes.create_string_buffer(2048)
+        self.lib.sb_editor_hud_text_for_player(ed, 0, buf, 2048)
+        self.assertIn("(1)", buf.value.decode())
+        # no more than 23 letters
+        for _ in range(40):
+            step(pressed=SB_BTN_A)
+        self.assertEqual(len(name()), 23)
+        # Done keeps the name, trailing spaces dropped, back on the Name row
+        for _ in range(40):
+            step(pressed=SB_BTN_B)
+        self.assertEqual(name(), " 1")  # what was after the cursor
+        for _ in range(4):
+            step(pressed=SB_BTN_DRIGHT)
+        push(sy=1.0)  # the bottom row
+        push(sx=1.0)  # Space
+        step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_A)
+        self.assertEqual(name(), " 1  ")
+        push(sx=1.0)
+        step(pressed=SB_BTN_A)  # Done
+        self.assertEqual(name(), "1")  # spaces at either end dropped
+        self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+        self.assertTrue(hud.title.decode().startswith("P1  Stage Settings"))
+        self.assertEqual(hud.kb_count, 0)
+        # B on an empty name stays on the page; Y is done; a new name starts in capitals
+        step(pressed=SB_BTN_A)
+        for _ in range(3):
+            step(pressed=SB_BTN_B)
+        self.assertEqual(name(), "")
+        self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+        self.assertTrue(hud.title.decode().startswith("P1  Stage name"))
+        step(pressed=SB_BTN_Y)
+        self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+        self.assertTrue(hud.title.decode().startswith("P1  Stage Settings"))
+        step(pressed=SB_BTN_A)
+        self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+        self.assertIn("Caps: On", " ".join(hud.entries[r][c].label.decode() for r in range(5) for c in range(2)))
+
     def test_hud_text_fits_the_in_game_text_box(self):
         """Every HUD screen fits the game's text box: a title of at most 52 characters and 5 rows of two 26-character
         columns, each entry's button shapes (about two characters each) plus its label. SisLib eats '+', '[', ']'."""
@@ -1311,10 +1448,9 @@ class NativeModuleTests(unittest.TestCase):
         step(pressed=SB_BTN_A)                       # the Name row's page
         grab("name page")
         for _ in range(30):
-            step(pressed=SB_BTN_DRIGHT)
-            step(pressed=SB_BTN_DDOWN)
+            step(pressed=SB_BTN_A)  # type the picked key over and over
         grab("name page, long name")
-        step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_Y)
         grab("stage row 5, long name")
         for _ in range(5):
             step(pressed=SB_BTN_DUP)
