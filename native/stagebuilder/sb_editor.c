@@ -128,6 +128,7 @@ static const char* sb_parse_float(const char* p, float* out) {
 #define SB_LOAD_SCALE_MIN  0.25f    /* prop scale */
 #define SB_LOAD_SCALE_MAX  8.0f
 #define SB_LOAD_RESPAWN_MAX 1092.0f /* item respawn, seconds (65535 frames) */
+#define SB_LOAD_POLY_AREA_MIN 0.5f /* a polygon smaller than this (square units) is a line, not a shape */
 
 static float sb_clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 static float sb_coord(float v) { return sb_clampf(v, -SB_LOAD_COORD_MAX, SB_LOAD_COORD_MAX); }
@@ -1246,6 +1247,22 @@ static void parse_object(const char* item, SbEdObject* o) {
     o->y = sb_coord(o->y);
 }
 
+/* Whether a loaded shape can go into the game. A polygon must be one the editors and the baker accept: 3 or more
+ * corners, no crossing edges (commit_polygon_draft, stagedoc._polygon) and some area. A hand-edited file can hold
+ * any outline, and a crossing or flat one would reach the game's collision as a loop that runs over itself. */
+static bool sb_load_shape_ok(const SbEdShape* s) {
+    if (s->kind != 4u) return true;
+    if (s->poly_count < 3u || s->poly_count > SB_ED_MAX_POLY_PTS) return false;
+    if (sb_poly_crosses((const float (*)[2])s->poly_pts, s->poly_count)) return false;
+    float area = 0.0f;
+    for (uint8_t i = 0; i < s->poly_count; i++) {
+        const float* a = s->poly_pts[i];
+        const float* b = s->poly_pts[(i + 1u) % s->poly_count];
+        area += a[0] * b[1] - b[0] * a[1];
+    }
+    return fabsf(area) * 0.5f >= SB_LOAD_POLY_AREA_MIN;
+}
+
 int sb_editor_load_json(SbEditor* ed, const char* path) {
     if (!ed || !path) return -1;
     SB_FILE* f = sb_fopen(path, "rb");
@@ -1294,6 +1311,10 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
 
             SbEdShape* s = &ed->doc.shapes[ed->doc.shape_count++];
             (void)parse_shape(item, s);
+            if (!sb_load_shape_ok(s)) {
+                memset(s, 0, sizeof(*s));
+                ed->doc.shape_count--; /* a shape no editor or baker makes: left out, the same on every game */
+            }
             cur = p + 1;
         }
     }
@@ -1704,6 +1725,7 @@ int sb_editor_import_sbstage(SbEditor* ed, const char* path, char* err, uint32_t
     const uint8_t* meta = NULL;
     uint32_t meta_len = 0;
     size_t at = cd_off;
+    uint8_t seen = 0;
     for (uint32_t i = 0; i < count; i++) {
         if (at + 46u > eocd || sb_rd32(b + at) != 0x02014b50u) return import_fail(err, cap, "damaged file");
         uint32_t method = sb_rd16(b + at + 10), flags = sb_rd16(b + at + 8), crc = sb_rd32(b + at + 16);
@@ -1715,7 +1737,13 @@ int sb_editor_import_sbstage(SbEditor* ed, const char* path, char* err, uint32_t
         memcpy(name, b + at + 46u, nlen);
         name[nlen] = '\0';
         bool is_json = strcmp(name, "stage.json") == 0, is_meta = strcmp(name, "meta.json") == 0;
-        if (!is_json && !is_meta && strcmp(name, "preview.png") != 0) return import_fail(err, cap, "unexpected file in it");
+        bool is_preview = strcmp(name, "preview.png") == 0;
+        if (!is_json && !is_meta && !is_preview) return import_fail(err, cap, "unexpected file in it");
+        /* Each file once: with two stage.json entries, a reader that takes the first and one that takes the last
+         * would see two different stages (the online key is the first's). */
+        uint8_t bit = is_json ? 1u : is_meta ? 2u : 4u;
+        if (seen & bit) return import_fail(err, cap, "a file in it twice");
+        seen |= bit;
         if (flags & 1u) return import_fail(err, cap, "encrypted");
         if (method != 0u || csize != usize) return import_fail(err, cap, "compressed: re-save it");
         if ((size_t)loff + 30u > cd_off || sb_rd32(b + loff) != 0x04034b50u) return import_fail(err, cap, "damaged file");
