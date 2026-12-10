@@ -39,6 +39,7 @@
 #include <melee/lb/lbaudio_ax.h>
 #include <melee/lb/lbcollision.h>
 #include <melee/lb/lbarchive.h>
+#include <mu_disc.h>
 #include <melee/lb/lbspdisplay.h>
 #include <melee/gm/gm_1601.h>
 #include <melee/sc/types.h>
@@ -726,10 +727,13 @@ static int sb_pend_icon(SbRuntimeCtx* rc, uint16_t i) {
     HSD_JObj* parent = rc->mover_gobj ? GET_JOBJ(rc->mover_gobj) : NULL;
     HSD_Archive** arch = ifAll_GetArchive();
     if (free_k < 0 || !parent || !arch || !*arch) return -1;
-    DynamicModelDesc** models = NULL;
+    /* archive data keeps the console's 32-bit pointer slots (mu_disc.h), as ifstock.c reads it */
+    DISC_PTR(DynamicModelDesc)* models = NULL;
     lbArchive_LoadSections(*arch, (void**)&models, "Stc_scemdls", NULL);
-    if (!models || !models[0] || !models[0]->joint) return -1;
-    HSD_JObj* icon = HSD_JObjLoadJoint(models[0]->joint);
+    DynamicModelDesc* desc = models ? DP(models[0]) : NULL;
+    HSD_Joint* joint = desc ? DP(desc->joint) : NULL;
+    if (!joint) return -1;
+    HSD_JObj* icon = HSD_JObjLoadJoint(joint);
     if (!icon) return -1;
     HSD_JObj* leaf = NULL;
     lb_80011E24(icon, &leaf, 1, -1);
@@ -739,7 +743,7 @@ static int sb_pend_icon(SbRuntimeCtx* rc, uint16_t i) {
     HSD_JObjAddChild(parent, icon);
     rc->icon[free_k] = icon;
     rc->icon_leaf[free_k] = leaf;
-    rc->icon_desc[free_k] = models[0];
+    rc->icon_desc[free_k] = desc;
     rc->icon_shape[free_k] = i;
     return free_k;
 }
@@ -754,7 +758,7 @@ static void host_set_owner(void* ctx, uint16_t jobj_idx, void* fighter_gobj, uin
     uint16_t i = (uint16_t)(jobj_idx & 0x7FFFu);
     if (i >= SB_ED_MAX_SHAPES) return;
     uint32_t r = SB_PEND_NEUTRAL, g = SB_PEND_NEUTRAL, b = SB_PEND_NEUTRAL;
-    int kind = (int)fp->kind, costume = fp->x619_costume_id;
+    int kind = (int)fp->kind, costume = fp->costume_id;
     if (kind >= 0 && kind < 27 && costume < 6) {
         const uint8_t* c = k_costume_rgb[kind][costume];
         if (c[0] | c[1] | c[2]) { r = c[0]; g = c[1]; b = c[2]; }
