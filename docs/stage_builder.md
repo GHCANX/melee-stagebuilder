@@ -133,6 +133,8 @@ budget is the only limit: shapes, props and polygon points are no longer capped 
 | Light tint | written every frame | baked into the light colours |
 | Backgrounds | 1 of 3 | up to 3, cycled by the host |
 | Move, spin | blob matrices | looping joint animation |
+| Swing | none | looping joint animation about a pivot above the shape, with a rope |
+| Pendulum (Pendulum Pit's physics) | physics stage blob | static at rest with a warning; in a match with the native module, drawn by its live pool and run from the `SBB2` table |
 | Crumble, bounce, conveyor, breakable | blob | static with a warning; with `--native`, an `SBB2` table run by the native module |
 | Flipper, item spawner objects | blob | left out with a warning; with `--native`, run by the native module |
 | Title card | blob | Mods page shows the name and preview; with `--native`, shown in the match by the native module |
@@ -399,8 +401,33 @@ fixed limits. Added:
 | `camera_distance` | `[min, max]` camera zoom distance |
 | `items` | up to 20 item spawn points |
 
-Behaviours `move` (`dx`, `dy`, `period`) and `spin` (`period`, `clockwise`) are baked. `crumble`, `bounce`,
-`conveyor` and `breakable` are baked into the `SBB2` table with `--native`, and otherwise warned about. Binary `.stagedoc` files still load.
+Behaviours `move` (`dx`, `dy`, `period`), `spin` (`period`, `clockwise`) and `swing` (`angle`, `length`, `period`)
+are baked. `crumble`, `bounce`, `conveyor` and `breakable` are baked into the `SBB2` table with `--native`, and
+otherwise warned about. A `pendulum` (`angle`, `length`) is baked at rest; the native module hides that copy and runs
+it in the match (below).
+
+### Swing and pendulum
+
+Both hang from a pivot `length` units straight above the shape's centre (defaults 40 and 58, at most 300) and draw a
+wooden rope from the pivot to the shape.
+
+- **Swing** swings `angle` degrees either way (default 45) once every `period` frames (default 180): rotation z =
+  angle x sin(2 pi t / period). Baked, it is a spline animation on the mover's parent joint at the pivot; in a match
+  the live pool draws the same curve (`sb_swing_angle`).
+- **Pendulum** is Pendulum Pit's physics (melee-physics-stages `tools/tetherball_physics/physics.c`), run by
+  `gr_stagebuilder.c`: gravity 0.12, damping 0.998 per frame, at most 30.45 units per frame. A fighter's hitbox that
+  sweeps into it (shape radius = half its larger side) freezes it for the hitlag (damage x 0.5 / 3 + 3 frames, and
+  the attacker gets the same hitlag through the game's item-hit path), then pushes it away from the attacker by
+  (damage + bkb x 0.10 + kbg x 0.05) x 0.43125 / length along its tangent. A hit against its swing reverses it. Faster
+  than 1.6 units per frame it hurts: the game's stage hazard check (`ftCo_800C07F8`, type 1) asks
+  `sb_pendulum_contact` about each fighter's hurtboxes, and a hit does 6 + 1.5 per unit per frame above 1.6, set
+  knockback 36.2 + 21.7 and growth 58 + 8.7 per the same, launched from the ball's centre through the contact
+  point. The fighter who hit it last (and their Nana) is immune, each fighter has a 25-frame cooldown either way, and
+  a raised shield in its path takes shield damage and turns it back at 0.6 of its speed. Its state lives in the
+  module's match state (heap), so rollback restores it. The fighter who owns it shows on it: their costume colour
+  tints the shape's pool slots (`SbPoolLive.tint`, the pool's `set_slot_tint`; the rope keeps its own), and their
+  stock icon (the HUD's `Stc_scemdls` model from IfAll, jumped to their character and costume) sits on its face.
+  Not ported yet: the camera following it and the home-run bat sound. Binary `.stagedoc` files still load.
 
 ## Verification
 

@@ -23,6 +23,8 @@ SB_BH_CRUMBLE = 3
 SB_BH_BOUNCE = 4
 SB_BH_CONVEYOR = 5
 SB_BH_BREAKABLE = 6
+SB_BH_SWING = 7
+SB_BH_PENDULUM = 8
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -76,7 +78,9 @@ def compile_native_lib(tmp_dir):
 
 
 class SbHitboxSnapshot(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_float), ("y", ctypes.c_float), ("radius", ctypes.c_float)]
+    _fields_ = [("x", ctypes.c_float), ("y", ctypes.c_float), ("radius", ctypes.c_float),
+                ("prev_x", ctypes.c_float), ("prev_y", ctypes.c_float), ("damage", ctypes.c_float),
+                ("angle", ctypes.c_int32), ("kbg", ctypes.c_int32), ("bkb", ctypes.c_int32), ("index", ctypes.c_uint8)]
 
 
 class SbFighterSnapshot(ctypes.Structure):
@@ -89,7 +93,22 @@ class SbFighterSnapshot(ctypes.Structure):
         ("floor_group", ctypes.c_int32),
         ("hitbox_count", ctypes.c_uint8),
         ("hitboxes", SbHitboxSnapshot * 4),
+        ("slot", ctypes.c_uint8),
+        ("port", ctypes.c_uint8),
+        ("shield", ctypes.c_bool),
+        ("shield_x", ctypes.c_float),
+        ("shield_y", ctypes.c_float),
+        ("shield_r", ctypes.c_float),
     ]
+
+
+class SbHurtCapsule(ctypes.Structure):
+    _fields_ = [("ax", ctypes.c_float), ("ay", ctypes.c_float), ("bx", ctypes.c_float), ("by", ctypes.c_float),
+                ("radius", ctypes.c_float)]
+
+
+class SbStageHit(ctypes.Structure):
+    _fields_ = [("damage", ctypes.c_int32), ("angle", ctypes.c_int32), ("kbg", ctypes.c_int32), ("wdsk", ctypes.c_int32)]
 
 
 class SbItemStatus(ctypes.Structure):
@@ -107,6 +126,12 @@ class SbHostOps(ctypes.Structure):
         ("spawn_item", ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_float, ctypes.c_float)),
         ("query_item", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(SbItemStatus))),
         ("update_title_card", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint8, ctypes.c_bool)),
+        ("set_joint_rotation", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_float, ctypes.c_float,
+                                                ctypes.c_float)),
+        ("attacker_hit", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_int32)),
+        ("shield_hit", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32, ctypes.c_float,
+                                        ctypes.c_float, ctypes.c_float)),
+        ("set_owner", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_void_p, ctypes.c_uint8)),
     ]
 
 
@@ -125,8 +150,14 @@ class SbHudEntry(ctypes.Structure):
     _fields_ = [("glyphs", ctypes.c_uint8 * 3), ("combo", ctypes.c_uint8), ("label", ctypes.c_char * 24)]
 
 
+class SbHudKey(ctypes.Structure):
+    _fields_ = [("label", ctypes.c_char * 6), ("row", ctypes.c_uint8), ("col", ctypes.c_uint8),
+                ("width", ctypes.c_uint8), ("pad", ctypes.c_uint8)]
+
+
 class SbHud(ctypes.Structure):
-    _fields_ = [("title", ctypes.c_char * 56), ("entries", (SbHudEntry * 2) * 5)]
+    _fields_ = [("title", ctypes.c_char * 56), ("entries", (SbHudEntry * 2) * 5), ("kb_count", ctypes.c_uint8),
+                ("kb_sel", ctypes.c_uint8), ("kb_pad", ctypes.c_uint8 * 2), ("kb", SbHudKey * 48)]
 
 
 class SbLivePoolOps(ctypes.Structure):
@@ -142,12 +173,14 @@ class SbLivePoolOps(ctypes.Structure):
                                          ctypes.c_uint16, ctypes.c_bool)),
         ("set_ledges", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_bool)),
         ("set_one_way", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_uint8)),
+        ("set_slot_tint", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_uint32)),
     ]
 
 
 class SbPoolLive(ctypes.Structure):
     _fields_ = [("frame", ctypes.c_uint32), ("hidden", ctypes.c_uint64), ("offset", (ctypes.c_float * 2) * 64),
-                ("outlines", ctypes.c_uint8), ("outline_verts", ctypes.c_uint8)]
+                ("outlines", ctypes.c_uint8), ("outline_verts", ctypes.c_uint8), ("angle", ctypes.c_float * 64),
+                ("tint", ctypes.c_uint32 * 64)]
 
 
 ED_BUF_SIZE = 1024 * 1024  # generously sized for SbEditor (includes 16-deep undo/redo stacks)
@@ -166,6 +199,9 @@ class NativeModuleTests(unittest.TestCase):
             ctypes.c_void_p, ctypes.POINTER(SbFighterSnapshot), ctypes.c_uint32,
             ctypes.POINTER(SbHostOps), ctypes.c_void_p,
         ]
+        cls.lib.sb_pendulum_contact.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_bool, ctypes.c_float,
+                                                ctypes.POINTER(SbHurtCapsule), ctypes.c_uint32, ctypes.POINTER(SbStageHit)]
+        cls.lib.sb_pendulum_contact.restype = ctypes.c_bool
         cls.lib.sb_title_alpha.argtypes = [ctypes.c_uint32]
         cls.lib.sb_title_alpha.restype = ctypes.c_uint8
 
@@ -215,7 +251,7 @@ class NativeModuleTests(unittest.TestCase):
         cls.lib.sb_live_pool_sync_frame.restype = ctypes.c_uint16
 
     def test_all_iso_features(self):
-        state = ctypes.create_string_buffer(8192)
+        state = ctypes.create_string_buffer(16384)
         blob = pack_sbb2(
             "Sky Arena",
             behaviours=[
@@ -328,7 +364,7 @@ class NativeModuleTests(unittest.TestCase):
         mu_export.hsdtool("dump-sbb2", r["baked"], sbb_bin)
         with open(sbb_bin, "rb") as f:
             raw = f.read()
-        state = ctypes.create_string_buffer(8192)
+        state = ctypes.create_string_buffer(16384)
         loaded = self.lib.sb_load_table(state, raw, len(raw))
         self.assertEqual(loaded, 5)  # 3 behaviours + 2 objects
 
@@ -361,7 +397,7 @@ class NativeModuleTests(unittest.TestCase):
         sbb_buf = ctypes.create_string_buffer(4096)
         nbytes = self.lib.sb_editor_build_sbb2(ed, sbb_buf, 4096)
         self.assertGreater(nbytes, 36)
-        state = ctypes.create_string_buffer(8192)
+        state = ctypes.create_string_buffer(16384)
         self.assertEqual(self.lib.sb_load_table(state, sbb_buf.raw[:nbytes], nbytes), 2)
 
         # Verify HUD text renders active tool & counts while editing
@@ -1195,7 +1231,7 @@ class NativeModuleTests(unittest.TestCase):
         _, sync, boxes, _, _ = self._pool_recorder()
         nb0, _ = sync(ed)
         # a square polygon, then poke a spike in by hand: the corner list ends going up the first edge and back
-        doc_off = 4 + 4 * 160  # SbEditor: active, export_request, pad, 4 SbPlayerState
+        doc_off = 4 + 4 * 164  # SbEditor: active, export_request, pad, 4 SbPlayerState
         for _ in range(4):
             step(pressed=SB_BTN_DRIGHT)
         for mx, my in [(0, 0), (10, 0), (0, 10), (-10, 0)]:
@@ -1257,6 +1293,137 @@ class NativeModuleTests(unittest.TestCase):
             step(cy=1.0)
         self.assertAlmostEqual(zoom(), 0.5, places=4)  # clamped
 
+    def test_name_keyboard(self):
+        """The name page is typed on an on-screen keyboard: the stick picks a key (one key a push, then repeating),
+        A types it at the cursor, B deletes the letter before it, X or the Caps key switches case, Y or Done is done."""
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Kb")
+        hud = SbHud()
+        doc_off = 4 + 4 * 164
+        name = lambda: ed.raw[doc_off:doc_off + 24].split(b"\0")[0].decode()
+
+        def step(pressed=0, held=0, sx=0.0, sy=0.0):
+            inp = SbEditorInput(sx, sy, 0.0, 0.0, held, pressed)
+            self.lib.sb_editor_step(ed, ctypes.byref(inp))
+
+        def picked():
+            self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+            return hud.kb[hud.kb_sel].label.decode()
+
+        def push(sx=0.0, sy=0.0):
+            step(sx=sx, sy=sy)
+            step()
+
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        step(pressed=SB_BTN_Y)
+        for _ in range(5):
+            step(pressed=SB_BTN_DDOWN)
+        step(pressed=SB_BTN_A)  # the Name row: its keyboard
+        self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+        self.assertTrue(hud.title.decode().startswith("P1  Stage name"))
+        self.assertEqual(hud.kb_count, 45)
+        rows = {}
+        for i in range(hud.kb_count):
+            k = hud.kb[i]
+            rows.setdefault(k.row, []).append(k.label.decode())
+            for ch in "+[]":
+                self.assertNotIn(ch, k.label.decode())
+            self.assertLessEqual(k.col + k.width, 11)
+        self.assertEqual("".join(rows[0]), "1234567890-")
+        self.assertEqual(rows[4], ["Caps", "Space", "Done"])
+        self.assertEqual(picked(), "1")
+        # B at the end of "Kb" deletes letters; the name keeps the keyboard's case
+        step(pressed=SB_BTN_B)
+        step(pressed=SB_BTN_B)
+        self.assertEqual(name(), "")
+        push(sy=-1.0)  # down to Q
+        self.assertEqual(picked(), "q")  # "Kb" was not empty when opened: Caps stays off
+        step(pressed=SB_BTN_X)
+        self.assertEqual(picked(), "Q")
+        step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_X)
+        push(sx=1.0)
+        push(sx=1.0)
+        step(pressed=SB_BTN_A)  # e
+        self.assertEqual(name(), "Qe")
+        # a held stick moves one key, waits, then repeats
+        for _ in range(15):
+            step(sx=1.0)
+        self.assertEqual(picked(), "r")
+        for _ in range(11):
+            step(sx=1.0)
+        step()
+        self.assertEqual(picked(), "y")  # 2 more, 16 and 21 frames in
+        # rows wrap, and a shorter row keeps the column in range
+        for _ in range(6):
+            push(sx=1.0)
+        self.assertEqual(picked(), "q")  # past _ back to the row's start
+        push(sx=-1.0)
+        self.assertEqual(picked(), "_")
+        push(sy=-1.0)
+        push(sy=-1.0)
+        self.assertEqual(picked(), "!")  # the last key of "ZXCVBNM.!"
+        push(sy=-1.0)
+        self.assertEqual(picked(), "Done")
+        push(sx=-1.0)
+        self.assertEqual(picked(), "Space")
+        step(pressed=SB_BTN_A)
+        push(sx=-1.0)
+        step(pressed=SB_BTN_A)  # Caps
+        self.assertEqual(picked(), "Caps")
+        push(sy=1.0)
+        self.assertEqual(picked(), "Z")  # up from Caps: its first column
+        push(sy=-1.0)
+        push(sy=-1.0)
+        self.assertEqual(picked(), "1")  # the bottom row wraps to the top
+        step(pressed=SB_BTN_A)
+        self.assertEqual(name(), "Qe 1")
+        # D-Pad Left moves the cursor: A types there, B deletes before it
+        step(pressed=SB_BTN_DLEFT)
+        step(pressed=SB_BTN_DLEFT)
+        step(pressed=SB_BTN_A)
+        self.assertEqual(name(), "Qe1 1")
+        step(pressed=SB_BTN_B)
+        step(pressed=SB_BTN_B)
+        self.assertEqual(name(), "Q 1")
+        buf = ctypes.create_string_buffer(2048)
+        self.lib.sb_editor_hud_text_for_player(ed, 0, buf, 2048)
+        self.assertIn("(1)", buf.value.decode())
+        # no more than 23 letters
+        for _ in range(40):
+            step(pressed=SB_BTN_A)
+        self.assertEqual(len(name()), 23)
+        # Done keeps the name, trailing spaces dropped, back on the Name row
+        for _ in range(40):
+            step(pressed=SB_BTN_B)
+        self.assertEqual(name(), " 1")  # what was after the cursor
+        for _ in range(4):
+            step(pressed=SB_BTN_DRIGHT)
+        push(sy=1.0)  # the bottom row
+        push(sx=1.0)  # Space
+        step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_A)
+        self.assertEqual(name(), " 1  ")
+        push(sx=1.0)
+        step(pressed=SB_BTN_A)  # Done
+        self.assertEqual(name(), "1")  # spaces at either end dropped
+        self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+        self.assertTrue(hud.title.decode().startswith("P1  Stage Settings"))
+        self.assertEqual(hud.kb_count, 0)
+        # B on an empty name stays on the page; Y is done; a new name starts in capitals
+        step(pressed=SB_BTN_A)
+        for _ in range(3):
+            step(pressed=SB_BTN_B)
+        self.assertEqual(name(), "")
+        self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+        self.assertTrue(hud.title.decode().startswith("P1  Stage name"))
+        step(pressed=SB_BTN_Y)
+        self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+        self.assertTrue(hud.title.decode().startswith("P1  Stage Settings"))
+        step(pressed=SB_BTN_A)
+        self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+        self.assertIn("Caps: On", " ".join(hud.entries[r][c].label.decode() for r in range(5) for c in range(2)))
+
     def test_hud_text_fits_the_in_game_text_box(self):
         """Every HUD screen fits the game's text box: a title of at most 52 characters and 5 rows of two 26-character
         columns, each entry's button shapes (about two characters each) plus its label. SisLib eats '+', '[', ']'."""
@@ -1311,10 +1478,9 @@ class NativeModuleTests(unittest.TestCase):
         step(pressed=SB_BTN_A)                       # the Name row's page
         grab("name page")
         for _ in range(30):
-            step(pressed=SB_BTN_DRIGHT)
-            step(pressed=SB_BTN_DDOWN)
+            step(pressed=SB_BTN_A)  # type the picked key over and over
         grab("name page, long name")
-        step(pressed=SB_BTN_A)
+        step(pressed=SB_BTN_Y)
         grab("stage row 5, long name")
         for _ in range(5):
             step(pressed=SB_BTN_DUP)
@@ -1435,6 +1601,217 @@ class NativeModuleTests(unittest.TestCase):
         self.assertEqual(len(mdoc["shapes"]), 6)
         self.assertAlmostEqual(mdoc["shapes"][4]["x"], -mdoc["shapes"][5]["x"], places=1)
 
+    def _pend_ops(self, events):
+        return SbHostOps(
+            set_group_enabled=SbHostOps._fields_[0][1](lambda *a: None),
+            set_joint_hidden=SbHostOps._fields_[1][1](lambda *a: None),
+            set_joint_offset=SbHostOps._fields_[2][1](lambda *a: None),
+            apply_bounce=SbHostOps._fields_[3][1](lambda *a: None),
+            apply_conveyor=SbHostOps._fields_[4][1](lambda *a: None),
+            spawn_flipper=SbHostOps._fields_[5][1](lambda *a: None),
+            spawn_item=SbHostOps._fields_[6][1](lambda *a: None),
+            query_item=SbHostOps._fields_[7][1](lambda *a: None),
+            update_title_card=SbHostOps._fields_[8][1](lambda *a: None),
+            set_joint_rotation=SbHostOps._fields_[9][1](
+                lambda _c, j, px, py, th: events.append(("rot", j, round(px, 2), round(py, 2), th))),
+            attacker_hit=SbHostOps._fields_[10][1](lambda _c, f, h, lag: events.append(("attacker", f, h, lag))),
+            shield_hit=SbHostOps._fields_[11][1](lambda _c, f, dmg, d, x, y: events.append(("shield", f, dmg, d))),
+            set_owner=SbHostOps._fields_[12][1](lambda _c, j, f, port: events.append(("owner", j, f, port))),
+        )
+
+    def test_pendulum_physics(self):
+        """A pendulum (Pendulum Pit's physics): a hit freezes it for the hitlag, then sends it away from the attacker;
+        once fast enough it hits other fighters' hurtboxes (not the one who hit it, and once per cooldown), and a
+        raised shield turns it back."""
+        state = ctypes.create_string_buffer(16384)
+        key = 0x8000
+        blob = pack_sbb2("Pendulum Pit", [(SB_BH_PENDULUM, 0, key, key, 0, 0.0, 38.0, 20.4, 20.4, 0.0, 0.0, 58.0)], [],
+                         title_card=False)
+        self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), 1)
+        events = []
+        ops = self._pend_ops(events)
+        idle = SbFighterSnapshot(gobj=1, x=-200.0, y=0.0, grounded=True, slot=0, port=0)
+        self.lib.sb_step_frame(state, ctypes.byref(idle), 1, ctypes.byref(ops), None)
+        self.assertEqual(events[-1][:4], ("rot", key, 0.0, 96.0))  # pivot: 58 above the ball's centre
+        self.assertAlmostEqual(events[-1][4], 0.0)
+
+        hit = SbStageHit()
+        on_ball = (SbHurtCapsule * 1)(SbHurtCapsule(ax=0.0, ay=30.0, bx=0.0, by=46.0, radius=3.0))
+        self.assertFalse(self.lib.sb_pendulum_contact(state, 2, 1, False, 1.0, on_ball, 1, ctypes.byref(hit)))  # at rest
+
+        # P1 hits it from the left: 12 damage, 45 degrees, kbg 100, bkb 30 -> strength 12 + 3 + 5 = 20
+        attacker = SbFighterSnapshot(gobj=7, x=-10.0, y=30.0, grounded=True, slot=0, port=0, hitbox_count=1)
+        attacker.hitboxes[0] = SbHitboxSnapshot(x=-5.0, y=38.0, radius=4.0, prev_x=-15.0, prev_y=38.0, damage=12.0,
+                                                angle=45, kbg=100, bkb=30, index=2)
+        events.clear()
+        self.lib.sb_step_frame(state, ctypes.byref(attacker), 1, ctypes.byref(ops), None)
+        self.assertIn(("attacker", 7, 2, 6), events)  # hitlag from half the damage
+        self.assertIn(("owner", key, 7, 0), events)  # P1 owns it now: their colour and icon on it
+        thetas = []
+        for _ in range(6):  # frozen for 6 * 0.5 / 3 + 3 = 4 more frames, then off to the right (theta grows)
+            events.clear()
+            self.lib.sb_step_frame(state, ctypes.byref(idle), 1, ctypes.byref(ops), None)
+            thetas.append(events[-1][4])
+        self.assertEqual(thetas[:4], [0.0] * 4)
+        w = math.cos(math.radians(45)) * 20 * 0.43125 / 58
+        self.assertAlmostEqual(thetas[4], w * 0.998 - 0.0, places=3)
+        self.assertGreater(thetas[5], thetas[4])
+
+        # Fast now: P2's hurtbox where the ball is gets hit; P1 (who hit it last) does not, nor P2 again right away
+        th = thetas[-1]
+        bx, by = 58 * math.sin(th), 96 - 58 * math.cos(th)
+        near = (SbHurtCapsule * 1)(SbHurtCapsule(ax=bx + 12.0, ay=by - 5.0, bx=bx + 12.0, by=by + 5.0, radius=3.0))
+        self.assertFalse(self.lib.sb_pendulum_contact(state, 0, 0, False, 1.0, near, 1, ctypes.byref(hit)))
+        self.assertFalse(self.lib.sb_pendulum_contact(state, 2, 1, True, 1.0, near, 1, ctypes.byref(hit)))  # shield up
+        self.assertTrue(self.lib.sb_pendulum_contact(state, 2, 1, False, -1.0, near, 1, ctypes.byref(hit)))
+        speed = abs(w) * 58
+        self.assertLessEqual(abs(hit.damage - (6 + (speed - 1.6) * 1.5)), 2)
+        self.assertLessEqual(abs(hit.kbg - (58 + (speed - 1.6) * 8.7)), 2)
+        self.assertLessEqual(abs(hit.wdsk - (36.2 + (speed - 1.6) * 21.7)), 3)
+        self.assertLess(abs(hit.angle - round(math.degrees(math.atan2(0.0, 1.0)))), 2)  # ball centre -> contact
+        self.assertFalse(self.lib.sb_pendulum_contact(state, 2, 1, False, -1.0, near, 1, ctypes.byref(hit)))  # cooldown
+        far = (SbHurtCapsule * 1)(SbHurtCapsule(ax=bx + 40.0, ay=by, bx=bx + 40.0, by=by + 1.0, radius=3.0))
+        self.assertFalse(self.lib.sb_pendulum_contact(state, 4, 2, False, 1.0, far, 1, ctypes.byref(hit)))
+
+        # P3's shield in its path turns it back at 0.6 of its speed
+        self.lib.sb_step_frame(state, ctypes.byref(idle), 1, ctypes.byref(ops), None)
+        th = events[-1][4]
+        shield = SbFighterSnapshot(gobj=9, x=60.0, y=40.0, grounded=True, slot=4, port=2, shield=True,
+                                   shield_x=58 * math.sin(th) + 10.0, shield_y=96 - 58 * math.cos(th), shield_r=8.0)
+        events.clear()
+        self.lib.sb_step_frame(state, ctypes.byref(shield), 1, ctypes.byref(ops), None)
+        self.assertEqual([e[0] for e in events], ["shield", "rot"])
+        self.assertEqual(events[0][1], 9)
+        self.assertGreaterEqual(events[0][2], 6)
+        self.assertEqual(events[0][3], -1.0)  # pushed away from the ball
+        before = events[-1][4]
+        for _ in range(12):
+            events.clear()
+            self.lib.sb_step_frame(state, ctypes.byref(idle), 1, ctypes.byref(ops), None)
+        self.assertLess(events[-1][4], before)  # swinging back
+
+    def test_pendulum_hostile_values(self):
+        """A shared stage's pendulum numbers are clamped: no NaN or huge value makes it leave one turn or blow up."""
+        for a, b, w in ((float("nan"), float("nan"), float("nan")), (1e30, -1e30, 1e30), (-1e9, 1e-30, 0.0),
+                        (float("inf"), float("inf"), -5.0)):
+            state = ctypes.create_string_buffer(16384)
+            blob = pack_sbb2("X", [(SB_BH_PENDULUM, 0xFF, 0x8000, 0x8000, 0xFFFF, float("nan"), 1e38, w, w, 0.0, a, b)],
+                             [], title_card=False)
+            self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), 1)
+            events = []
+            ops = self._pend_ops(events)
+            ft = SbFighterSnapshot(gobj=1, x=0.0, y=0.0, slot=200, port=200, hitbox_count=200)
+            for h in range(4):
+                ft.hitboxes[h] = SbHitboxSnapshot(x=0.0, y=0.0, radius=float("inf"), prev_x=float("nan"),
+                                                  prev_y=0.0, damage=1e30, angle=-99999, kbg=2**31 - 1, bkb=-5, index=9)
+            for _ in range(200):
+                self.lib.sb_step_frame(state, ctypes.byref(ft), 1, ctypes.byref(ops), None)
+            rots = [e for e in events if e[0] == "rot"]
+            self.assertTrue(rots)
+            for e in rots:
+                self.assertTrue(math.isfinite(e[2]) and math.isfinite(e[3]) and abs(e[4]) <= math.pi + 1e-6, e)
+            hit = SbStageHit()
+            caps = (SbHurtCapsule * 1)(SbHurtCapsule(ax=float("nan"), ay=0.0, bx=0.0, by=float("inf"), radius=1e30))
+            self.lib.sb_pendulum_contact(state, 255, 255, False, float("nan"), caps, 1, ctypes.byref(hit))
+            self.assertTrue(0 <= hit.angle < 360 or hit.angle == 0)
+
+    def test_swing_and_pendulum_in_the_editor(self):
+        """Swing and pendulum shapes load and save (angle, length), Y cycles to them, a pendulum is in the SBB2 table
+        and a swing is not (it is an animation), and the live pool hangs both from their pivot with a rope."""
+        doc = {"name": "Hang", "shapes": [
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": 0, "y": 0, "w": 140, "h": 10},
+            {"kind": "slab", "solidity": "platform", "texture": "wood", "x": -50, "y": 40, "w": 30, "h": 4,
+             "behaviour": {"type": "swing", "angle": 30, "length": 50, "period": 200}},
+            {"kind": "circle", "solidity": "solid", "texture": "metal", "x": 40, "y": 40, "w": 20, "h": 20,
+             "behaviour": {"type": "pendulum", "angle": -20, "length": 60}},
+        ]}
+        path = os.path.join(self.tmp, "hang.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "hang_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        bh = [s.get("behaviour") for s in saved["shapes"]]
+        self.assertEqual(bh[1], {"type": "swing", "period": 200, "angle": 30.0, "length": 50.0})
+        self.assertEqual(bh[2], {"type": "pendulum", "angle": -20.0, "length": 60.0})
+        bake.plan(saved, native=True)  # the baker reads what the game writes
+
+        sbb = ctypes.create_string_buffer(4096)
+        n = self.lib.sb_editor_build_sbb2(ed, sbb, 4096)
+        self.assertEqual(struct.unpack_from(">H", sbb.raw, 6)[0], 1)  # the pendulum only
+        kind, _fl, grp, jobj = struct.unpack_from(">BBHH", sbb.raw, 36)
+        self.assertEqual((kind, grp, jobj), (SB_BH_PENDULUM, 0x8002, 0x8002))
+        a, b = struct.unpack_from(">ff", sbb.raw, 36 + 28)
+        self.assertEqual((a, b), (-20.0, 60.0))
+        self.assertGreater(n, 0)
+
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        boxes, tris, tex, owners = {}, {}, {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, w, h, r, v))),
+            SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda c, i, x, y, sx, sy, r, v: tris.__setitem__(i, (x, y, sx, sy, r, v))),
+            SbLivePoolOps._fields_[4][1](lambda c, tri, i, t: tex.__setitem__((bool(tri), i), t)),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+        )
+        tints = {}
+        ops.set_slot_tint = SbLivePoolOps._fields_[10][1](lambda c, tri, i, rgb: tints.__setitem__((bool(tri), i), rgb))
+        live = SbPoolLive()
+        live.angle[2] = 0.5
+        live.tint[2] = 0x01DC2D2D  # the pendulum's owner colour
+
+        def sync(frame):
+            boxes.clear(); tris.clear(); tex.clear(); owners.clear(); tints.clear()
+            live.frame = frame
+            nt = ctypes.c_uint16(0)
+            nb = self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+            return nb, nt.value
+
+        nb, nt = sync(50)  # a quarter of the swing's period: 30 degrees out, about the pivot 50 above it
+        slab = [boxes[i] for i in range(nb) if owners.get(i) == 1]
+        self.assertEqual(len(slab), 1)
+        x, y, _w, _h, r, _v = slab[0]
+        self.assertAlmostEqual(r, math.radians(30), places=4)
+        self.assertAlmostEqual(x, -50 + 50 * math.sin(math.radians(30)), places=3)
+        self.assertAlmostEqual(y, 90 - 50 * math.cos(math.radians(30)), places=3)
+        self.assertEqual(sum(1 for i in range(nt) if tex[(True, i)] == 4), 8)  # two ropes: 2 triangles, 2 slots each
+        # the owner colour is on the pendulum's slots only: not its rope, nor the other shapes
+        self.assertTrue(all(tints[(False, i)] == (0x01DC2D2D if owners[i] == 2 else 0) for i in range(nb)))
+        self.assertTrue(any(owners[i] == 2 for i in range(nb)))
+        tinted = [i for i in range(nt) if tints[(True, i)]]
+        self.assertTrue(tinted and all(tex[(True, i)] != 4 and tints[(True, i)] == 0x01DC2D2D for i in tinted))
+        nb2, nt2 = sync(150)  # three quarters: the other way
+        x2 = [boxes[i] for i in range(nb2) if owners.get(i) == 1][0][0]
+        self.assertAlmostEqual(x2, -50 - 50 * math.sin(math.radians(30)), places=3)
+
+        # Y on a selected shape cycles on to swing (defaults 45 degrees, length 40) and pendulum (length 58)
+        ed2 = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed2, b"Cycle")
+        def step(held=0, pressed=0):
+            inp = SbEditorInput(0.0, 0.0, 0.0, 0.0, held, pressed)
+            self.lib.sb_editor_step(ed2, ctypes.byref(inp))
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        step(pressed=SB_BTN_A)
+        for _ in range(7):
+            step(pressed=SB_BTN_Y)
+        out2 = os.path.join(self.tmp, "cycle.json")
+        self.lib.sb_editor_save_json(ed2, out2.encode())
+        with open(out2, encoding="utf-8") as f:
+            shapes = json.load(f)["shapes"]
+        self.assertEqual(shapes[-1]["behaviour"], {"type": "swing", "angle": 45.0, "length": 40.0})
+        step(pressed=SB_BTN_Y)
+        self.lib.sb_editor_save_json(ed2, out2.encode())
+        with open(out2, encoding="utf-8") as f:
+            shapes = json.load(f)["shapes"]
+        self.assertEqual(shapes[-1]["behaviour"], {"type": "pendulum", "angle": 0.0, "length": 58.0})
+
     def test_title_alpha_curve(self):
         self.assertEqual(self.lib.sb_title_alpha(0), 0)
         self.assertEqual(self.lib.sb_title_alpha(15), 255)
@@ -1443,7 +1820,7 @@ class NativeModuleTests(unittest.TestCase):
         self.assertEqual(self.lib.sb_title_alpha(180), 0)
 
     def test_bad_table_rejected(self):
-        state = ctypes.create_string_buffer(8192)
+        state = ctypes.create_string_buffer(16384)
         self.assertEqual(self.lib.sb_load_table(state, b"BAD!", 4), -1)
 
 

@@ -502,7 +502,8 @@ static class Bake
     }
 
     // move: translation pivot -> pivot + (dx, dy) -> pivot over the period, eased (spline keys with flat tangents);
-    // spin: rotation z 0 -> +-2 pi, linear. Both loop (the map gobj's anim_loops, SetAnimLoops).
+    // spin: rotation z 0 -> +-2 pi, linear; swing: rotation z swings either way (below). All loop (the map gobj's
+    // anim_loops, SetAnimLoops).
     static HSD_AOBJ MoverAnim(JsonElement a, float px, float py)
     {
         float period = a.GetProperty("period").GetSingle();
@@ -513,7 +514,21 @@ static class Bake
             new FOBJKey { Frame = period / 2, Value = v1, Tan = 0, InterpolationType = GXInterpolationType.HSD_A_OP_SPL },
             new FOBJKey { Frame = period, Value = v0, Tan = 0, InterpolationType = GXInterpolationType.HSD_A_OP_SPL },
         };
-        if (a.GetProperty("type").GetString() == "move")
+        var type = a.GetProperty("type").GetString();
+        if (type == "swing")
+        {
+            // swing: rotation z = angle * sin(2 pi t / period) about the pivot (the parent's translation), as the live
+            // pool draws it (gr_stagebuilder.h sb_swing_angle): spline keys at the quarter periods, sine slopes.
+            float amp = a.GetProperty("angle").GetSingle();
+            float slope = amp * 2f * MathF.PI / period;
+            FOBJKey K(float f, float v, float tan) =>
+                new FOBJKey { Frame = f, Value = v, Tan = tan, InterpolationType = GXInterpolationType.HSD_A_OP_SPL };
+            aobj.AddTrack((byte)JointTrackType.HSD_A_J_ROTZ, new List<FOBJKey>
+            {
+                K(0, 0, slope), K(period / 4, amp, 0), K(period / 2, 0, -slope), K(period * 3 / 4, -amp, 0), K(period, 0, slope),
+            });
+        }
+        else if (type == "move")
         {
             aobj.AddTrack((byte)JointTrackType.HSD_A_J_TRAX, Ease(px, px + a.GetProperty("dx").GetSingle()));
             aobj.AddTrack((byte)JointTrackType.HSD_A_J_TRAY, Ease(py, py + a.GetProperty("dy").GetSingle()));
