@@ -123,8 +123,8 @@ publishes them as a GitHub release. Run it by hand to get the same files as work
 
 **Staging and auto-merge.** CI runs only on the `staging` branch: open pull requests into `staging` (they run
 no checks by themselves; run the tests locally) and merge them there. Each push to `staging` runs CI once, and when it
-passes `.github/workflows/auto-merge.yml` opens the pull request `staging` -> `main` if there is none and merges it at
-the commit CI tested. Mark that pull request a draft or label it `no-automerge` to hold `main` back. The merge commit
+passes `.github/workflows/auto-merge.yml` merges the commit CI tested into `main`. To hold `main` back, open a pull
+request `staging` -> `main` as a draft or label it `no-automerge`. The merge commit
 is made by `github-actions[bot]`, so no personal email lands in history.
 
 | Path | What |

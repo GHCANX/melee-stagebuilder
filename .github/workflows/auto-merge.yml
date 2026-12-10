@@ -2,9 +2,9 @@ name: Auto-merge
 
 # Brings staging into main once CI passes on it (owner 12-10: actions run only on the staging branch). Work goes into
 # staging (pull requests into staging, merged by hand or when asked); each push to staging runs CI once
-# (ci.yml), and when that run passes this opens the pull request staging -> main if there is none, and merges it at
-# the commit CI tested. A pull request staging -> main that is a draft or labelled "no-automerge" is left alone, so
-# a release can be held back.
+# (ci.yml), and when that run passes this merges the commit CI tested into main (the merges API, no pull request
+# needed). To hold main back, open a pull request staging -> main as a draft or label it
+# "no-automerge".
 #
 # The merge is made with this workflow's GITHUB_TOKEN, so the merge commit is authored by
 # github-actions[bot] (a noreply address), not by a personal email. GitHub does not start other workflows for
@@ -47,17 +47,11 @@ jobs:
           fi
           ahead=$(gh api "repos/$REPO/compare/main...staging" --jq .ahead_by)
           if [ "$ahead" = 0 ]; then echo "main already has staging."; exit 0; fi
-          n=$(gh api "repos/$REPO/pulls?state=open&head=$owner:staging&base=main&per_page=100" --jq '.[0].number // empty')
-          if [ -z "$n" ]; then
-            n=$(gh api -X POST "repos/$REPO/pulls" -f head=staging -f base=main -f title="Staging into main" \
-                  -f body="Opened by auto-merge.yml after CI passed on staging at $HEAD_SHA." --jq .number)
-            echo "Opened #$n."
-          fi
-          pr=$(gh api "repos/$REPO/pulls/$n")
-          draft=$(jq -r '.draft' <<<"$pr")
-          skip=$(jq -r '[.labels[].name] | index("no-automerge") != null' <<<"$pr")
-          if [ "$draft" = true ]; then echo "#$n: draft. Skipping."; exit 0; fi
-          if [ "$skip" = true ]; then echo "#$n: labelled no-automerge. Skipping."; exit 0; fi
-          echo "Merging #$n at $HEAD_SHA."
-          # sha makes GitHub refuse the merge if staging moved after CI passed.
-          gh api -X PUT "repos/$REPO/pulls/$n/merge" -f merge_method=merge -f sha="$HEAD_SHA"
+          # An open pull request staging -> main that is a draft or labelled no-automerge holds main back.
+          held=$(gh api "repos/$REPO/pulls?state=open&head=$owner:staging&base=main&per_page=100" \
+                   --jq '[.[] | select(.draft or ([.labels[].name] | index("no-automerge") != null))] | length')
+          if [ "$held" != 0 ]; then echo "A held pull request staging -> main: not merging."; exit 0; fi
+          # Merged directly, no pull request needed; GitHub refuses with 409 on a conflict, and nothing is merged.
+          echo "Merging staging ($HEAD_SHA) into main."
+          gh api -X POST "repos/$REPO/merges" -f base=main -f head="$HEAD_SHA" \
+            -f commit_message="Merge staging into main (CI passed at $HEAD_SHA)"
