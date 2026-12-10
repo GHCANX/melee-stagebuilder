@@ -10,6 +10,7 @@ It also patches the checkout (each patch is skipped when already there, and the 
 when the code it expects has moved):
   - Battlefield's and Final Destination's init (decomp gr/grbattle.c, gr/grlast.c) call sb_attach_runtime, so
     the in-game editor attaches to stock-hosted stages;
+  - sourceport/patches/meleevs-native.patch gets the one context line 1.0.67 left behind (see MU_PATCH_FIXES);
   - the --match boot (sourceport/game/shim/mu_boot_match.c, mu_vi.c) starts the match by itself from the main
     menu, with 99 stocks, no time limit, pause allowed and each fighter in its own port.
 Build with the same Melee Unlocked version as the install you run it in (the host refuses another version's
@@ -126,10 +127,24 @@ SHIM_PATCHES = (
 )
 
 
+# Melee Unlocked 1.0.67 ships meleevs-native.patch out of step with melee-native.patch: melee-native.patch added
+# "|| mu_replay_tag(*slot)" to the fn_802FCC44 tag condition in gr/ifnametag.c, but meleevs-native.patch still has
+# the old line as context, so prepare_native_sources.py stops at "src/melee/if/ifnametag.c: patch does not apply".
+# Bring that context line (one space of patch prefix + the code) up to date; the hunk's line counts stay the same.
+MU_PATCH_FIXES = (
+    ("sourceport/patches/meleevs-native.patch", "|| mu_replay_tag(*slot)",
+     "          || mu_code_tag(*slot) == 1\n",
+     "          || mu_code_tag(*slot) == 1 || mu_replay_tag(*slot)   /* a replay's recorded name (12-08) */\n",
+     OPTIONAL),
+)
+
+
 def apply_patches(root, patches):
     for rel, marker, anchor, repl, *flags in patches:
         path = os.path.join(root, rel)
         if not os.path.isfile(path):
+            if OPTIONAL in flags:  # e.g. a Melee Unlocked without that patch file
+                continue
             raise SystemExit(f"error: {path} not found")
         with open(path, encoding="utf-8", newline="") as f:
             raw = f.read()
@@ -175,6 +190,7 @@ def decomp_roots(mu_repo):
 
 def patch_checkout(mu_repo):
     apply_patches(mu_repo, SHIM_PATCHES)
+    apply_patches(mu_repo, MU_PATCH_FIXES)
     roots = decomp_roots(mu_repo)
     if not roots:
         print("note: decomp sources not found yet; the grbattle.c/grlast.c hooks are added after "
