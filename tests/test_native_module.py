@@ -2,6 +2,7 @@
 """Cross-platform (Linux & Windows) tests for native/stagebuilder/ (gr_stagebuilder.c + sb_editor.c)
 including true C# (Bake.cs) -> C (sb_load_table) SBB2 binary interop and in-game editor -> bake.py JSON round-trip."""
 import ctypes
+import random
 import math
 import json
 import os
@@ -229,6 +230,8 @@ class NativeModuleTests(unittest.TestCase):
         cls.lib.sb_editor_hud_text_for_player.restype = ctypes.c_int
         cls.lib.sb_editor_hud_layout.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.POINTER(SbHud)]
         cls.lib.sb_editor_hud_layout.restype = ctypes.c_bool
+        cls.lib.sb_sis_text.argtypes = [ctypes.c_char_p, ctypes.c_uint32, ctypes.c_char_p]
+        cls.lib.sb_sis_text.restype = ctypes.c_uint32
         cls.lib.sb_glyph_name.argtypes = [ctypes.c_uint8]
         cls.lib.sb_glyph_name.restype = ctypes.c_char_p
         cls.lib.sb_editor_load_baked.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
@@ -1423,6 +1426,80 @@ class NativeModuleTests(unittest.TestCase):
         step(pressed=SB_BTN_A)
         self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
         self.assertIn("Caps: On", " ".join(hud.entries[r][c].label.decode() for r in range(5) for c in range(2)))
+
+    def test_sis_text_is_safe_for_the_game_text_encoder(self):
+        """Every string the HUD hands the game's text encoder (HSD_SisLib_803A67EC) is one it reads safely: it knows
+        letters, digits, space and " ' , - . : and reads any other byte as the first of a two-byte Shift-JIS pair. A
+        lone '&', '!' or '_' (name keyboard keys) took the string's end with it and encoded stack garbage, which
+        filled the match's SisLib heap and stopped the game. Retail's 128-byte encoded buffer is never overrun."""
+        plain = set(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 \"',-.:")
+        begins = set(b" .:0123456789")
+        pairs = {(0x81, lo) for lo in (0x49, 0x94, 0x90, 0x93, 0x95, 0x69, 0x6A, 0x96, 0x7B, 0x5E, 0x47, 0x83,
+                                       0x81, 0x84, 0x48, 0x97, 0x6D, 0x8F, 0x6E, 0x4F, 0x51, 0x6F, 0x62, 0x70, 0x60)}
+
+        def encode(raw):
+            """The retail encoder's output length, failing where it would read past the string's end."""
+            out, kern, i = 0, False, 0
+            while i < len(raw) and i < 0x80:
+                c = raw[i]
+                if c in begins:
+                    out += (0 if kern else 5) + 2
+                    kern = True
+                elif c in plain:
+                    out += 3
+                    kern = False
+                else:
+                    self.assertLess(i + 1, len(raw), raw)  # a pair's second byte, never the terminator
+                    self.assertIn((c, raw[i + 1]), pairs, raw)
+                    out += 3
+                    kern = False
+                    i += 1
+                i += 1
+            return out + (1 if kern else 0)
+
+        def clean(text, cap=64):
+            buf = ctypes.create_string_buffer(cap)
+            n = self.lib.sb_sis_text(buf, cap, text)
+            self.assertEqual(n, len(buf.value))
+            self.assertLess(n, cap)
+            self.assertLessEqual(encode(buf.value), 127, buf.value)
+            return buf.value
+
+        # Every key on the name keyboard, both cases.
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.lib.sb_editor_init(ed, b"Sis")
+        hud = SbHud()
+
+        def step(pressed=0, held=0):
+            self.lib.sb_editor_step(ed, ctypes.byref(SbEditorInput(0.0, 0.0, 0.0, 0.0, held, pressed)))
+
+        step(held=SB_BTN_L | SB_BTN_R, pressed=SB_BTN_DUP)
+        step(pressed=SB_BTN_Y)
+        for _ in range(5):
+            step(pressed=SB_BTN_DDOWN)
+        step(pressed=SB_BTN_A)
+        labels = set()
+        for _ in range(2):
+            self.assertTrue(self.lib.sb_editor_hud_layout(ed, 0, ctypes.byref(hud)))
+            self.assertEqual(hud.kb_count, 45)
+            labels |= {hud.kb[i].label for i in range(hud.kb_count)}
+            labels.add(hud.title)
+            step(pressed=SB_BTN_X)  # Caps
+        self.assertTrue({b"&", b"!", b"_"} <= labels)
+        for label in labels:
+            clean(label)
+        self.assertEqual(clean(b"&"), b"\x81\x95")
+        self.assertEqual(clean(b"Hi!"), b"Hi\x81\x49")
+        self.assertEqual(clean(b"A_B"), b"A\x81\x51B")
+        self.assertEqual(clean(b"Stage 1: Rock's"), b"Stage 1: Rock's")
+        self.assertEqual(clean(b"\xff\x01x\x7f"), b"  x ")  # a hostile name: no stray pair leads
+        self.assertEqual(clean(b"&&&", cap=4), b"\x81\x95")  # never half a pair
+        self.assertEqual(clean(b"", cap=1), b"")
+        # Long, mixed text stays within retail's buffer; random bytes never leave a pair half read.
+        clean(b"1a" * 40, cap=128)
+        rng = random.Random(7)
+        for _ in range(500):
+            clean(bytes(rng.randrange(1, 256) for _ in range(rng.randrange(0, 80))), cap=rng.choice((8, 64, 128)))
 
     def test_hud_text_fits_the_in_game_text_box(self):
         """Every HUD screen fits the game's text box: a title of at most 52 characters and 5 rows of two 26-character
