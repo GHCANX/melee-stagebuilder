@@ -18,7 +18,7 @@ rollback-safe and draw smoothly at unlocked frame rates. Crumble, bounce, convey
 flippers and item spawners are run by the native module. `examples/pendulum_pit.json` is Pendulum Pit, the first of
 the xdelta physics stages ported to a `.sbstage`.
 
-Checked against **Melee Unlocked 1.0.67** (host API 44).
+Checked against **Melee Unlocked 1.0.69** (host API 44).
 
 ## What is here, and what the fork takes from it
 
@@ -75,7 +75,7 @@ is for your own install only. Share stages as `.sbstage` files.
 
 ## Building the module into plain Melee Unlocked
 
-For development without the fork, check out Melee Unlocked at a tag (for example `v1.0.67`) and run:
+For development without the fork, check out Melee Unlocked at a tag (for example `v1.0.69`) and run:
 
 ```bash
 python3 scripts/install_native_module.py path/to/melee-unlocked --build
