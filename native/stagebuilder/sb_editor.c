@@ -23,6 +23,7 @@ size_t sb_crt_fread(void* buf, size_t size, size_t n, void* f) __asm__("fread");
 int sb_crt_fclose(void* f) __asm__("fclose");
 int sb_crt_remove(const char* path) __asm__("remove");
 int sb_crt_rename(const char* from, const char* to) __asm__("rename");
+void* sb_crt_malloc(size_t n) __asm__("malloc");
 #ifdef _WIN32
 int sb_crt_mkdir(const char* path) __asm__("_mkdir");
 #define SB_MKDIR(p) sb_crt_mkdir(p)
@@ -64,6 +65,8 @@ static const char* sb_strstr(const char* hay, const char* needle) {
 #define sb_fclose fclose
 #define sb_remove remove
 #define sb_rename rename
+#include <stdlib.h>
+#define sb_crt_malloc malloc
 #ifdef _WIN32
 #include <direct.h>
 #define SB_MKDIR(p) _mkdir(p)
@@ -1783,7 +1786,9 @@ static uint32_t sb_rd16(const uint8_t* p) { return (uint32_t)p[0] | ((uint32_t)p
 static uint32_t sb_rd32(const uint8_t* p) { return sb_rd16(p) | (sb_rd16(p + 2) << 16); }
 
 #define SB_IMPORT_MAX_FILE (2u * 1024u * 1024u) /* preview.png included; sbstage.py allows 8 MB, the game reads 2 */
-static uint8_t s_import_buf[SB_IMPORT_MAX_FILE];
+/* On the heap, taken at the first import and kept: 2 MB of statics pushed the Linux image past the GX window
+ * (game-linux-layout.ld). It only holds the file being read, never anything GX draws from. */
+static uint8_t* s_import_buf;
 
 static int import_fail(char* err, uint32_t cap, const char* why) {
     if (err && cap) snprintf(err, cap, "%s", why);
@@ -1793,6 +1798,8 @@ static int import_fail(char* err, uint32_t cap, const char* why) {
 int sb_editor_import_sbstage(SbEditor* ed, const char* path, char* err, uint32_t cap) {
     if (err && cap) err[0] = '\0';
     if (!ed || !path) return import_fail(err, cap, "no file");
+    if (!s_import_buf) s_import_buf = (uint8_t*)sb_crt_malloc(SB_IMPORT_MAX_FILE);
+    if (!s_import_buf) return import_fail(err, cap, "out of memory");
     SB_FILE* f = sb_fopen(path, "rb");
     if (!f) return import_fail(err, cap, "cannot open it");
     size_t n = sb_fread(s_import_buf, 1, SB_IMPORT_MAX_FILE, f);
@@ -2110,6 +2117,60 @@ static const char* const k_glyph_letters[SB_GLYPH_COUNT] = {
 
 const char* sb_glyph_name(uint8_t glyph) { return glyph < SB_GLYPH_COUNT ? k_glyph_names[glyph] : ""; }
 const char* sb_glyph_letter(uint8_t glyph) { return glyph < SB_GLYPH_COUNT ? k_glyph_letters[glyph] : ""; }
+
+/* The symbols the game's font has as full-width Shift-JIS pairs (lbl_8040C8C0), as Melee Unlocked's sis_text. */
+static const struct { char c; uint8_t hi, lo; } k_sis_symbols[] = {
+    { '!', 0x81, 0x49 }, { '#', 0x81, 0x94 }, { '$', 0x81, 0x90 }, { '%', 0x81, 0x93 }, { '&', 0x81, 0x95 },
+    { '(', 0x81, 0x69 }, { ')', 0x81, 0x6A }, { '*', 0x81, 0x96 }, { '+', 0x81, 0x7B }, { '/', 0x81, 0x5E },
+    { ';', 0x81, 0x47 }, { '<', 0x81, 0x83 }, { '=', 0x81, 0x81 }, { '>', 0x81, 0x84 }, { '?', 0x81, 0x48 },
+    { '@', 0x81, 0x97 }, { '[', 0x81, 0x6D }, { '\\', 0x81, 0x8F }, { ']', 0x81, 0x6E }, { '^', 0x81, 0x4F },
+    { '_', 0x81, 0x51 }, { '{', 0x81, 0x6F }, { '|', 0x81, 0x62 }, { '}', 0x81, 0x70 }, { '~', 0x81, 0x60 },
+};
+/* The retail encoder's buffer is 128 bytes (less its closing byte); Melee Unlocked's native one holds 8200, so there
+ * only its 0x80-character input limit applies (cap is below it). */
+#ifdef MU_NATIVE
+#define SB_SIS_ENCODED_MAX 0x7FFFFFFFu
+#else
+#define SB_SIS_ENCODED_MAX 127u
+#endif
+
+uint32_t sb_sis_text(char* out, uint32_t cap, const char* in) {
+    uint32_t n = 0, enc = 0;
+    bool kern = false;
+    if (!out || cap == 0u) return 0;
+    if (cap > 0x80u) cap = 0x80u; /* the encoder reads at most 0x80 bytes */
+    for (; in && *in; in++) {
+        unsigned char c = (unsigned char)*in;
+        uint8_t pair[2] = { 0, 0 };
+        uint32_t len = 1, cost;
+        bool begins = c == ' ' || c == '.' || c == ':' || (c >= '0' && c <= '9');
+        bool plain = begins || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '"' || c == '\'' ||
+                     c == ',' || c == '-';
+        if (!plain) {
+            size_t i;
+            for (i = 0; i < sizeof(k_sis_symbols) / sizeof(k_sis_symbols[0]); i++)
+                if ((unsigned char)k_sis_symbols[i].c == c) break;
+            if (i < sizeof(k_sis_symbols) / sizeof(k_sis_symbols[0])) {
+                pair[0] = k_sis_symbols[i].hi;
+                pair[1] = k_sis_symbols[i].lo;
+                len = 2;
+            } else {
+                c = ' '; /* control bytes, other bytes and anything past ASCII */
+                begins = true;
+            }
+        }
+        /* What HSD_SisLib_803A67EC writes for it: a space, '.', ':' or a digit starts kerning (5 bytes) unless it
+         * is on; anything else ends it (1 byte); then the glyph's 2 bytes. One more byte closes open kerning. */
+        cost = (begins ? (kern ? 0u : 5u) : 1u) + 2u;
+        if (n + len + 1u > cap || enc + cost + (begins ? 1u : 0u) > SB_SIS_ENCODED_MAX) break;
+        if (len == 2u) { out[n++] = (char)pair[0]; out[n++] = (char)pair[1]; }
+        else out[n++] = (char)c;
+        enc += cost;
+        kern = begins;
+    }
+    out[n] = '\0';
+    return n;
+}
 
 static void hud_put(SbHud* h, int row, int col, uint8_t g0, uint8_t g1, uint8_t g2, uint8_t combo, const char* fmt, ...) {
     if (row < 0 || row >= SB_HUD_ROWS || col < 0 || col >= SB_HUD_COLS) return;

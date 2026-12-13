@@ -189,6 +189,15 @@ Checked against Melee Unlocked 1.0.78 (December 2026; first written against 1.0.
   `ifnametag.c` without updating `meleevs-native.patch`, so `prepare_native_sources.py` failed with
   `src/melee/if/ifnametag.c: patch does not apply`. The install script fixes that one context line in
   `meleevs-native.patch` (`MU_PATCH_FIXES`) before preparing the sources; it does nothing once Melee Unlocked fixes it.
+  **1.0.78 changed:** host API stays 44, but Melee Unlocked now carries the Stage Builder itself. It has a copy of
+  `native/stagebuilder/` in `sourceport/game/mexstages/stagebuilder` (newer than ours: `sb_sis_text`, which turns
+  the name characters the game's font cannot draw into safe ones, and the import buffer on the heap), more code in
+  `mexstages/stagebuilder_fork/` (slots, online agreement, menu entry) that calls into it, and
+  `sourceport/patches/stagebuilder-native.patch`, which `prepare_native_sources.py` applies and which already
+  has the Battlefield and Final Destination hooks. Our script used to take its own hooks out before preparing the
+  sources, which left that patch half applied (`gm_1601.c: patch does not apply`) and put an older copy of the
+  module over the bundled one. Now `native/stagebuilder/` is identical to Melee Unlocked's copy, and the script
+  leaves the decomp hooks alone when `stagebuilder-native.patch` has `sb_attach_runtime` (older versions: as before).
   On a matching build, `--match` attaches the editor.
   Players get the library with the module built in from the fork's releases; this repository no longer
   publishes a game library of its own.
