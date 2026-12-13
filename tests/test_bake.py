@@ -332,7 +332,7 @@ class Format(unittest.TestCase):
         self.assertIsNone(bake.plan(doc())[0]["music"])
 
     def test_bad_input(self):
-        for bad in (dict(host="dreamland"), dict(backgrounds=["sky"] * 4), dict(item_rates={"nope": 1}),
+        for bad in (dict(host="pokemonstadium"), dict(backgrounds=["sky"] * 4), dict(item_rates={"nope": 1}),
                     dict(camera_distance=[900, 100])):
             with self.subTest(bad=bad), self.assertRaises(stagedoc.DocError):
                 bake.plan(doc(**bad))

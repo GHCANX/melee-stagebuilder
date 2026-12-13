@@ -38,12 +38,21 @@ import stagedoc  # noqa: E402
 
 PLAN_FORMAT = "mu-stage-plan/2"  # bump with every plan layout change hsdtool depends on (/2: live_pool outlines)
 
-# Hosts the baker can write into.
+# Hosts the baker can write into ("stage": the external stage id). Battlefield and Final Destination get the Stage
+# Builder's sky; the backdrop hosts keep their own backdrop and the hazards that need no platform (hsdtool Bake.cs
+# HostRoles), and are played by the native module's live pool in the game only (base_plan.py): mu_export.py does
+# not bake them into a file.
 HOSTS = {
     "battlefield": dict(file="GrNBa.dat", static=0, movers=6, backgrounds=[1, 2, 4], single_player_bg=5,
-                        label="Battlefield"),
+                        label="Battlefield", stage=31),
     "finaldestination": dict(file="GrNLa.dat", static=0, movers=3, backgrounds=[1], single_player_bg=1,
-                             label="Final Destination"),
+                             label="Final Destination", stage=32),
+    "dreamland": dict(file="GrOp.dat", static=-1, movers=0, backgrounds=[], single_player_bg=-1,
+                      label="Dream Land", stage=28, backdrop=True),
+    "yoshistory": dict(file="GrSt.dat", static=-1, movers=0, backgrounds=[], single_player_bg=-1,
+                       label="Yoshi's Story", stage=8, backdrop=True),
+    "fountain": dict(file="GrIz.dat", static=-1, movers=0, backgrounds=[], single_player_bg=-1,
+                     label="Fountain of Dreams", stage=2, backdrop=True),
 }
 
 # Stage slots a baked stage can be installed in (file stem: external stage id, the stage select's). The Melee

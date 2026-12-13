@@ -276,4 +276,12 @@ SB_API void sb_pendulum_pivot(const SbBehaviourDesc* d, float* px, float* py);
 /* Compute title card alpha (0..255) for a given frame age (0..179); 0 outside range. */
 SB_API uint8_t sb_title_alpha(uint32_t age);
 
+/* Attaching the Stage Builder to a host stage (its OnInit calls one of these, MU_NATIVE builds only):
+ * sb_attach_runtime(6) on Battlefield, (3) on Final Destination; sb_attach_runtime_host for the other hosts (SbHost),
+ * whose mover gobj's code may not bind (SB_ATTACH_BIND) or re-sync (SB_ATTACH_SYNC) its collision links itself. */
+#define SB_ATTACH_BIND 1u
+#define SB_ATTACH_SYNC 2u
+void sb_attach_runtime(int mover_map_id);
+void sb_attach_runtime_host(int mover_map_id, int host, unsigned flags);
+
 #endif /* GR_STAGEBUILDER_H */
