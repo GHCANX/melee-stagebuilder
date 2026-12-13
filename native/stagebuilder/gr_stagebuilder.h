@@ -30,6 +30,8 @@
  *     picked up or knocked > 30 units away).
  *   - In-match Title Card: 180-frame (3 s) fade-in / hold / fade-out stage banner.
  *   - Swing shapes: hang from a pivot above them and swing back and forth (a looping animation, like move).
+ *   - Seesaw shapes: a plank on a pivot at its centre that fighters' weight, landings and attacks tilt, with a
+ *     spring back to level and stops; it slides still fighters downhill and launches one on a fast rising end.
  *   - Pendulum shapes: a rigid pendulum that attacks push around and that hits fighters once it moves fast
  *     enough (Pendulum Pit's physics: tools/tetherball_physics/physics.c in melee-physics-stages).
  */
@@ -109,6 +111,28 @@
 #define SB_PEND_LAG_ADD           3.0f
 #define SB_PEND_SLOTS             12u     /* port * 2 + (Nana ? 1 : 0) */
 
+/* Seesaw, Seesaw's tuning (melee-physics-stages tools/physics_stages/seesaw.c and HsdTools/PhysicsStages/Seesaw.cs).
+ * The plank turns about its own centre; theta is counter-clockwise, so a fighter on the right tips it clockwise. */
+#define SB_SEESAW_DEFAULT_TILT    25.0f   /* param_a: the stops, degrees either way (0: this) */
+#define SB_SEESAW_MIN_TILT        1.0f
+#define SB_SEESAW_MAX_TILT        80.0f
+#define SB_SEESAW_WEIGHT_K        9e-8f   /* angular acceleration per weight x distance */
+#define SB_SEESAW_LAND_K          5.5e-7f /* landing kick per weight x fall speed x distance */
+#define SB_SEESAW_ATK_K           8e-6f   /* attack push per hit strength x distance */
+#define SB_SEESAW_SPRING          0.001f  /* back toward level, per radian */
+#define SB_SEESAW_DAMP            0.97f
+#define SB_SEESAW_BOUNCE          0.3f    /* speed kept, reversed, at a stop */
+#define SB_SEESAW_MAX_OMEGA       0.03f   /* radians per frame */
+#define SB_SEESAW_SLIDE           1.0f    /* a still fighter slides this many units per frame times sin(tilt) */
+#define SB_SEESAW_SLIDE_MIN       (6.0f * 3.14159265f / 180.0f) /* from this tilt */
+#define SB_SEESAW_LAUNCH_V        1.4f    /* the end under a fighter rising this fast launches them */
+#define SB_SEESAW_LAUNCH_BASE     40.0f   /* set knockback, plus per unit of speed above that, at most */
+#define SB_SEESAW_LAUNCH_PER      30.0f
+#define SB_SEESAW_LAUNCH_MAX      110.0f
+#define SB_SEESAW_LAUNCH_CD       60u
+#define SB_SEESAW_ATK_CD          20u
+#define SB_SEESAW_REACH           6.0f    /* a hitbox pushes it within its radius + this of the plank */
+
 #define SB_HDR_FLAG_TITLE_CARD 0x0001u
 #define SB_NO_INDEX            0xFFFFu
 
@@ -122,7 +146,8 @@ typedef enum SbBehaviourKind {
     SB_BH_BREAKABLE = 6,
     SB_BH_SWING     = 7, /* handled by native HSD joint animation (baked) or the live pool */
     SB_BH_PENDULUM  = 8,
-    SB_BH_COUNT     = 9,
+    SB_BH_SEESAW    = 9,
+    SB_BH_COUNT     = 10,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {
@@ -182,6 +207,14 @@ typedef struct SbBehaviourState {
     uint16_t age;
     uint16_t pad2;
     uint32_t tint;
+    /* Seesaw (theta, omega and hit_cd above too): per fighter slot, the vertical speed while airborne (for the
+     * landing kick), which slots are airborne (bit per slot), the set knockback of a launch waiting for the hazard
+     * callback (0 none) and the frames until that fighter can be launched again. */
+    float    last_vy[SB_PEND_SLOTS];
+    uint16_t air_mask;
+    uint8_t  launch_kb[SB_PEND_SLOTS];
+    uint8_t  launch_cd[SB_PEND_SLOTS];
+    uint8_t  pad3[2];
 } SbBehaviourState;
 
 typedef struct SbObjectState {
@@ -224,6 +257,9 @@ typedef struct SbFighterSnapshot {
     float    shield_x, shield_y, shield_r;
     bool     on_ledge;    /* hanging on a ledge (cliff catch, wait, getup, attack, roll or jump) */
     float    facing;      /* +1 facing right, -1 left */
+    float    weight;      /* the fighter's weight attribute (Mario 100) */
+    float    vel_y;       /* its own vertical speed (units per frame) */
+    bool     idle;        /* standing still (Wait) */
 } SbFighterSnapshot;
 
 /* One of a fighter's hurtboxes: a capsule from a to b in world units. */
@@ -308,6 +344,10 @@ static inline float sb_swing_angle(float a, uint16_t period, uint32_t frame) {
  * facing: the fighter's facing (+1 right), since a stage hit launches backwards from it. */
 SB_API bool sb_pendulum_contact(SbStageState* st, uint8_t slot, uint8_t port, bool shield, float facing,
                                 const SbHurtCapsule* caps, uint32_t cap_count, SbStageHit* out);
+
+/* Seesaw launch, for the same stage hazard callback: whether a seesaw flung this fighter (slot) up. On a launch,
+ * fills *out (straight up, set knockback by how fast the end rose) and returns true, once. */
+SB_API bool sb_seesaw_launch(SbStageState* st, uint8_t slot, SbStageHit* out);
 
 /* Where a pendulum's pivot is: straight above its shape's centre (at rest), its length away. */
 SB_API void sb_pendulum_pivot(const SbBehaviourDesc* d, float* px, float* py);

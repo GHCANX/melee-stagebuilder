@@ -340,6 +340,117 @@ bool sb_pendulum_contact(SbStageState* st, uint8_t slot, uint8_t port, bool shie
     return false;
 }
 
+/* ---- Seesaw (melee-physics-stages tools/physics_stages/seesaw.c) ---- */
+
+static float seesaw_max_tilt(const SbBehaviourDesc* d) {
+    float a = clampf_nan(d->param_a, 0.0f, SB_SEESAW_MAX_TILT);
+    if (a == 0.0f) a = SB_SEESAW_DEFAULT_TILT;
+    if (a < SB_SEESAW_MIN_TILT) a = SB_SEESAW_MIN_TILT;
+    return a * (SB_PI / 180.0f);
+}
+
+/* One frame of the plank: fighters standing on it (weight x distance, landings), attacks touching it, a slide for
+ * still fighters, a launch for one on an end rising fast; then the spring, damping, speed limit and the stops. */
+static void step_seesaw(SbBehaviourState* bs, const SbFighterSnapshot* fighters, uint32_t fighter_count,
+                        const SbHostOps* ops, void* ctx) {
+    float cx = clampf_nan(bs->desc.x, -20000.0f, 20000.0f), cy = clampf_nan(bs->desc.y, -20000.0f, 20000.0f);
+    float half_len = clampf_nan(bs->desc.w, 1.0f, 4000.0f) * 0.5f;
+    float half_th = clampf_nan(bs->desc.h, 0.5f, 4000.0f) * 0.5f;
+    float max_tilt = seesaw_max_tilt(&bs->desc);
+    bs->theta = clampf_nan(bs->theta, -max_tilt, max_tilt);
+    bs->omega = clampf_nan(bs->omega, -SB_SEESAW_MAX_OMEGA, SB_SEESAW_MAX_OMEGA);
+    float base = clampf_nan(bs->desc.rot, -2.0f * SB_PI, 2.0f * SB_PI);
+    float ang = base + bs->theta, c = cosf(ang), s = sinf(ang);
+    float alpha = -SB_SEESAW_SPRING * bs->theta;
+    for (uint32_t i = 0; i < SB_PEND_SLOTS; i++) {
+        if (bs->hit_cd[i]) bs->hit_cd[i]--;
+        if (bs->launch_cd[i]) bs->launch_cd[i]--;
+    }
+
+    for (uint32_t f = 0; f < fighter_count; f++) {
+        const SbFighterSnapshot* ft = &fighters[f];
+        uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+        uint16_t bit = (uint16_t)(1u << slot);
+        float dx = clampf_nan(ft->x, -20000.0f, 20000.0f) - cx, dy = clampf_nan(ft->y, -20000.0f, 20000.0f) - cy;
+        float xl = dx * c + dy * s; /* along the plank from its pivot */
+        float w = clampf_nan(ft->weight, 0.0f, 1000.0f);
+        bool on = ft->grounded && ft->floor_group >= 0 && (int32_t)bs->desc.group_idx == ft->floor_group;
+        if (on) {
+            if (xl > half_len) xl = half_len;
+            if (xl < -half_len) xl = -half_len;
+            alpha -= w * xl * SB_SEESAW_WEIGHT_K;
+            if (bs->air_mask & bit)
+                bs->omega -= SB_SEESAW_LAND_K * w * fabsf(clampf_nan(bs->last_vy[slot], -50.0f, 50.0f)) * xl;
+            if (ft->idle && !ft->state_owns_pos && fabsf(bs->theta) > SB_SEESAW_SLIDE_MIN && ops && ops->apply_conveyor) {
+                /* downhill, along the plank: when it tips clockwise (theta < 0) the right end is low */
+                float v = -sinf(bs->theta) * SB_SEESAW_SLIDE;
+                ops->apply_conveyor(ctx, ft->gobj, v * c, v * s);
+            }
+            float up = bs->omega * xl; /* how fast the end under the fighter rises */
+            if (up > SB_SEESAW_LAUNCH_V && !bs->launch_cd[slot] && !ft->state_owns_pos) {
+                float kb = SB_SEESAW_LAUNCH_BASE + (up - SB_SEESAW_LAUNCH_V) * SB_SEESAW_LAUNCH_PER;
+                if (kb > SB_SEESAW_LAUNCH_MAX) kb = SB_SEESAW_LAUNCH_MAX;
+                bs->launch_kb[slot] = (uint8_t)kb;
+                bs->launch_cd[slot] = SB_SEESAW_LAUNCH_CD;
+            }
+        }
+        if (ft->grounded) {
+            bs->air_mask &= (uint16_t)~bit;
+            bs->last_vy[slot] = 0.0f;
+        } else {
+            bs->air_mask |= bit;
+            bs->last_vy[slot] = clampf_nan(ft->vel_y, -50.0f, 50.0f);
+        }
+
+        /* Attacks touching the plank push it along the vertical part of their launch angle. */
+        if (bs->hit_cd[slot]) continue;
+        uint8_t nh = ft->hitbox_count > SB_MAX_HITBOXES ? (uint8_t)SB_MAX_HITBOXES : ft->hitbox_count;
+        for (uint8_t h = 0; h < nh; h++) {
+            const SbHitboxSnapshot* hb = &ft->hitboxes[h];
+            float hx = clampf_nan(hb->x, -20000.0f, 20000.0f) - cx, hy = clampf_nan(hb->y, -20000.0f, 20000.0f) - cy;
+            float hxl = hx * c + hy * s, hyl = -hx * s + hy * c;
+            float r = clampf_nan(hb->radius, 0.0f, 200.0f) + SB_SEESAW_REACH;
+            if (fabsf(hxl) > half_len + r || fabsf(hyl) > half_th + r) continue;
+            float a = (hb->angle == 361 ? SB_PEND_ANGLE_361 : clampf_nan((float)hb->angle, -360.0f, 360.0f))
+                      * (SB_PI / 180.0f);
+            float strength = clampf_nan(hb->damage, 0.0f, 999.0f)
+                             + clampf_nan((float)hb->bkb, 0.0f, 999.0f) * SB_PEND_BKB_SCALE
+                             + clampf_nan((float)hb->kbg, 0.0f, 999.0f) * SB_PEND_KBG_SCALE;
+            if (hxl > half_len) hxl = half_len;
+            if (hxl < -half_len) hxl = -half_len;
+            bs->omega += sinf(a) * SB_SEESAW_ATK_K * strength * hxl;
+            bs->hit_cd[slot] = SB_SEESAW_ATK_CD;
+            break;
+        }
+    }
+
+    bs->omega = (bs->omega + alpha) * SB_SEESAW_DAMP;
+    bs->omega = clampf_nan(bs->omega, -SB_SEESAW_MAX_OMEGA, SB_SEESAW_MAX_OMEGA);
+    bs->theta += bs->omega;
+    if (bs->theta > max_tilt) { bs->theta = max_tilt; if (bs->omega > 0.0f) bs->omega = -bs->omega * SB_SEESAW_BOUNCE; }
+    if (bs->theta < -max_tilt) { bs->theta = -max_tilt; if (bs->omega < 0.0f) bs->omega = -bs->omega * SB_SEESAW_BOUNCE; }
+    bs->theta = clampf_nan(bs->theta, -max_tilt, max_tilt);
+    if (ops && ops->set_joint_rotation && bs->desc.jobj_idx != SB_NO_INDEX)
+        ops->set_joint_rotation(ctx, bs->desc.jobj_idx, cx, cy, bs->theta);
+}
+
+bool sb_seesaw_launch(SbStageState* st, uint8_t slot, SbStageHit* out) {
+    if (!st || !out) return false;
+    if (slot >= SB_PEND_SLOTS) slot = (uint8_t)(SB_PEND_SLOTS - 1u);
+    uint16_t n = st->behav_count > SB_MAX_BEHAVIOURS ? (uint16_t)SB_MAX_BEHAVIOURS : st->behav_count;
+    for (uint16_t i = 0; i < n; i++) {
+        SbBehaviourState* bs = &st->behaviours[i];
+        if (bs->desc.kind != SB_BH_SEESAW || !bs->launch_kb[slot]) continue;
+        out->damage = 1;
+        out->angle = 90; /* straight up, whichever way the fighter faces */
+        out->kbg = 100;
+        out->wdsk = bs->launch_kb[slot];
+        bs->launch_kb[slot] = 0;
+        return true;
+    }
+    return false;
+}
+
 /* ---- Worn crumble (Crumble Tiles' tiles: tools/physics_stages/crumble_tiles.c in melee-physics-stages) ---- */
 
 static bool crumble_worn(const SbBehaviourDesc* d) {
@@ -535,6 +646,10 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
         uint8_t ty = bs->desc.kind;
         if (ty == SB_BH_PENDULUM) {
             step_pendulum(bs, fighters, fighter_count, ops, ctx);
+            continue;
+        }
+        if (ty == SB_BH_SEESAW) {
+            step_seesaw(bs, fighters, fighter_count, ops, ctx);
             continue;
         }
         if (ty != SB_BH_CRUMBLE && ty != SB_BH_BREAKABLE) continue;

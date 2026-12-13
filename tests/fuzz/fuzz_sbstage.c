@@ -112,7 +112,14 @@ static void hop_sound(void* c, int32_t sfx) {
     (void)c;
     if (sfx < 0 || sfx > 0xFFFF) { fprintf(stderr, "sound %d\n", sfx); abort(); }
 }
-static const SbHostOps k_host = { .set_joint_hidden = hop_hidden, .set_joint_offset = hop_offset,
+static void hop_conveyor(void* c, void* f, float dx, float dy) {
+    (void)c; (void)f;
+    if (!(dx == dx) || !(dy == dy) || fabsf(dx) > 1000.0f || fabsf(dy) > 1000.0f) {
+        fprintf(stderr, "conveyor %f %f\n", dx, dy);
+        abort();
+    }
+}
+static const SbHostOps k_host = { .apply_conveyor = hop_conveyor, .set_joint_hidden = hop_hidden, .set_joint_offset = hop_offset,
                                   .set_joint_rotation = hop_rot, .attacker_hit = hop_attacker, .shield_hit = hop_shield,
                                   .set_owner = hop_owner, .set_tint = hop_tint, .set_solid = hop_solid,
                                   .play_sound = hop_sound };
@@ -190,6 +197,8 @@ static const char k_rich[] =
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"
     "   \"behaviour\": {\"type\": \"pendulum\", \"angle\": 90, \"length\": 58}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"solid\", \"texture\": \"wood\", \"x\": 0, \"y\": 20, \"w\": 90, \"h\": 4,\n"
+    "   \"behaviour\": {\"type\": \"seesaw\", \"tilt\": 30}},\n"
     "  {\"kind\": \"box\", \"solidity\": \"solid\", \"texture\": \"stone\", \"x\": 30, \"y\": 37, \"w\": 24, \"h\": 6, \"ledges\": true,\n"
     "   \"behaviour\": {\"type\": \"crumble\", \"wear\": 12, \"meteor\": 0.5, \"period\": 20}}\n"
     " ],\n"
@@ -350,9 +359,16 @@ int main(int argc, char** argv) {
             }
             SbHurtCapsule cap = { 25.0f, 30.0f, 35.0f, 46.0f, 4.0f };
             SbStageHit hit;
-            /* and the worn crumble (the last shape): stood on, hung from and hit downwards, falls and comes back */
+            /* and the worn crumble (the last shape): stood on, hung from and hit downwards, falls and comes back;
+             * P1 stands on, lands on and leaves the seesaw before it */
             for (int f = 0; f < 120; f++) {
                 ft[0].x = (float)(f % 7) * 10.0f - 30.0f;
+                ft[0].grounded = (f % 3) != 0;
+                ft[0].floor_group = ft[0].grounded && ed->doc.shape_count >= 2u
+                    ? (int32_t)(0x8000u | (ed->doc.shape_count - 2u)) : -1;
+                ft[0].weight = (f & 32) ? 1e30f : 100.0f;
+                ft[0].vel_y = (f & 1) ? -9.0f : (float)f;
+                ft[0].idle = (f & 4) != 0;
                 ft[0].hitboxes[0].angle = (f & 2) ? 270 : 45;
                 ft[1].grounded = (f & 8) != 0;
                 ft[1].floor_group = ft[1].grounded ? (int32_t)(0x8000u | (ed->doc.shape_count - 1u)) : -1;
@@ -366,6 +382,11 @@ int main(int argc, char** argv) {
                      hit.kbg > 10000 || hit.wdsk < 0 || hit.wdsk > 10000)) {
                     fprintf(stderr, "iteration %ld: pendulum hit %d %d %d %d\n", i, hit.damage, hit.angle, hit.kbg,
                             hit.wdsk);
+                    abort();
+                }
+                if (sb_seesaw_launch(&st, (uint8_t)(f % 13), &hit) &&
+                    (hit.angle != 90 || hit.wdsk < 0 || hit.wdsk > 255 || hit.damage != 1)) {
+                    fprintf(stderr, "iteration %ld: seesaw launch %d %d %d\n", i, hit.damage, hit.angle, hit.wdsk);
                     abort();
                 }
             }

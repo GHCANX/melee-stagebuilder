@@ -1,0 +1,18 @@
+{
+  "name": "Seesaw",
+  "host": "battlefield",
+  "background": "sky",
+  "music": "yoshistory",
+  "title_card": true,
+  "blast": [-220, 220, 190, -140],
+  "camera": [-170, 170, 140, -90],
+  "camera_distance": [380, 1000],
+  "spawns": [[-60, 5], [60, 5], [-25, 5], [25, 5]],
+  "respawn": [0, 95],
+  "items": [[0, 60], [-70, 30], [70, 30], [-40, 30], [40, 30], [-15, 40], [15, 40], [-55, 70]],
+  "shapes": [
+    {"kind": "slab", "solidity": "solid", "texture": "wood", "x": 0, "y": -3, "w": 180, "h": 6, "ledges": true, "behaviour": {"type": "seesaw", "tilt": 25}},
+    {"kind": "polygon", "solidity": "deco", "texture": "stone", "x": 0, "y": -26, "z": -10, "points": [[-16, -20], [16, -20], [2, 19.5], [-2, 19.5]]},
+    {"kind": "box", "solidity": "deco", "texture": "stone", "x": 0, "y": -143, "w": 20, "h": 194, "z": -10}
+  ]
+}

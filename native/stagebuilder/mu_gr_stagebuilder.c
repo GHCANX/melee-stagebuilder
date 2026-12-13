@@ -911,14 +911,8 @@ static float sb_bone_scale(HSD_JObj* bone) {
     return sqrtf(a * a + b * b + c * c);
 }
 
-static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
-    (void)gobj;
-    SbRuntimeCtx* rc = s_pend_rc;
-    if (!rc || !fobj || !arg || rc->editor.active) return false;
-    Fighter* fp = GET_FIGHTER(fobj);
-    if (!fp) return false;
-    bool any = false;
-    for (uint16_t i = 0; i < rc->state.behav_count && !any; i++) any = rc->state.behaviours[i].desc.kind == SB_BH_PENDULUM;
+/* A pendulum touching one of the fighter's hurtboxes (sb_pendulum_contact) fills *hit. */
+static bool sb_pend_hurt(SbRuntimeCtx* rc, Fighter* fp, uint8_t slot, bool any, SbStageHit* hit) {
     if (!any) return false;
     SbHurtCapsule caps[15];
     uint32_t n = 0;
@@ -935,9 +929,26 @@ static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
         caps[n].radius = hc->scale * sb_bone_scale(hc->bone);
         n++;
     }
+    if (!sb_pendulum_contact(&rc->state, slot, fp->player_idx, fp->x221B_b0, fp->facing_dir, caps, n, hit)) return false;
+    return true;
+}
+
+static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
+    (void)gobj;
+    SbRuntimeCtx* rc = s_pend_rc;
+    if (!rc || !fobj || !arg || rc->editor.active) return false;
+    Fighter* fp = GET_FIGHTER(fobj);
+    if (!fp) return false;
+    /* The game has one stage hazard slot (ft_804D6570): pendulums and seesaws share this callback. */
     uint8_t slot = sb_fighter_slot(fp);
     SbStageHit hit;
-    if (!sb_pendulum_contact(&rc->state, slot, fp->player_idx, fp->x221B_b0, fp->facing_dir, caps, n, &hit)) return false;
+    bool any = false, seesaw = false;
+    for (uint16_t i = 0; i < rc->state.behav_count; i++) {
+        uint8_t k = rc->state.behaviours[i].desc.kind;
+        if (k == SB_BH_PENDULUM) any = true;
+        if (k == SB_BH_SEESAW) seesaw = true;
+    }
+    if (!(seesaw && sb_seesaw_launch(&rc->state, slot, &hit)) && !sb_pend_hurt(rc, fp, slot, any, &hit)) return false;
     lbColl_80008D30_arg1* d = &s_pend_hit[slot];
     memset(d, 0, sizeof(*d));
     d->state = HitCapsule_Enabled;
@@ -1557,6 +1568,9 @@ static void sb_proc(HSD_GObj* gobj) {
         /* on a ledge: CliffCatch through CliffJumpQuick2, the twelve ledge states (Crumble Tiles' crumble_tiles.c) */
         sn->on_ledge = fp->motion_id >= ftCo_MS_CliffCatch && fp->motion_id <= ftCo_MS_CliffCatch + 11;
         sn->facing = fp->facing_dir;
+        sn->weight = fp->co_attrs.weight;         /* seesaws: weight x distance tips them */
+        sn->vel_y = fp->self_vel.y;               /* and the speed a fighter lands with */
+        sn->idle = fp->motion_id == ftCo_MS_Wait; /* standing still slides downhill */
         sn->shield = fp->x221B_b0 && fp->shield_hit.bone;
         sn->shield_x = sn->shield_y = sn->shield_r = 0.0f;
         if (sn->shield) {

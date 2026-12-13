@@ -403,8 +403,29 @@ fixed limits. Added:
 
 Behaviours `move` (`dx`, `dy`, `period`), `spin` (`period`, `clockwise`, `pivot`) and `swing` (`angle`, `length`, `period`)
 are baked. `crumble`, `bounce`, `conveyor` and `breakable` are baked into the `SBB2` table with `--native`, and
-otherwise warned about. A `pendulum` (`angle`, `length`) is baked at rest; the native module hides that copy and runs
+otherwise warned about. A `pendulum` (`angle`, `length`) or a `seesaw` (`tilt`) is baked at rest; the native module hides that copy and runs
 it in the match (below).
+
+### Seesaw
+
+A `seesaw` shape (`{"type": "seesaw", "tilt"}`) is Seesaw's plank (melee-physics-stages
+`tools/physics_stages/seesaw.c`), run by `gr_stagebuilder.c` (`step_seesaw`) and drawn by the live pool, which turns
+the shape about its own centre by the angle it reached. Each frame:
+
+- every fighter standing on it (its floor is the shape) tips it by weight × distance from the centre
+  (`SB_SEESAW_WEIGHT_K`), and one that has just landed kicks it by weight × fall speed × distance;
+- an attack within reach of the plank pushes it by its strength (as the pendulum's) × the vertical part of its angle
+  × distance, once per `SB_SEESAW_ATK_CD` frames per fighter;
+- a spring pulls it toward level, it is damped and its speed limited, and it stops at `tilt` degrees either way
+  (0..80, 0 = 25) with a small bounce;
+- a fighter standing still (Wait) on it past 6° slides downhill, through the conveyor op;
+- a fighter on an end that rises faster than 1.4 units per frame is launched straight up: the stage hazard callback
+  the pendulum registered (`sb_pend_device`, the game's single slot) asks `sb_seesaw_launch` first, which gives a
+  set knockback of 40 to 110 by the end's speed, once per 60 frames.
+
+Every value from the stage file or a fighter is clamped and the state lives in the match's heap, so rollback
+restores it. `examples/seesaw.json` is Seesaw: a 180-unit plank over a pit, on a stone fulcrum. The old stage's two
+barrel cannons are not ported yet.
 
 ### Spin about a shared pivot
 
