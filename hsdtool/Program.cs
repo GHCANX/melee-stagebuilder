@@ -32,6 +32,8 @@ static class Program
             case "dump": Dump.Stage(args[1]); return 0;
             // roles <stage.dat>: what each map group holds, numbers only (picking a host's backdrop groups)
             case "roles": Roles.Run(args[1]); return 0;
+            // roles-joints <stage.dat> <group>: each joint of a map group, its meshes' box and texture names
+            case "roles-joints": Roles.Joints(args[1], int.Parse(args[2])); return 0;
             case "anim": Dump.Anim(args[1], int.Parse(args[2])); return 0;
             case "dump-sss": Dump.Sss(args[1], args[2]); return 0;
             case "ledges":

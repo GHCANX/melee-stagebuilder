@@ -276,4 +276,58 @@ static class Roles
                 if (p.JOBJIndex < jl.Count) Console.WriteLine($"  pt {p.Type} ({jl[p.JOBJIndex].TX:F1},{jl[p.JOBJIndex].TY:F1})");
         }
     }
+
+    // roles-joints <stage.dat> <group>: one line per joint of a map group: its index (as collision links and the
+    // game count them), flags, DObjs, the world box of its own meshes, and its textures' public symbol names.
+    public static void Joints(string path, int group)
+    {
+        var f = new HSDRawFile(path);
+        var names = new Dictionary<HSDStruct, string>();
+        foreach (var r in f.Roots)
+            if (r.Data?._s != null && !names.ContainsKey(r.Data._s)) names[r.Data._s] = r.Name;
+        var mh = f["map_head"].Data as SBM_Map_Head ?? throw new Exception("no map_head");
+        var mg = mh.ModelGroups.Array[group];
+        int index = 0;
+        void Walk(HSD_JOBJ j, System.Numerics.Matrix4x4 parent, int depth)
+        {
+            for (; j != null; j = j.Next)
+            {
+                var world = Local(j) * parent;
+                int dobjs = 0, verts = 0;
+                float x0 = float.MaxValue, y0 = float.MaxValue, z0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue, z1 = float.MinValue;
+                var tex = new SortedSet<string>();
+                if ((j.Flags & (JOBJ_FLAG.PTCL | JOBJ_FLAG.SPLINE)) == 0)
+                    for (var d = j.Dobj; d != null; d = d.Next)
+                    {
+                        dobjs++;
+                        for (var t = d.Mobj?.Textures; t != null; t = t.Next)
+                        {
+                            var raw = t.ImageData?._s.GetReference<HSDAccessor>(0x00)?._s;
+                            string n = raw != null && names.TryGetValue(raw, out var nm) ? nm : "?";
+                            tex.Add(n.Replace("_image", ""));
+                        }
+                        for (var p = d.Pobj; p != null; p = p.Next)
+                        {
+                            try
+                            {
+                                foreach (var v in GX_VertexAccessor.GetDecodedVertices(p.ToDisplayList(), p))
+                                {
+                                    var w = System.Numerics.Vector3.Transform(new System.Numerics.Vector3(v.POS.X, v.POS.Y, v.POS.Z), world);
+                                    verts++;
+                                    x0 = Math.Min(x0, w.X); y0 = Math.Min(y0, w.Y); z0 = Math.Min(z0, w.Z);
+                                    x1 = Math.Max(x1, w.X); y1 = Math.Max(y1, w.Y); z1 = Math.Max(z1, w.Z);
+                                }
+                            }
+                            catch (Exception) { }
+                        }
+                    }
+                string box = verts > 0 ? $"x {x0:F0}..{x1:F0} y {y0:F0}..{y1:F0} z {z0:F0}..{z1:F0}" : "";
+                Console.WriteLine($"{new string(' ', depth)}j{index} {((j.Flags & JOBJ_FLAG.HIDDEN) != 0 ? "hidden " : "")}t=({j.TX:F0},{j.TY:F0},{j.TZ:F0})" +
+                    (dobjs > 0 ? $" dobjs={dobjs} verts={verts} {box} tex {string.Join(" ", tex)}" : ""));
+                index++;
+                if (j.Child != null) Walk(j.Child, world, depth + 1);
+            }
+        }
+        if (mg.RootNode != null) Walk(mg.RootNode, System.Numerics.Matrix4x4.Identity, 0);
+    }
 }
