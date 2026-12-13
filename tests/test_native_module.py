@@ -212,6 +212,8 @@ class NativeModuleTests(unittest.TestCase):
         cls.lib.sb_pendulum_contact.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_bool, ctypes.c_float,
                                                 ctypes.POINTER(SbHurtCapsule), ctypes.c_uint32, ctypes.POINTER(SbStageHit)]
         cls.lib.sb_pendulum_contact.restype = ctypes.c_bool
+        cls.lib.sb_seesaw_launch.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.POINTER(SbStageHit)]
+        cls.lib.sb_seesaw_launch.restype = ctypes.c_bool
         cls.lib.sb_title_alpha.argtypes = [ctypes.c_uint32]
         cls.lib.sb_title_alpha.restype = ctypes.c_uint8
 
