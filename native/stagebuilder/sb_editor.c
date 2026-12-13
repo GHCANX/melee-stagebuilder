@@ -360,7 +360,7 @@ bool sb_editor_mirror_selected(SbEditor* ed, uint8_t port) {
             for (uint8_t j = 0; j < copy.poly_count; j++) copy.poly_pts[j][0] = -copy.poly_pts[j][0];
         }
         if (copy.behav_kind == SB_BH_MOVE || copy.behav_kind == SB_BH_CONVEYOR || copy.behav_kind == SB_BH_SWING ||
-            copy.behav_kind == SB_BH_PENDULUM)
+            copy.behav_kind == SB_BH_PENDULUM || copy.behav_kind == SB_BH_SPIN) /* a spin's pivot offset */
             copy.behav_a = -copy.behav_a;
         uint16_t idx = ed->doc.shape_count++;
         ed->doc.shapes[idx] = copy;
@@ -1150,7 +1150,11 @@ static int save_json_to(const SbEditor* ed, const char* path) {
             fprintf(f, ", \"behaviour\": {\"type\": \"%s\"", k_behaviours[s->behav_kind]);
             if (s->behav_period) fprintf(f, ", \"period\": %u", s->behav_period);
             if (s->behav_kind == SB_BH_MOVE) fprintf(f, ", \"dx\": %.2f, \"dy\": %.2f", s->behav_a, s->behav_b);
-            else if (s->behav_kind == SB_BH_SPIN) fprintf(f, ", \"clockwise\": %s", s->behav_cw ? "true" : "false");
+            else if (s->behav_kind == SB_BH_SPIN) {
+                fprintf(f, ", \"clockwise\": %s", s->behav_cw ? "true" : "false");
+                if (s->behav_a != 0.0f || s->behav_b != 0.0f) /* a shared pivot, in world units (stagedoc) */
+                    fprintf(f, ", \"pivot\": [%.2f, %.2f]", s->x + s->behav_a, s->y + s->behav_b);
+            }
             else if (s->behav_kind == SB_BH_BOUNCE) fprintf(f, ", \"power\": %.2f", s->behav_a);
             else if (s->behav_kind == SB_BH_CONVEYOR) fprintf(f, ", \"speed\": %.2f", s->behav_a);
             else if (s->behav_kind == SB_BH_CRUMBLE && s->behav_a >= 1.0f)
@@ -1307,7 +1311,27 @@ static bool parse_shape(const char* item, SbEdShape* s) {
         float fv = 0.0f;
         if (json_extract_num(bh, "period", &fv)) s->behav_period = (uint16_t)sb_clampf(fv, 0.0f, SB_LOAD_PERIOD_MAX);
         if (s->behav_kind == SB_BH_MOVE) { json_extract_num(bh, "dx", &s->behav_a); json_extract_num(bh, "dy", &s->behav_b); }
-        else if (s->behav_kind == SB_BH_SPIN) { if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? 1u : 0u; }
+        else if (s->behav_kind == SB_BH_SPIN) {
+            if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? 1u : 0u;
+            /* pivot: [x, y] in world units, kept as the offset from the shape's centre (stagedoc.normalize) */
+            const char* pv = strstr(bh, "\"pivot\"");
+            const char* lb = pv ? strchr(pv, '[') : NULL;
+            const char* end = strchr(bh, '}');
+            if (lb && (!end || lb < end)) {
+                float px = 0.0f, py = 0.0f;
+                const char* ep = sb_parse_float(lb + 1, &px);
+                while (ep && (*ep == ' ' || *ep == '\t')) ep++;
+                if (ep && *ep == ',' && sb_parse_float(ep + 1, &py)) {
+                    s->behav_a = px - s->x;
+                    s->behav_b = py - s->y;
+                } else {
+                    exact = false;
+                }
+            }
+            if (!(s->behav_a == s->behav_a) || !(s->behav_b == s->behav_b)) { s->behav_a = 0.0f; s->behav_b = 0.0f; }
+            s->behav_a = sb_clampf(s->behav_a, -SB_SPIN_PIVOT_MAX, SB_SPIN_PIVOT_MAX);
+            s->behav_b = sb_clampf(s->behav_b, -SB_SPIN_PIVOT_MAX, SB_SPIN_PIVOT_MAX);
+        }
         else if (s->behav_kind == SB_BH_BOUNCE) json_extract_num(bh, "power", &s->behav_a);
         else if (s->behav_kind == SB_BH_CONVEYOR) json_extract_num(bh, "speed", &s->behav_a);
         else if (s->behav_kind == SB_BH_CRUMBLE) {

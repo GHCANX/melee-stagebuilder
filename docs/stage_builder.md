@@ -401,10 +401,22 @@ fixed limits. Added:
 | `camera_distance` | `[min, max]` camera zoom distance |
 | `items` | up to 20 item spawn points |
 
-Behaviours `move` (`dx`, `dy`, `period`), `spin` (`period`, `clockwise`) and `swing` (`angle`, `length`, `period`)
+Behaviours `move` (`dx`, `dy`, `period`), `spin` (`period`, `clockwise`, `pivot`) and `swing` (`angle`, `length`, `period`)
 are baked. `crumble`, `bounce`, `conveyor` and `breakable` are baked into the `SBB2` table with `--native`, and
 otherwise warned about. A `pendulum` (`angle`, `length`) is baked at rest; the native module hides that copy and runs
 it in the match (below).
+
+### Spin about a shared pivot
+
+A spin turns about its shape's centre, or about `"pivot": [x, y]` (world units, at most 500 from the centre on each
+axis). The pivot is kept as its offset from the centre in the behaviour's `a` and `b`, so moving the shape moves its
+pivot with it, and a stage from before has none. The baker uses it as the mover's pivot (the parent joint's
+translation), and the live pool turns the shape's centre about it along with the shape. Shapes with the same pivot
+and period turn as one body: `examples/barrel_roll.json` is Barrel Roll (melee-physics-stages
+`tools/physics_stages/barrel_roll.c`), a hollow square of four slabs with four platforms inside, turning once every
+1500 frames about (0, 100). The old stage's one-second delay and four-second ease-in are left out: the turn is a
+looping animation from frame 0, so rollback and in-between frames treat it like any other spin. Its lines are
+dynamic, so a slab re-sorts into floor, wall or ceiling as it turns, and a platform is solid only while it faces up.
 
 ### Worn crumble
 

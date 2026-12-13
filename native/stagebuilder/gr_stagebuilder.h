@@ -86,6 +86,8 @@
 #define SB_DEFAULT_PEND_LENGTH    58.0f
 #define SB_PEND_MIN_LENGTH        5.0f
 #define SB_PEND_MAX_LENGTH        300.0f
+/* A spin's pivot: its offset from the shape's centre (param_a x, param_b y; 0, 0 = the centre), each axis at most. */
+#define SB_SPIN_PIVOT_MAX         500.0f
 #define SB_PEND_GRAVITY           0.12f   /* gOverL * L */
 #define SB_PEND_DAMP              0.998f  /* angular speed kept per frame */
 #define SB_PEND_IMPULSE           0.43125f /* tangential speed per unit of hit strength */
