@@ -170,3 +170,110 @@ static class Dump
         fs.Write(BitConverter.GetBytes(w)); fs.Write(BitConverter.GetBytes(h)); fs.Write(bgra);
     }
 }
+
+// roles <stage.dat>: what each map group of a retail stage holds, as numbers only (no game data is printed), to
+// tell a stage's backdrop from its platforms when adding a Stage Builder host: joints, meshes (DObjs), the world
+// box of the meshes' vertices (joint transforms applied, animations at rest), textures and their size, collision
+// links (and those collision groups' boxes), and the animation kinds. Also the collision groups and the points.
+static class Roles
+{
+    static System.Numerics.Matrix4x4 Local(HSD_JOBJ j) =>
+        System.Numerics.Matrix4x4.CreateScale(j.SX, j.SY, j.SZ) *
+        System.Numerics.Matrix4x4.CreateRotationX(j.RX) * System.Numerics.Matrix4x4.CreateRotationY(j.RY) *
+        System.Numerics.Matrix4x4.CreateRotationZ(j.RZ) *
+        System.Numerics.Matrix4x4.CreateTranslation(j.TX, j.TY, j.TZ);
+
+    public static void Run(string path)
+    {
+        var f = new HSDRawFile(path);
+        Console.WriteLine($"file {Path.GetFileName(path)}: roots {string.Join(", ", f.Roots.Select(r => r.Name))}");
+        var mh = f["map_head"].Data as SBM_Map_Head ?? throw new Exception("no map_head");
+        var cd = f["coll_data"]?.Data as SBM_Coll_Data;
+        int ng = mh._s.GetInt32(0x0C);
+        var groups = mh.ModelGroups.Array;
+        for (int g = 0; g < ng && g < groups.Length; g++)
+        {
+            var mg = groups[g];
+            if (mg.RootNode == null) { Console.WriteLine($"G[{g}] no joint"); continue; }
+            int joints = 0, dobjs = 0, pobjs = 0, verts = 0, texBytes = 0, hidden = 0;
+            var texSizes = new HashSet<string>();
+            float x0 = float.MaxValue, y0 = float.MaxValue, z0 = float.MaxValue, x1 = float.MinValue, y1 = float.MinValue, z1 = float.MinValue;
+            void Walk(HSD_JOBJ j, System.Numerics.Matrix4x4 parent)
+            {
+                for (; j != null; j = j.Next)
+                {
+                    joints++;
+                    if ((j.Flags & JOBJ_FLAG.HIDDEN) != 0) hidden++;
+                    var world = Local(j) * parent;
+                    if ((j.Flags & (JOBJ_FLAG.PTCL | JOBJ_FLAG.SPLINE)) == 0)
+                    {
+                        for (var d = j.Dobj; d != null; d = d.Next)
+                        {
+                            dobjs++;
+                            var t = d.Mobj?.Textures;
+                            for (; t != null; t = t.Next)
+                            {
+                                if (t.ImageData != null && texSizes.Add($"{t.ImageData.Width}x{t.ImageData.Height}"))
+                                    texBytes += t.ImageData.ImageData?.Length ?? 0;
+                            }
+                            for (var p = d.Pobj; p != null; p = p.Next)
+                            {
+                                pobjs++;
+                                try
+                                {
+                                    foreach (var v in GX_VertexAccessor.GetDecodedVertices(p.ToDisplayList(), p))
+                                    {
+                                        var w = System.Numerics.Vector3.Transform(new System.Numerics.Vector3(v.POS.X, v.POS.Y, v.POS.Z), world);
+                                        verts++;
+                                        x0 = Math.Min(x0, w.X); y0 = Math.Min(y0, w.Y); z0 = Math.Min(z0, w.Z);
+                                        x1 = Math.Max(x1, w.X); y1 = Math.Max(y1, w.Y); z1 = Math.Max(z1, w.Z);
+                                    }
+                                }
+                                catch (Exception) { /* skinned or unusual POBJ: counted, not boxed */ }
+                            }
+                        }
+                    }
+                    if (j.Child != null) Walk(j.Child, world);
+                }
+            }
+            Walk(mg.RootNode, System.Numerics.Matrix4x4.Identity);
+            var links = mg.CollisionLinks?.Array ?? Array.Empty<SBM_Map_GOBJ_CollisionLink>();
+            int nl = Math.Min(mg.CollisionLinkCount, links.Length);
+            string box = verts > 0 ? $"x {x0:F0}..{x1:F0} y {y0:F0}..{y1:F0} z {z0:F0}..{z1:F0}" : "no vertices";
+            Console.WriteLine($"G[{g}] joints={joints} hidden={hidden} dobjs={dobjs} pobjs={pobjs} verts={verts} {box}");
+            Console.WriteLine($"      textures={texSizes.Count} ({string.Join(" ", texSizes.Take(8))}{(texSizes.Count > 8 ? " ..." : "")}) {texBytes / 1024} KB" +
+                $" jointanims={mg.JointAnimations?.Array.Length ?? 0} matanims={mg.MaterialAnimations != null} shapeanims={mg.ShapeAnimations != null}" +
+                $" lights={mg.Lights?.Array.Length ?? 0} camera={mg.Camera != null} fog={mg.Fog != null}");
+            if (nl > 0)
+                Console.WriteLine($"      links {nl}: " + string.Join(" ", links.Take(Math.Min(nl, 8)).Select(l =>
+                {
+                    string b = "";
+                    if (cd?.LineGroups != null && l.CollisionIndex < cd.LineGroups.Length)
+                    {
+                        var lg = cd.LineGroups[l.CollisionIndex];
+                        b = $"({lg.XMin:F0},{lg.YMin:F0})..({lg.XMax:F0},{lg.YMax:F0})";
+                    }
+                    return $"coll{l.CollisionIndex}->j{l.JOBJIndex}{b}";
+                })) + (nl > 8 ? " ..." : ""));
+        }
+        if (cd != null)
+        {
+            Console.WriteLine($"coll: verts={cd.Vertices?.Length ?? 0} lines={cd.Links?.Length ?? 0} groups={cd.LineGroups?.Length ?? 0} " +
+                $"top {cd._s.GetInt16(0x10)}+{cd._s.GetInt16(0x12)} bottom {cd._s.GetInt16(0x14)}+{cd._s.GetInt16(0x16)} " +
+                $"right {cd._s.GetInt16(0x18)}+{cd._s.GetInt16(0x1A)} left {cd._s.GetInt16(0x1C)}+{cd._s.GetInt16(0x1E)} " +
+                $"dynamic {cd._s.GetInt16(0x20)}+{cd._s.GetInt16(0x22)}");
+            for (int i = 0; i < (cd.LineGroups?.Length ?? 0); i++)
+            {
+                var lg = cd.LineGroups[i];
+                Console.WriteLine($"  LG[{i}] T{lg.TopLineCount} B{lg.BottomLineCount} R{lg.RightLineCount} L{lg.LeftLineCount} D{lg.DynamicLineCount} ({lg.XMin:F0},{lg.YMin:F0})..({lg.XMax:F0},{lg.YMax:F0})");
+            }
+        }
+        foreach (var gp in mh.GeneralPoints?.Array ?? Array.Empty<SBM_GeneralPoints>())
+        {
+            var jl = gp.JOBJReference?.TreeList;
+            if (jl == null || gp.Points == null) continue;
+            foreach (var p in gp.Points)
+                if (p.JOBJIndex < jl.Count) Console.WriteLine($"  pt {p.Type} ({jl[p.JOBJIndex].TX:F1},{jl[p.JOBJIndex].TY:F1})");
+        }
+    }
+}
