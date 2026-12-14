@@ -52,15 +52,18 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
   0x870  576   behaviours[48] (Phase 5; one per shape slot, 12 bytes each; all zero = none, so docs from
                before Phase 5 load unchanged):
                  +00 type u8      BEHAVIOURS: 0 none, 1 move, 2 spin, 3 crumble, 4 bounce, 5 conveyor,
-                                  6 breakable, 7 swing, 8 pendulum, 9 seesaw, 10 bridge, 11 cannon, 12 loop
-                 +01 flags u8     bit0 spin clockwise, bit1 spin eases in
+                                  6 breakable, 7 swing, 8 pendulum, 9 seesaw, 10 bridge, 11 cannon, 12 loop,
+                                  13 topple
+                 +01 flags u8     bit0 spin clockwise / topple falls right, bit1 spin eases in
                  +02 period u16   frames per cycle (move, spin; 0 = 240 / 360); breakable, worn crumble: frames
-                                  until it returns (0 = 240); cannon: hold | flight << 8 (frames, 0 = 20 / 40)
+                                  until it returns (0 = 240); cannon: hold | flight << 8 (frames, 0 = 20 / 40);
+                                  topple: frames it lies down (0 = 1200)
                  +04 a f32        move: dx; spin: pivot x offset from the centre (0 = its centre); bounce: launch speed (0 = 4.5); conveyor: speed (+ = along +x);
                                   swing: angle either way (degrees, 0 = 45); pendulum: starting angle (degrees);
                                   seesaw: the stops, degrees either way (0 = 25); bridge: chain (0, 1);
                                   cannon: apex x offset from the centre; loop: width (+ left first);
-                                  crumble: frames of wear to fall (0 = the classic 90-frame crumble)
+                                  crumble: frames of wear to fall (0 = the classic 90-frame crumble);
+                                  topple: damage to topple it (0 = 30)
                  +08 b f32        move: dy; spin: pivot y offset; cannon: apex y offset; loop: height; swing, pendulum: length (centre to pivot; 0 = 40 / 58); crumble: wear
                                   per point of downward hit strength
   0xAB0  352   polygons[8], 44 bytes each (a shape of kind 4 "polygon" names entry (flags >> 4) & 7):
@@ -102,6 +105,11 @@ A "loop" shape {"type": "loop", "width", "height", "period"} travels a rectangle
 edge by "width" (+ left first, - right first), down by "height", back along the bottom and up again, once every
 "period" frames (0 = at 0.5 units a frame), as Randall does (Rope Bridge's cloud). Drawn by the native module's live
 pool; baked, it stays put.
+A "topple" shape {"type": "topple", "damage", "falls", "period"} is a pillar: hits damage it (strength as the
+pendulum counts it) and at "damage" (1..999 whole; 0 = 30) it tips over about its bottom corner on the "falls" side
+("left" or "right"; default left) until it lies a quarter turn over as a bridge, dropping fighters standing on it and
+launching anyone it sweeps through. "period" frames later (0 = 1200) it swings back up once nobody stands on it. A
+counter under it shows the damage left, then the seconds until it rises (Topple Towers; needs the native module).
 "breakable" behaviour: {"type": "breakable", "period"} (frames until it returns; 0 = 240). A "swing" shape
 {"type": "swing", "angle", "length", "period"} hangs from a pivot "length" units straight above its centre and swings
 "angle" degrees either way each "period" frames (defaults 45, 40, 180). A "pendulum" shape {"type": "pendulum",
@@ -153,9 +161,10 @@ LIGHTS = dict(day=[255, 255, 255], morning=[255, 236, 200], dusk=[255, 170, 125]
               cave=[150, 138, 120], ice=[185, 220, 255], toxic=[160, 240, 135], inferno=[255, 120, 90])
 FLAG_LEDGES, FLAG_MIRROR = 1, 2
 BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw", "bridge",
-              "cannon", "loop"]
+              "cannon", "loop", "topple"]
 # Behaviours only the native module runs (a .sbstage using one needs it).
-NATIVE_ONLY = {"pendulum", "seesaw", "bridge", "cannon", "loop"}
+NATIVE_ONLY = {"pendulum", "seesaw", "bridge", "cannon", "loop", "topple"}
+MAX_TOPPLE_DAMAGE = 999.0  # gr_stagebuilder.h SB_TOPPLE_MAX_DAMAGE
 MAX_LOOP = 1000.0
 MAX_CANNON_FRAMES = 120
 HANG_BEHAVIOURS = (7, 8)   # swing, pendulum: "angle" (degrees) in a, "length" in b
@@ -260,6 +269,17 @@ def _behaviour(v, what, centre=(0.0, 0.0)):
             raise DocError(f"{what}: meteor 0..{MAX_METEOR:g} wear per point of hit strength")
         if a == 0.0 and b != 0.0:
             raise DocError(f"{what}: meteor needs a wear time")
+    elif ty == 13:
+        a = v.get("damage", 0)
+        if not (isinstance(a, (int, float)) and math.isfinite(a) and a == int(a) and 0 <= a <= MAX_TOPPLE_DAMAGE):
+            raise DocError(f"{what}: damage 0..{MAX_TOPPLE_DAMAGE:g} whole points (0 = 30)")
+        a = float(a)
+        falls = v.get("falls", "left")
+        if falls not in ("left", "right"):
+            raise DocError(f"{what}: falls 'left' or 'right'")
+        if v.get("clockwise"):
+            raise DocError(f"{what}: a topple takes falls, not clockwise")
+        flags = BHF_CW if falls == "right" else 0
     elif ty == 12:
         a, b = float(v.get("width", 0)), float(v.get("height", 0))
         if not (math.isfinite(a) and math.isfinite(b) and abs(a) <= MAX_LOOP and abs(b) <= MAX_LOOP):
@@ -538,6 +558,11 @@ def unpack(b):
                 bh["chain"] = int(round(ba))
             elif ty == 12:
                 bh["width"], bh["height"] = round(ba, 4), round(bb, 4)
+            elif ty == 13:
+                if ba:
+                    bh["damage"] = int(round(ba))
+                if fl & BHF_CW:
+                    bh["falls"] = "right"
             elif ty == 11:
                 bh.pop("period", None)
                 bh["apex"] = [round(x + ba, 4), round(y + bb, 4)]

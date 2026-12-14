@@ -36,6 +36,8 @@
  *     launch a fighter when they whip up, snap when strained, hang from their ends as a rope, then reel back.
  *   - Barrel cannons: catch an airborne fighter, hold it, then shoot it on a fixed arc to an apex and let go.
  *   - Loop shapes: travel a rectangle at a steady speed (Randall's path; Rope Bridge's cloud).
+ *   - Topple shapes: pillars that hits damage until they tip over about their foot into a bridge, sweeping fighters
+ *     off, then swing back up (Topple Towers).
  *   - Pendulum shapes: a rigid pendulum that attacks push around and that hits fighters once it moves fast
  *     enough (Pendulum Pit's physics: tools/tetherball_physics/physics.c in melee-physics-stages).
  */
@@ -196,6 +198,40 @@
 #define SB_CANNON_RECATCH         60u
 #define SB_CANNON_SHOT_SFX        0x5B
 
+/* Topple, Topple Towers' pillars (melee-physics-stages tools/physics_stages/topple_towers.c, ToppleTowers.cs). Hits
+ * damage the standing shape (strength as the pendulum counts it); at half damage it cracks, and it darkens as it takes
+ * more. At param_a damage (0: SB_TOPPLE_DEFAULT_DAMAGE) it tips over about the bottom corner on the side it falls to
+ * (left; flags bit0 SB_TOPPLE_FLAG_RIGHT: right), faster the further it leans, without collision, until it lies a
+ * quarter turn over, where it is solid again. Fighters standing on it or hanging on its ledge drop off as it starts,
+ * and anyone it sweeps through is launched, once a fall. `period` frames later (0: SB_TOPPLE_DEFAULT_DOWN), once
+ * nobody stands on it, it swings back up, and it is solid again once nobody is in its space. A counter under it shows
+ * the damage it can still take (white) while it stands and the seconds until it rises (amber) while it lies. */
+#define SB_TOPPLE_FLAG_RIGHT      1u
+#define SB_TOPPLE_DEFAULT_DAMAGE  30.0f
+#define SB_TOPPLE_MAX_DAMAGE      999.0f
+#define SB_TOPPLE_DEFAULT_DOWN    1200u   /* 20 s */
+#define SB_TOPPLE_REACH           2.0f    /* a hitbox damages it within its radius + this */
+#define SB_TOPPLE_ATK_CD          15u
+#define SB_TOPPLE_OMEGA0          0.004f  /* radians per frame as it starts tipping, */
+#define SB_TOPPLE_FALL_G          0.0025f /* gaining this times (sin(lean) + SB_TOPPLE_KICK) each frame */
+#define SB_TOPPLE_KICK            0.15f
+#define SB_TOPPLE_RISE            (3.14159265f / 2.0f / 75.0f) /* back up in 75 frames */
+#define SB_TOPPLE_STAND_TOL       5.0f
+#define SB_TOPPLE_SWEEP_R         14.0f   /* a fighter this close to its middle line as it tips is launched */
+#define SB_TOPPLE_LAUNCH_BASE     50.0f   /* set knockback, plus per radian per frame of tipping speed, at most */
+#define SB_TOPPLE_LAUNCH_PER      800.0f
+#define SB_TOPPLE_LAUNCH_MAX      120.0f
+#define SB_TOPPLE_DARKEST         0.4f    /* tint at full damage */
+#define SB_TOPPLE_SFX_LAND        0x5D
+#define SB_TOPPLE_SFX_CRACK       0x5A
+
+/* A counter's value (SbHostOps.set_counter): 0 none; else tenths of a second ("2.0" .. "0.1") in the yellow of a worn
+ * crumble, or with SB_COUNTER_WHOLE a whole number 1..99; SB_COUNTER_WHITE and SB_COUNTER_AMBER pick its colour. */
+#define SB_COUNTER_VALUE          0x03FFu
+#define SB_COUNTER_WHOLE          0x8000u
+#define SB_COUNTER_WHITE          0x4000u
+#define SB_COUNTER_AMBER          0x2000u
+
 #define SB_HDR_FLAG_TITLE_CARD 0x0001u
 #define SB_NO_INDEX            0xFFFFu
 
@@ -213,7 +249,8 @@ typedef enum SbBehaviourKind {
     SB_BH_BRIDGE    = 10,
     SB_BH_CANNON    = 11,
     SB_BH_LOOP      = 12, /* drawn by the live pool along its path (a looping animation, like move) */
-    SB_BH_COUNT     = 13,
+    SB_BH_TOPPLE    = 13,
+    SB_BH_COUNT     = 14,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {
@@ -227,6 +264,9 @@ typedef enum SbPhase {
     SB_PHASE_GONE    = 2,
     SB_PHASE_FALLING = 3, /* worn crumble: falling without collision, still drawn */
     SB_PHASE_GROWING = 4, /* worn crumble: back and solid, unfolding to its full width */
+    SB_PHASE_TIPPING = 5, /* topple: falling over about its foot, without collision */
+    SB_PHASE_DOWN    = 6, /* topple: lying flat, solid, until it rises */
+    SB_PHASE_RISING  = 7, /* topple: swinging back up without collision */
 } SbPhase;
 
 typedef struct SbBehaviourDesc {
@@ -522,6 +562,14 @@ static inline void sb_loop_offset(float a, float b, uint16_t period, uint32_t fr
     if (d < w) { *dx = sx * (w - d); *dy = sy * h; return; }
     d -= w;
     *dy = sy * (h - (d < h ? d : h));
+}
+
+/* A topple shape's pivot: the bottom corner on the side it falls to (w, h, rot: the shape's size and rotation in
+ * radians; right: it falls to the right, clockwise). */
+static inline void sb_topple_pivot(float x, float y, float w, float h, float rot, bool right, float* px, float* py) {
+    float lx = (right ? 0.5f : -0.5f) * w, ly = -0.5f * h, c = cosf(rot), s = sinf(rot);
+    *px = x + lx * c - ly * s;
+    *py = y + lx * s + ly * c;
 }
 
 /* Pendulum hurt test, for the host's per-fighter stage hazard callback: whether a pendulum moving fast enough

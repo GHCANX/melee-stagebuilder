@@ -1028,14 +1028,14 @@ static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
     if (!rc || !fobj || !arg || rc->editor.active) return false;
     Fighter* fp = GET_FIGHTER(fobj);
     if (!fp) return false;
-    /* The game has one stage hazard slot (ft_804D6570): pendulums, seesaws and rope bridges share this callback. */
+    /* The game has one stage hazard slot (ft_804D6570): pendulums, seesaws, rope bridges and topples share this callback. */
     uint8_t slot = sb_fighter_slot(fp);
     SbStageHit hit;
     bool any = false, seesaw = false;
     for (uint16_t i = 0; i < rc->state.behav_count; i++) {
         uint8_t k = rc->state.behaviours[i].desc.kind;
         if (k == SB_BH_PENDULUM) any = true;
-        if (k == SB_BH_SEESAW || k == SB_BH_BRIDGE) seesaw = true; /* both launch through sb_seesaw_launch */
+        if (k == SB_BH_SEESAW || k == SB_BH_BRIDGE || k == SB_BH_TOPPLE) seesaw = true; /* all launch through sb_seesaw_launch */
     }
     if (!(seesaw && sb_seesaw_launch(&rc->state, slot, &hit)) && !sb_pend_hurt(rc, fp, slot, any, &hit)) return false;
     lbColl_80008D30_arg1* d = &s_pend_hit[slot];

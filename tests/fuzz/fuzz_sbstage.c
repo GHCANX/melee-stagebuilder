@@ -127,7 +127,10 @@ static void hop_scale(void* c, uint16_t j, float sx) {
 }
 static void hop_counter(void* c, uint16_t j, uint16_t v) {
     (void)c;
-    if (v > 99u) { fprintf(stderr, "counter %u\n", v); abort(); }
+    if ((v & SB_COUNTER_VALUE) > 99u || (v & ~(SB_COUNTER_VALUE | SB_COUNTER_WHOLE | SB_COUNTER_WHITE | SB_COUNTER_AMBER))) {
+        fprintf(stderr, "counter %u\n", v);
+        abort();
+    }
     int i = shape_of(j);
     if (s_live && i >= 0) s_live->counter[i] = v;
 }
@@ -230,6 +233,8 @@ static const char k_rich[] =
     "   \"behaviour\": {\"type\": \"cannon\", \"apex\": [-25, 65], \"hold\": 3, \"flight\": 9}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"cloud\", \"x\": 32, \"y\": -51, \"w\": 24, \"h\": 3,\n"
     "   \"behaviour\": {\"type\": \"loop\", \"width\": 64, \"height\": -25, \"period\": 7}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"solid\", \"texture\": \"stone\", \"x\": 6, \"y\": 4, \"w\": 12, \"h\": 60,\n"
+    "   \"behaviour\": {\"type\": \"topple\", \"damage\": 3, \"falls\": \"right\", \"period\": 9}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"

@@ -827,7 +827,7 @@ bool sb_seesaw_launch(SbStageState* st, uint8_t slot, SbStageHit* out) {
     uint16_t n = st->behav_count > SB_MAX_BEHAVIOURS ? (uint16_t)SB_MAX_BEHAVIOURS : st->behav_count;
     for (uint16_t i = 0; i < n; i++) {
         SbBehaviourState* bs = &st->behaviours[i];
-        if (bs->desc.kind != SB_BH_SEESAW || !bs->launch_kb[slot]) continue;
+        if ((bs->desc.kind != SB_BH_SEESAW && bs->desc.kind != SB_BH_TOPPLE) || !bs->launch_kb[slot]) continue;
         out->damage = 1;
         out->angle = 90; /* straight up, whichever way the fighter faces */
         out->kbg = 100;
@@ -1027,6 +1027,176 @@ static void step_worn_crumble(SbBehaviourState* bs, uint16_t index, uint32_t sto
     wear_set_solid(bs, true, ops, ctx);
 }
 
+/* ---- Topple (Topple Towers' pillars: tools/physics_stages/topple_towers.c in melee-physics-stages) ---- */
+
+static float topple_damage_max(const SbBehaviourDesc* d) {
+    float a = clampf_nan(d->param_a, 0.0f, SB_TOPPLE_MAX_DAMAGE);
+    return a < 1.0f ? SB_TOPPLE_DEFAULT_DAMAGE : a;
+}
+
+/* (x, y) in the standing shape's own frame (from its centre, unrotated). */
+static void topple_local(const SbBehaviourDesc* d, float x, float y, float* lx, float* ly) {
+    float rot = clampf_nan(d->rot, -2.0f * SB_PI, 2.0f * SB_PI), c = cosf(rot), s = sinf(rot);
+    float dx = clampf_nan(x, -20000.0f, 20000.0f) - clampf_nan(d->x, -20000.0f, 20000.0f);
+    float dy = clampf_nan(y, -20000.0f, 20000.0f) - clampf_nan(d->y, -20000.0f, 20000.0f);
+    *lx = dx * c + dy * s;
+    *ly = -dx * s + dy * c;
+}
+
+static void topple_counter(SbBehaviourState* bs, const SbHostOps* ops, void* ctx) {
+    uint16_t v = 0u;
+    if (bs->phase == SB_PHASE_IDLE) {
+        float rem = topple_damage_max(&bs->desc) - bs->pending_w;
+        int n = (int)rem;
+        if ((float)n < rem) n++; /* rounded up: never 0 while it stands */
+        if (n < 1) n = 1;
+        if (n > 99) n = 99;
+        v = (uint16_t)(SB_COUNTER_WHOLE | SB_COUNTER_WHITE | (uint16_t)n);
+    } else if (bs->phase == SB_PHASE_DOWN) {
+        uint32_t down = bs->desc.period ? bs->desc.period : SB_TOPPLE_DEFAULT_DOWN;
+        if (bs->timer < down) {
+            uint32_t n = (down - bs->timer + 59u) / 60u;
+            v = (uint16_t)(SB_COUNTER_WHOLE | SB_COUNTER_AMBER | (n > 99u ? 99u : n));
+        }
+    }
+    wear_set_counter(bs, v, ops, ctx);
+}
+
+/* One topple shape's frame. */
+static void step_topple(SbBehaviourState* bs, const SbFighterSnapshot* fighters, uint32_t fighter_count,
+                        const SbHostOps* ops, void* ctx) {
+    const SbBehaviourDesc* d = &bs->desc;
+    bool right = (d->flags & SB_TOPPLE_FLAG_RIGHT) != 0u;
+    float hw = clampf_nan(d->w, 1.0f, 4000.0f) * 0.5f, hh = clampf_nan(d->h, 1.0f, 4000.0f) * 0.5f;
+    float rot = clampf_nan(d->rot, -2.0f * SB_PI, 2.0f * SB_PI);
+    float dmax = topple_damage_max(d);
+    float px, py;
+    sb_topple_pivot(clampf_nan(d->x, -20000.0f, 20000.0f), clampf_nan(d->y, -20000.0f, 20000.0f), hw * 2.0f, hh * 2.0f,
+                    rot, right, &px, &py);
+    if (bs->phase != SB_PHASE_IDLE && bs->phase != SB_PHASE_TIPPING && bs->phase != SB_PHASE_DOWN &&
+        bs->phase != SB_PHASE_RISING) bs->phase = SB_PHASE_IDLE;
+    bs->theta = clampf_nan(bs->theta, 0.0f, SB_PI * 0.5f);
+    bs->omega = clampf_nan(bs->omega, 0.0f, 1.0f);
+    bs->pending_w = clampf_nan(bs->pending_w, 0.0f, SB_TOPPLE_MAX_DAMAGE * 2.0f);
+    for (uint32_t i = 0; i < SB_PEND_SLOTS; i++) if (bs->hit_cd[i]) bs->hit_cd[i]--;
+
+    if (bs->phase == SB_PHASE_IDLE) {
+        /* Hits on the standing shape damage it. */
+        for (uint32_t f = 0; f < fighter_count; f++) {
+            const SbFighterSnapshot* ft = &fighters[f];
+            uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+            if (bs->hit_cd[slot]) continue;
+            uint8_t nh = ft->hitbox_count > SB_MAX_HITBOXES ? (uint8_t)SB_MAX_HITBOXES : ft->hitbox_count;
+            for (uint8_t h = 0; h < nh; h++) {
+                const SbHitboxSnapshot* hb = &ft->hitboxes[h];
+                float lx, ly;
+                topple_local(d, hb->x, hb->y, &lx, &ly);
+                float r = clampf_nan(hb->radius, 0.0f, 200.0f) + SB_TOPPLE_REACH;
+                if (fabsf(lx) > hw + r || fabsf(ly) > hh + r) continue;
+                float dmg = clampf_nan(hb->damage, 0.0f, 999.0f);
+                bs->pending_w += dmg + clampf_nan((float)hb->bkb, 0.0f, 999.0f) * SB_PEND_BKB_SCALE
+                                 + clampf_nan((float)hb->kbg, 0.0f, 999.0f) * SB_PEND_KBG_SCALE;
+                if (ops && ops->attacker_hit) ops->attacker_hit(ctx, ft->gobj, hb->index, (int32_t)dmg);
+                bs->hit_cd[slot] = SB_TOPPLE_ATK_CD;
+                break;
+            }
+        }
+        if (!bs->hitstop && bs->pending_w >= dmax * 0.5f) {
+            bs->hitstop = 1u; /* cracked: the crack sounds once */
+            if (ops && ops->play_sound) ops->play_sound(ctx, SB_TOPPLE_SFX_CRACK);
+        }
+        if (bs->pending_w >= dmax) {
+            bs->phase = SB_PHASE_TIPPING;
+            bs->omega = SB_TOPPLE_OMEGA0;
+            bs->air_mask = 0u;
+            wear_set_solid(bs, false, ops, ctx);
+            /* Anyone standing on it or hanging on its ledge falls with it. */
+            for (uint32_t f = 0; f < fighter_count; f++) {
+                const SbFighterSnapshot* ft = &fighters[f];
+                bool on = ft->grounded && ft->floor_group >= 0 && (int32_t)d->group_idx == ft->floor_group;
+                if (!on && ft->on_ledge) {
+                    float lx, ly;
+                    topple_local(d, ft->x, ft->y, &lx, &ly);
+                    on = fabsf(lx) < hw + 2.0f * SB_TOPPLE_SWEEP_R && ly > 0.0f && ly < hh + 2.0f * SB_TOPPLE_SWEEP_R;
+                }
+                if (on && ops && ops->command_fighter) {
+                    SbFighterCommand cmd;
+                    memset(&cmd, 0, sizeof(cmd));
+                    cmd.flags = SB_FC_FALL;
+                    ops->command_fighter(ctx, ft->gobj, &cmd);
+                }
+            }
+        }
+    } else if (bs->phase == SB_PHASE_TIPPING) {
+        bs->omega += SB_TOPPLE_FALL_G * (sinf(bs->theta) + SB_TOPPLE_KICK);
+        bs->theta += bs->omega;
+        /* It sweeps through fighters: its middle line, from its foot to its top, launches each once. */
+        float ang = rot + (right ? -bs->theta : bs->theta), c = cosf(ang), s = sinf(ang);
+        float mx = right ? -hw : hw; /* the middle line, across from the pivot */
+        float bx = px + mx * c, by = py + mx * s;
+        float tx = bx - 2.0f * hh * s, ty = by + 2.0f * hh * c;
+        for (uint32_t f = 0; f < fighter_count; f++) {
+            const SbFighterSnapshot* ft = &fighters[f];
+            uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+            uint16_t bit = (uint16_t)(1u << slot);
+            if ((bs->air_mask & bit) || ft->state_owns_pos) continue;
+            float cx, cy;
+            float fx = clampf_nan(ft->x, -20000.0f, 20000.0f), fy = clampf_nan(ft->y, -20000.0f, 20000.0f) + SB_TOPPLE_STAND_TOL;
+            if (seg_dist2(fx, fy, bx, by, tx, ty, &cx, &cy) > SB_TOPPLE_SWEEP_R * SB_TOPPLE_SWEEP_R) continue;
+            float kb = SB_TOPPLE_LAUNCH_BASE + bs->omega * SB_TOPPLE_LAUNCH_PER;
+            if (kb > SB_TOPPLE_LAUNCH_MAX) kb = SB_TOPPLE_LAUNCH_MAX;
+            bs->launch_kb[slot] = (uint8_t)kb;
+            bs->air_mask |= bit;
+        }
+        if (bs->theta >= SB_PI * 0.5f) {
+            bs->theta = SB_PI * 0.5f;
+            bs->omega = 0.0f;
+            bs->phase = SB_PHASE_DOWN;
+            bs->timer = 0;
+            wear_set_solid(bs, true, ops, ctx);
+            if (ops && ops->play_sound) ops->play_sound(ctx, SB_TOPPLE_SFX_LAND);
+        }
+    } else if (bs->phase == SB_PHASE_DOWN) {
+        uint32_t down = bs->desc.period ? bs->desc.period : SB_TOPPLE_DEFAULT_DOWN;
+        if (bs->timer < 0xFFFFu) bs->timer++;
+        if (bs->timer >= down) {
+            bool busy = false;
+            for (uint32_t f = 0; f < fighter_count && !busy; f++)
+                busy = fighters[f].grounded && fighters[f].floor_group >= 0 && (int32_t)d->group_idx == fighters[f].floor_group;
+            if (!busy) {
+                bs->phase = SB_PHASE_RISING;
+                wear_set_solid(bs, false, ops, ctx);
+            }
+        }
+    } else { /* rising */
+        bs->theta -= SB_TOPPLE_RISE;
+        if (bs->theta <= 0.0f) {
+            /* Upright again: solid once nobody is inside it (fighters may stand where it goes). */
+            bs->theta = 0.0f;
+            bool inside = false;
+            for (uint32_t f = 0; f < fighter_count && !inside; f++) {
+                float lx, ly;
+                topple_local(d, fighters[f].x, fighters[f].y, &lx, &ly);
+                inside = fabsf(lx) < hw + SB_TOPPLE_SWEEP_R && ly > -hh - SB_TOPPLE_SWEEP_R && ly < hh - SB_TOPPLE_STAND_TOL;
+            }
+            if (!inside) {
+                bs->phase = SB_PHASE_IDLE;
+                bs->pending_w = 0.0f;
+                bs->hitstop = 0u;
+                wear_set_solid(bs, true, ops, ctx);
+            }
+        }
+    }
+
+    float k = bs->phase == SB_PHASE_IDLE ? bs->pending_w / dmax : 0.0f;
+    if (k > 1.0f) k = 1.0f;
+    uint32_t c = (uint32_t)(255.0f * (1.0f - (1.0f - SB_TOPPLE_DARKEST) * k));
+    wear_set_tint(bs, k > 0.0f ? (0x01000000u | (c << 16) | (c << 8) | c) : 0u, ops, ctx);
+    topple_counter(bs, ops, ctx);
+    if (ops && ops->set_joint_rotation && d->jobj_idx != SB_NO_INDEX)
+        ops->set_joint_rotation(ctx, d->jobj_idx, px, py, right ? -bs->theta : bs->theta);
+}
+
 static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters, uint32_t fighter_count,
                             const SbHostOps* ops, void* ctx) {
     uint8_t stood[SB_MAX_BEHAVIOURS]; /* fighters standing on each */
@@ -1080,6 +1250,10 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
         }
         if (ty == SB_BH_CANNON) {
             step_cannon(st, i, fighters, fighter_count, ops, ctx);
+            continue;
+        }
+        if (ty == SB_BH_TOPPLE) {
+            step_topple(bs, fighters, fighter_count, ops, ctx);
             continue;
         }
         if (ty != SB_BH_CRUMBLE && ty != SB_BH_BREAKABLE) continue;

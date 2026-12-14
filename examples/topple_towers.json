@@ -1,0 +1,23 @@
+{
+  "name": "Topple Towers",
+  "host": "battlefield",
+  "background": "sky",
+  "music": "peachcastle",
+  "title_card": true,
+  "blast": [-235, 235, 210, -140],
+  "camera": [-185, 185, 150, -95],
+  "camera_distance": [180, 1000],
+  "spawns": [[-100, 5], [100, 5], [-125, 5], [125, 5]],
+  "respawn": [0, 90],
+  "items": [[0, 70], [-108, 50], [108, 50], [-100, 10], [100, 10], [-125, 10], [125, 10], [-85, 10], [85, 10]],
+  "shapes": [
+    {"kind": "box", "solidity": "solid", "texture": "brick", "x": -100, "y": -40, "w": 80, "h": 80, "ledges": true},
+    {"kind": "box", "solidity": "solid", "texture": "brick", "x": 100, "y": -40, "w": 80, "h": 80, "ledges": true},
+    {"kind": "box", "solidity": "deco", "texture": "grass", "x": -100, "y": -1.25, "w": 80, "h": 2.5, "z": 1},
+    {"kind": "box", "solidity": "deco", "texture": "grass", "x": 100, "y": -1.25, "w": 80, "h": 2.5, "z": 1},
+    {"kind": "box", "solidity": "solid", "texture": "stone", "x": -66, "y": 18, "w": 12, "h": 60, "z": 2, "ledges": true, "behaviour": {"type": "topple", "damage": 30, "falls": "right", "period": 1200}},
+    {"kind": "box", "solidity": "solid", "texture": "stone", "x": 66, "y": 18, "w": 12, "h": 60, "z": 2, "ledges": true, "behaviour": {"type": "topple", "damage": 30, "period": 1200}},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": -108, "y": 38.5, "w": 40, "h": 3},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 108, "y": 38.5, "w": 40, "h": 3}
+  ]
+}

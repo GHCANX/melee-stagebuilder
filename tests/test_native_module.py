@@ -30,6 +30,7 @@ SB_BH_PENDULUM = 8
 SB_BH_SEESAW = 9
 SB_BH_BRIDGE = 10
 SB_BH_CANNON = 11
+SB_BH_TOPPLE = 13
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -2190,6 +2191,186 @@ class NativeModuleTests(unittest.TestCase):
         with self.assertRaises(stagedoc.DocError):
             stagedoc.pack({"name": "x", "shapes": [dict(doc["shapes"][0], behaviour={"type": "cannon", "apex": [0, 0],
                                                                                       "hold": 500})]})
+
+    TOPPLE = (SB_BH_TOPPLE, 0, 0x8000, 0x8000, 120, 66.0, 18.0, 12.0, 60.0, 0.0, 30.0, 0.0)  # x 60..72, y -12..48
+
+    def _topple_run(self, entries, script, frames=400):
+        """Steps a topple table; script(frame) gives the fighters; returns events (frame first) and the state."""
+        state = ctypes.create_string_buffer(16384)
+        blob = pack_sbb2("Topple", entries, [], title_card=False)
+        self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), len(entries))
+        log, frame = [], [0]
+        ev = lambda *a: log.append((frame[0],) + a)
+        ops = self._pend_ops([])
+        ops.set_joint_rotation = SbHostOps._fields_[9][1](lambda _c, j, px, py, th: ev("rot", j, round(px, 3), round(py, 3), th))
+        ops.attacker_hit = SbHostOps._fields_[10][1](lambda _c, f, h, lag: ev("attacker", f, h, lag))
+        ops.set_tint = SbHostOps._fields_[13][1](lambda _c, j, rgb: ev("tint", j, rgb))
+        ops.set_solid = SbHostOps._fields_[14][1](lambda _c, g, on: ev("solid", g, bool(on)))
+        ops.play_sound = SbHostOps._fields_[15][1](lambda _c, sfx: ev("sound", sfx))
+        ops.set_counter = SbHostOps._fields_[17][1](lambda _c, j, v: ev("counter", j, v))
+        ops.command_fighter = SbHostOps._fields_[19][1](lambda _c, g, cmd: ev("cmd", g, cmd.contents.flags))
+        hit = SbStageHit()
+        for f in range(1, frames + 1):
+            frame[0] = f
+            fts = script(f)
+            arr = (SbFighterSnapshot * max(1, len(fts)))(*fts)
+            self.lib.sb_step_frame(state, arr, len(fts), ctypes.byref(ops), None)
+            for slot in range(12):
+                if self.lib.sb_seesaw_launch(state, slot, ctypes.byref(hit)):
+                    ev("launch", slot, hit.angle, hit.wdsk)
+        return log, state
+
+    def test_topple_physics(self):
+        """Topple Towers' pillar: hits damage it (a white count of the damage left under it, darker as it takes more, a
+        crack at half), and at full damage it stops colliding, drops whoever stands on it, tips over about its foot
+        (faster as it leans), launching anyone it sweeps through once, and lies solid a quarter turn over with a land
+        sound and an amber count of the seconds until it rises; then, once nobody stands on it, it swings back up in
+        75 frames and is solid and whole again."""
+        key = 0x8000
+        WHOLE, WHITE, AMBER = 0x8000, 0x4000, 0x2000
+        hb = SbHitboxSnapshot(x=58.0, y=20.0, radius=4.0, prev_x=58.0, prev_y=20.0, damage=14.0, angle=40, kbg=80,
+                              bkb=20, index=2)  # strength 14 + 2 + 4 = 20
+
+        def attacker(f):
+            a = SbFighterSnapshot(gobj=1, x=50.0, y=10.0, grounded=False, slot=0, port=0, hitbox_count=1)
+            a.hitboxes[0] = hb
+            return a
+
+        stander = lambda: SbFighterSnapshot(gobj=2, x=66.0, y=48.0, grounded=True, floor_group=key, slot=2, port=1)
+        swept = lambda: SbFighterSnapshot(gobj=3, x=20.0, y=0.0, grounded=True, floor_group=-1, slot=4, port=2)
+
+        def script(f):
+            fts = [swept()]
+            if f in (1, 2, 17):
+                fts.append(attacker(f))
+            if f < 18:
+                fts.append(stander())
+            return fts
+
+        log, _ = self._topple_run([self.TOPPLE], script)
+        at = lambda kind: [e for e in log if e[1] == kind]
+        self.assertEqual([e[0] for e in at("attacker")], [1, 17])  # 15 frames before the same fighter again
+        self.assertEqual(at("attacker")[0][2:], (1, 2, 14))
+        self.assertEqual([(e[0], e[3]) for e in at("counter")][:2], [(1, WHOLE | WHITE | 10), (17, 0)])
+        self.assertEqual([e[0] for e in at("sound") if e[2] == 0x5A], [1])  # cracked at half
+        self.assertLess(at("tint")[0][3] & 0xFF, 255)
+        self.assertEqual(at("solid")[0][:4], (17, "solid", key, False))
+        self.assertEqual(at("cmd"), [(17, "cmd", 2, 1)])  # the fighter on top falls with it
+        rots = [e for e in at("rot") if e[0] >= 17]
+        self.assertEqual(rots[0][3:5], (60.0, -12.0))  # about its bottom left corner
+        down = [e[0] for e in at("solid") if e[3]][0]
+        thetas = [e[5] for e in rots if e[0] < down]
+        steps = [b - a for a, b in zip(thetas, thetas[1:])]
+        self.assertTrue(all(0 < a < b for a, b in zip(steps, steps[1:])))  # it speeds up
+        self.assertAlmostEqual(dict((e[0], e[5]) for e in rots)[down], math.pi / 2, places=5)
+        self.assertIn((down, "sound", 0x5D), log)
+        self.assertTrue(20 < down - 17 < 60, down)
+        launches = at("launch")
+        self.assertEqual(len(launches), 1)
+        self.assertEqual(launches[0][2:4], (4, 90))
+        self.assertTrue(50 <= launches[0][4] <= 120)
+        counts = [e for e in at("counter") if e[0] >= down]
+        self.assertEqual(counts[0][3], WHOLE | AMBER | 2)  # 120 frames: two seconds
+        rise = [e[0] for e in at("solid") if not e[3] and e[0] > down][0]
+        self.assertEqual(rise - down, 120)
+        back = [e[0] for e in at("solid") if e[3] and e[0] > rise][0]
+        self.assertEqual(back - rise, 75)
+        self.assertEqual([e[5] for e in rots if e[0] == back][0], 0.0)
+        self.assertEqual([e for e in at("counter") if e[0] == back][0][3], WHOLE | WHITE | 30)
+        self.assertEqual([e for e in at("tint") if e[0] <= back][-1][3], 0)
+
+        # Falling right: clockwise about its bottom right corner; someone standing on it keeps it down
+        right = (SB_BH_TOPPLE, 1, key, key, 60, -66.0, 18.0, 12.0, 60.0, 0.0, 10.0, 0.0)
+        hb.x = -58.0
+        lie = lambda: SbFighterSnapshot(gobj=5, x=-30.0, y=0.0, grounded=True, floor_group=key, slot=6, port=3)
+        log, _ = self._topple_run([right], lambda f: [attacker(f)] if f == 1 else [lie()], frames=300)
+        rots = [e for e in log if e[1] == "rot"]
+        self.assertEqual(rots[-1][3:5], (-60.0, -12.0))
+        self.assertAlmostEqual(rots[-1][5], -math.pi / 2, places=5)
+        self.assertEqual(len([e for e in log if e[1] == "solid"]), 2)  # off, then on as it lands: never rises
+
+    def test_topple_hostile_values_and_editor(self):
+        """Hostile topple values stay finite, and a topple saves and loads its damage and side, mirrors to fall the
+        other way, is in the SBB2 table, round-trips through stagedoc, and the pool turns it about its foot and draws
+        its whole-number counts in white or amber."""
+        for a, per, w in ((float("nan"), 0xFFFF, float("nan")), (1e30, 0, 1e38), (-5.0, 1, -1.0)):
+            bad = (SB_BH_TOPPLE, 0xFF, 0x8000, 0x8000, per, float("nan"), 1e38, w, w, 1e30, a, a)
+            fts = lambda f: [SbFighterSnapshot(gobj=1, x=float("nan") if f & 1 else 0.0, y=1e38, slot=200, port=9,
+                                               hitbox_count=9)]
+            log, _ = self._topple_run([bad, bad], fts, frames=200)
+            for e in log:
+                if e[1] == "rot":
+                    self.assertTrue(all(math.isfinite(v) for v in e[3:6]))
+                    self.assertTrue(-1.6 < e[5] < 1.6)
+
+        doc = {"name": "Towers", "shapes": [
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": -66, "y": 18, "w": 12, "h": 60,
+             "behaviour": {"type": "topple", "damage": 30, "falls": "right", "period": 1200}},
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": 66, "y": 18, "w": 12, "h": 60,
+             "behaviour": {"type": "topple"}},
+        ]}
+        path = os.path.join(self.tmp, "towers.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "towers_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual([s.get("behaviour") for s in saved["shapes"]],
+                         [{"type": "topple", "period": 1200, "damage": 30, "falls": "right"}, {"type": "topple"}])
+        sbb = ctypes.create_string_buffer(4096)
+        self.assertGreater(self.lib.sb_editor_build_sbb2(ed, sbb, 4096), 0)
+        self.assertEqual(struct.unpack_from(">BBxxxxH", sbb.raw, 36), (SB_BH_TOPPLE, 1, 1200))
+        self.assertEqual(struct.unpack_from(">B", sbb.raw, 36 + 36 + 1)[0], 0)
+        self.assertEqual(stagedoc.unpack(stagedoc.pack(saved))["shapes"][0]["behaviour"],
+                         {"type": "topple", "period": 1200, "damage": 30, "falls": "right"})
+        for bad in ({"type": "topple", "falls": "up"}, {"type": "topple", "damage": 1000},
+                    {"type": "topple", "damage": 2.5}, {"type": "topple", "clockwise": True}):
+            with self.assertRaises(stagedoc.DocError):
+                stagedoc.pack({"name": "x", "shapes": [dict(doc["shapes"][0], behaviour=bad)]})
+
+        # The pool: turned about its foot, with its counts
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        boxes, owners, tris, tints = {}, {}, {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, w, h, r, v))),
+            SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda c, i, x, y, sx, sy, r, v: tris.__setitem__(i, (x, y, sx, sy, r, v))),
+            SbLivePoolOps._fields_[4][1](lambda *a: None),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+        )
+        ops.set_slot_tint = SbLivePoolOps._fields_[10][1](lambda c, tri, i, rgb: tints.__setitem__((tri, i), rgb))
+        live = SbPoolLive()
+
+        def sync():
+            for d in (boxes, owners, tris, tints):
+                d.clear()
+            nt = ctypes.c_uint16(0)
+            nb = self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+            return nb, nt.value
+
+        self.lib.sb_editor_set_active(ed, False) if hasattr(self.lib, "sb_editor_set_active") else None
+        live.angle[1] = math.pi / 2  # the right one lies to the left of its bottom left corner (60, -12)
+        live.angle[0] = -math.pi / 2
+        live.counter[1] = 0x8000 | 0x2000 | 7
+        live.counter[0] = 0x8000 | 0x4000 | 25
+        nb, nt = sync()
+        r = [boxes[i] for i in range(nb) if owners.get(i) == 1][0]
+        self.assertAlmostEqual(r[0], 30.0, places=3)
+        self.assertAlmostEqual(r[1], -6.0, places=3)
+        l = [boxes[i] for i in range(nb) if owners.get(i) == 0][0]
+        self.assertAlmostEqual(l[0], -30.0, places=3)
+        self.assertAlmostEqual(l[1], -6.0, places=3)
+        amber = [i for (tri, i), rgb in tints.items() if tri and rgb == 0x01FFBE3C and tris[i][5]]
+        white = [i for (tri, i), rgb in tints.items() if tri and rgb == 0x01F5F5F5 and tris[i][5]]
+        self.assertEqual(len(amber), 2 * 3)  # "7": three segments, no point, no leading zero
+        self.assertEqual(len(white), 2 * (5 + 5))  # "25"
 
     def test_rope_bridge_planks_stretch(self):
         """Each plank is stretched between its two nodes (scale = their distance over the drawn one): 1 at rest, and a

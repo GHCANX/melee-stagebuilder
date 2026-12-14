@@ -459,6 +459,31 @@ a grab or a ledge ends the ride. The host moves the fighter through `command_fig
 its last positions too, its speed, its facing and its jumps). The ride lives in the match state, so rollback restores
 it; two cannons never hold the same fighter.
 
+### Topple
+
+A `topple` shape (`{"type": "topple", "damage", "falls", "period"}`) is one of Topple Towers' pillars
+(melee-physics-stages `tools/physics_stages/topple_towers.c`, `ToppleTowers.cs`), run by `gr_stagebuilder.c`
+(`step_topple`) and drawn by the live pool, which turns it about the bottom corner on its `falls` side
+(`sb_topple_pivot`). It has four states:
+
+- **standing**: an attack within its reach adds its strength (as the pendulum counts it) to the damage, once per 15
+  frames per fighter, with hitlag and the hitbox's sound for the attacker. A white count under it shows the damage
+  left; it darkens toward 40% as it takes damage and cracks (sound 0x5A) at half. At `damage` (1..999; 0 = 30) it
+  stops colliding, and anyone standing on it or hanging on its ledge is put in Fall.
+- **tipping**: it leans over faster and faster (0.004 radians a frame, gaining 0.0025 × (sin lean + 0.15) a frame).
+  A fighter within 14 units of its middle line is launched straight up once a fall, with a set knockback of 50 plus
+  800 × its speed, at most 120 (through `sb_seesaw_launch`, like the seesaw).
+- **down**: a quarter turn over it is solid again as a bridge (sound 0x5D), with an amber count of the seconds until
+  it rises. After `period` frames (0 = 1200) it waits until nobody stands on it.
+- **rising**: it swings back up in 75 frames without collision, and is solid and whole again once nobody is in its
+  space.
+
+The counts are whole numbers, so `set_counter` takes a value with flags (`SB_COUNTER_WHOLE`, `SB_COUNTER_WHITE`,
+`SB_COUNTER_AMBER`); a worn crumble's tenths are unchanged. `examples/topple_towers.json` is Topple Towers: two brick
+cliffs with a pit between them, a stone pillar on each inner edge that falls toward the middle, the two halves meeting
+as a bridge flush with the cliff tops, and a soft platform over each cliff. One difference from the old stage: lying
+down, the pillar is a solid box, so fighters below can't jump up through it (the old fallen half was a floor only).
+
 ### Rope bridge
 
 A `bridge` shape (`{"type": "bridge", "chain"}`) is one plank of Rope Bridge (melee-physics-stages
@@ -500,8 +525,9 @@ pivot with it, and a stage from before has none. The baker uses it as the mover'
 translation), and the live pool turns the shape's centre about it along with the shape. Shapes with the same pivot
 and period turn as one body: `examples/barrel_roll.json` is Barrel Roll (melee-physics-stages
 `tools/physics_stages/barrel_roll.c`), a hollow square of four slabs with four platforms inside, turning once every
-1500 frames about (0, 100). The old stage's one-second delay and four-second ease-in are left out: the turn is a
-looping animation from frame 0, so rollback and in-between frames treat it like any other spin. Its lines are
+1500 frames about (0, 100). With `"ease": true` (flags bit1) the turn waits 60 frames, then speeds up evenly over 240
+frames to full speed, as the old stage did; the turn is still a pure function of the match frame (`sb_spin_turn`), so
+rollback and in-between frames treat it like any other spin. A baked spin turns at full speed from the start. Its lines are
 dynamic, so a slab re-sorts into floor, wall or ceiling as it turns, and a platform is solid only while it faces up.
 
 ### Worn crumble
