@@ -145,7 +145,7 @@ static const char* const k_textures[] = {
     "sand", "checker", "white", "water", "tile", "grate", "cloud", "space"
 };
 static const char* const k_behaviours[] = {
-    "none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum"
+    "none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw", "bridge"
 };
 static const char* const k_props[] = {
     "tree", "bush", "rock", "crate", "pipe", "column", "flag", "torch"
@@ -369,7 +369,7 @@ bool sb_editor_mirror_selected(SbEditor* ed, uint8_t port) {
             for (uint8_t j = 0; j < copy.poly_count; j++) copy.poly_pts[j][0] = -copy.poly_pts[j][0];
         }
         if (copy.behav_kind == SB_BH_MOVE || copy.behav_kind == SB_BH_CONVEYOR || copy.behav_kind == SB_BH_SWING ||
-            copy.behav_kind == SB_BH_PENDULUM)
+            copy.behav_kind == SB_BH_PENDULUM || copy.behav_kind == SB_BH_SPIN) /* a spin's pivot offset */
             copy.behav_a = -copy.behav_a;
         uint16_t idx = ed->doc.shape_count++;
         ed->doc.shapes[idx] = copy;
@@ -1022,7 +1022,7 @@ static void put_bef32(uint8_t* p, float f) { uint32_t b = 0; memcpy(&b, &f, 4); 
 
 /* Behaviours the native module runs from the SBB2 table (move, spin and swing are animations). */
 static bool sb_native_behaviour(uint8_t k) {
-    return (k >= SB_BH_CRUMBLE && k <= SB_BH_BREAKABLE) || k == SB_BH_PENDULUM;
+    return (k >= SB_BH_CRUMBLE && k <= SB_BH_BREAKABLE) || k == SB_BH_PENDULUM || k == SB_BH_SEESAW || k == SB_BH_BRIDGE;
 }
 
 int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
@@ -1159,11 +1159,19 @@ static int save_json_to(const SbEditor* ed, const char* path) {
             fprintf(f, ", \"behaviour\": {\"type\": \"%s\"", k_behaviours[s->behav_kind]);
             if (s->behav_period) fprintf(f, ", \"period\": %u", s->behav_period);
             if (s->behav_kind == SB_BH_MOVE) fprintf(f, ", \"dx\": %.2f, \"dy\": %.2f", s->behav_a, s->behav_b);
-            else if (s->behav_kind == SB_BH_SPIN) fprintf(f, ", \"clockwise\": %s", s->behav_cw ? "true" : "false");
+            else if (s->behav_kind == SB_BH_SPIN) {
+                fprintf(f, ", \"clockwise\": %s", s->behav_cw ? "true" : "false");
+                if (s->behav_a != 0.0f || s->behav_b != 0.0f) /* a shared pivot, in world units (stagedoc) */
+                    fprintf(f, ", \"pivot\": [%.2f, %.2f]", s->x + s->behav_a, s->y + s->behav_b);
+            }
             else if (s->behav_kind == SB_BH_BOUNCE) fprintf(f, ", \"power\": %.2f", s->behav_a);
             else if (s->behav_kind == SB_BH_CONVEYOR) fprintf(f, ", \"speed\": %.2f", s->behav_a);
+            else if (s->behav_kind == SB_BH_CRUMBLE && s->behav_a >= 1.0f)
+                fprintf(f, ", \"wear\": %.0f, \"meteor\": %.2f", s->behav_a, s->behav_b);
             else if (s->behav_kind == SB_BH_SWING || s->behav_kind == SB_BH_PENDULUM)
                 fprintf(f, ", \"angle\": %.2f, \"length\": %.2f", s->behav_a, s->behav_b);
+            else if (s->behav_kind == SB_BH_SEESAW && s->behav_a != 0.0f) fprintf(f, ", \"tilt\": %.2f", s->behav_a);
+            else if (s->behav_kind == SB_BH_BRIDGE && s->behav_a >= 0.5f) fprintf(f, ", \"chain\": %d", (int)(s->behav_a + 0.5f));
             fprintf(f, "}");
         }
         fprintf(f, "}%s\n", (i + 1u < d->shape_count) ? "," : "");
@@ -1314,15 +1322,58 @@ static bool parse_shape(const char* item, SbEdShape* s) {
         float fv = 0.0f;
         if (json_extract_num(bh, "period", &fv)) s->behav_period = (uint16_t)sb_clampf(fv, 0.0f, SB_LOAD_PERIOD_MAX);
         if (s->behav_kind == SB_BH_MOVE) { json_extract_num(bh, "dx", &s->behav_a); json_extract_num(bh, "dy", &s->behav_b); }
-        else if (s->behav_kind == SB_BH_SPIN) { if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? 1u : 0u; }
+        else if (s->behav_kind == SB_BH_SPIN) {
+            if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? 1u : 0u;
+            /* pivot: [x, y] in world units, kept as the offset from the shape's centre (stagedoc.normalize) */
+            const char* pv = strstr(bh, "\"pivot\"");
+            const char* lb = pv ? strchr(pv, '[') : NULL;
+            const char* end = strchr(bh, '}');
+            if (lb && (!end || lb < end)) {
+                float px = 0.0f, py = 0.0f;
+                const char* ep = sb_parse_float(lb + 1, &px);
+                while (ep && (*ep == ' ' || *ep == '\t')) ep++;
+                if (ep && *ep == ',' && sb_parse_float(ep + 1, &py)) {
+                    s->behav_a = px - s->x;
+                    s->behav_b = py - s->y;
+                } else {
+                    exact = false;
+                }
+            }
+            if (!(s->behav_a == s->behav_a) || !(s->behav_b == s->behav_b)) { s->behav_a = 0.0f; s->behav_b = 0.0f; }
+            s->behav_a = sb_clampf(s->behav_a, -SB_SPIN_PIVOT_MAX, SB_SPIN_PIVOT_MAX);
+            s->behav_b = sb_clampf(s->behav_b, -SB_SPIN_PIVOT_MAX, SB_SPIN_PIVOT_MAX);
+        }
         else if (s->behav_kind == SB_BH_BOUNCE) json_extract_num(bh, "power", &s->behav_a);
         else if (s->behav_kind == SB_BH_CONVEYOR) json_extract_num(bh, "speed", &s->behav_a);
+        else if (s->behav_kind == SB_BH_CRUMBLE) {
+            /* wear: frames of wear to fall (0: the classic crumble); meteor: wear per point of downward hit
+             * strength (stagedoc.normalize) */
+            json_extract_num(bh, "wear", &s->behav_a);
+            json_extract_num(bh, "meteor", &s->behav_b);
+            if (!(s->behav_a == s->behav_a)) s->behav_a = 0.0f;
+            if (!(s->behav_b == s->behav_b)) s->behav_b = 0.0f;
+            s->behav_a = sb_clampf(s->behav_a, 0.0f, SB_WEAR_MAX_FRAMES);
+            s->behav_a = (float)(int)s->behav_a;
+            s->behav_b = s->behav_a >= 1.0f ? sb_clampf(s->behav_b, 0.0f, SB_WEAR_METEOR_MAX) : 0.0f;
+        }
         else if (s->behav_kind == SB_BH_SWING || s->behav_kind == SB_BH_PENDULUM) {
             /* angle: swing either way / starting angle, degrees; length: centre to pivot (stagedoc.normalize) */
             json_extract_num(bh, "angle", &s->behav_a);
             json_extract_num(bh, "length", &s->behav_b);
             s->behav_a = sb_clampf(s->behav_a, -180.0f, 180.0f);
             s->behav_b = sb_clampf(s->behav_b, 0.0f, SB_PEND_MAX_LENGTH);
+        }
+        else if (s->behav_kind == SB_BH_SEESAW) {
+            /* tilt: the stops, degrees either way (0: the default 25; stagedoc.normalize) */
+            json_extract_num(bh, "tilt", &s->behav_a);
+            if (!(s->behav_a == s->behav_a)) s->behav_a = 0.0f;
+            s->behav_a = sb_clampf(s->behav_a, 0.0f, SB_SEESAW_MAX_TILT);
+        }
+        else if (s->behav_kind == SB_BH_BRIDGE) {
+            /* chain: which bridge (0 or 1) the plank belongs to (stagedoc.normalize) */
+            json_extract_num(bh, "chain", &s->behav_a);
+            if (!(s->behav_a == s->behav_a)) s->behav_a = 0.0f;
+            s->behav_a = (float)(int)(sb_clampf(s->behav_a, 0.0f, (float)(SB_MAX_BRIDGES - 1u)) + 0.5f);
         }
         s->behav_a = sb_clampf(s->behav_a, -SB_LOAD_BEHAV_MAX, SB_LOAD_BEHAV_MAX);
         s->behav_b = sb_clampf(s->behav_b, -SB_LOAD_BEHAV_MAX, SB_LOAD_BEHAV_MAX);
@@ -1919,7 +1970,9 @@ bool sb_editor_shape_pristine(const SbEditor* ed, uint16_t i) {
     const SbEdShape* s = &ed->doc.shapes[i];
     if (!s->baked || s->baked > ed->baked_count || !ed->baked_ok[s->baked - 1u]) return false;
     /* a pendulum moves by what happens in the match: the live pool always draws it, never the baked copy */
-    if (s->behav_kind == SB_BH_PENDULUM) return false;
+    if (s->behav_kind == SB_BH_PENDULUM || s->behav_kind == SB_BH_SEESAW || s->behav_kind == SB_BH_BRIDGE) return false;
+    /* nor a worn crumble: it darkens and falls without collision, which only the pool can draw */
+    if (s->behav_kind == SB_BH_CRUMBLE && s->behav_a >= 1.0f) return false;
     /* the first shape carrying this tag is the baked one; a copy (pasted, mirrored) is a new shape */
     for (uint16_t j = 0; j < i; j++) if (ed->doc.shapes[j].baked == s->baked) return false;
     return same_shape(s, &ed->baked[s->baked - 1u]);
@@ -2100,7 +2153,7 @@ static const char* const k_texture_names[] = {
     "Sand", "Checker", "White", "Water", "Tile", "Grate", "Cloud", "Space"
 };
 static const char* const k_effect_names[] = { "None", "Move", "Spin", "Crumble", "Bounce", "Conveyor", "Breakable",
-                                              "Swing", "Pendulum" };
+                                              "Swing", "Pendulum", "Seesaw", "Bridge" };
 static const char* const k_host_names[SB_HOST_COUNT] = {
     "Battlefield", "Final Dest", "Dream Land", "Yoshi's Story", "Fountain"
 };

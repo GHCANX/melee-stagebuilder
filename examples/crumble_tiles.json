@@ -1,0 +1,28 @@
+{
+  "name": "Crumble Tiles",
+  "host": "battlefield",
+  "background": "sky",
+  "title_card": true,
+  "blast": [-240, 240, 210, -130],
+  "camera": [-190, 190, 150, -80],
+  "camera_distance": [180, 1000],
+  "spawns": [[-112, 5], [112, 5], [-36, 5], [36, 5]],
+  "respawn": [0, 95],
+  "items": [[0, 70], [-50, 45], [50, 45], [-116, 15], [116, 15], [-60, 15], [60, 15], [-12, 15]],
+  "shapes": [
+    {"kind": "box", "solidity": "solid", "texture": "stone", "x": -116, "y": -35, "w": 40, "h": 70, "ledges": true},
+    {"kind": "box", "solidity": "solid", "texture": "stone", "x": 116, "y": -35, "w": 40, "h": 70, "ledges": true},
+    {"kind": "box", "solidity": "deco", "texture": "grass", "x": -116, "y": -1.25, "w": 40, "h": 2.5, "z": 5, "depth": 30},
+    {"kind": "box", "solidity": "deco", "texture": "grass", "x": 116, "y": -1.25, "w": 40, "h": 2.5, "z": 5, "depth": 30},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": -50, "y": 34, "w": 40, "h": 3},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 50, "y": 34, "w": 40, "h": 3},
+    {"kind": "box", "solidity": "solid", "texture": "tile", "x": -84, "y": -3, "w": 24, "h": 6, "ledges": true, "behaviour": {"type": "crumble", "wear": 120, "meteor": 3, "period": 480}},
+    {"kind": "box", "solidity": "solid", "texture": "tile", "x": -60, "y": -3, "w": 24, "h": 6, "ledges": true, "behaviour": {"type": "crumble", "wear": 120, "meteor": 3, "period": 480}},
+    {"kind": "box", "solidity": "solid", "texture": "tile", "x": -36, "y": -3, "w": 24, "h": 6, "ledges": true, "behaviour": {"type": "crumble", "wear": 120, "meteor": 3, "period": 480}},
+    {"kind": "box", "solidity": "solid", "texture": "tile", "x": -12, "y": -3, "w": 24, "h": 6, "ledges": true, "behaviour": {"type": "crumble", "wear": 120, "meteor": 3, "period": 480}},
+    {"kind": "box", "solidity": "solid", "texture": "tile", "x": 12, "y": -3, "w": 24, "h": 6, "ledges": true, "behaviour": {"type": "crumble", "wear": 120, "meteor": 3, "period": 480}},
+    {"kind": "box", "solidity": "solid", "texture": "tile", "x": 36, "y": -3, "w": 24, "h": 6, "ledges": true, "behaviour": {"type": "crumble", "wear": 120, "meteor": 3, "period": 480}},
+    {"kind": "box", "solidity": "solid", "texture": "tile", "x": 60, "y": -3, "w": 24, "h": 6, "ledges": true, "behaviour": {"type": "crumble", "wear": 120, "meteor": 3, "period": 480}},
+    {"kind": "box", "solidity": "solid", "texture": "tile", "x": 84, "y": -3, "w": 24, "h": 6, "ledges": true, "behaviour": {"type": "crumble", "wear": 120, "meteor": 3, "period": 480}}
+  ]
+}

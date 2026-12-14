@@ -241,6 +241,7 @@ static void host_set_joint_offset(void* ctx, uint16_t jobj_idx, float dx, float 
     SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
     if (SB_ED_IS_SHAPE_KEY(jobj_idx)) {
         uint16_t i = (uint16_t)(jobj_idx & 0x7FFFu);
+        if (i >= SB_ED_MAX_SHAPES) return;
         rc->live.offset[i][0] = dx;
         rc->live.offset[i][1] = dy;
         return;
@@ -835,6 +836,40 @@ static void sb_hide_icons(SbRuntimeCtx* rc) {
         if (rc->icon[k]) HSD_JObjSetFlagsAll(rc->icon[k], JOBJ_HIDDEN);
 }
 
+/* Worn crumble: a shape placed in the editor darkens in the live pool (SbPoolLive.tint). Baked joints keep their
+ * material. */
+static void host_set_tint(void* ctx, uint16_t jobj_idx, uint32_t rgb) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (!SB_ED_IS_SHAPE_KEY(jobj_idx)) return;
+    uint16_t i = (uint16_t)(jobj_idx & 0x7FFFu);
+    if (i < SB_ED_MAX_SHAPES) rc->live.tint[i] = rgb;
+}
+
+/* Worn crumble: falling, a shape stops colliding but is still drawn: a pool shape is drawn as a ghost
+ * (SbPoolLive.ghost), a baked one loses its collision group while its joint stays. */
+static void host_set_solid(void* ctx, uint16_t group_idx, bool solid) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (SB_ED_IS_SHAPE_KEY(group_idx)) {
+        uint16_t i = (uint16_t)(group_idx & 0x7FFFu);
+        if (i >= SB_ED_MAX_SHAPES) return;
+        if (solid) rc->live.ghost &= ~((uint64_t)1u << i);
+        else rc->live.ghost |= (uint64_t)1u << i;
+        return;
+    }
+    if (group_idx == SB_NO_INDEX || group_idx >= 256) return;
+    CollJoint* joints = mpGetGroundCollJoint();
+    if (!joints || !joints[group_idx].inner) return;
+    if (solid) mpJointUnhide(group_idx);
+    else mpJointHide(group_idx);
+}
+
+/* A stage sound: the game's common sound ids, full volume, centred (Crumble Tiles' crack and fall). */
+static void host_play_sound(void* ctx, int32_t sfx) {
+    (void)ctx;
+    if (sfx < 0 || sfx > 0xFFFF) return;
+    lbAudioAx_800237A8(sfx, 127, 64);
+}
+
 static const SbHostOps k_host_ops = {
     .set_group_enabled = host_set_group_enabled,
     .set_joint_hidden  = host_set_joint_hidden,
@@ -849,6 +884,9 @@ static const SbHostOps k_host_ops = {
     .attacker_hit      = host_attacker_hit,
     .shield_hit        = host_shield_hit,
     .set_owner         = host_set_owner,
+    .set_tint          = host_set_tint,
+    .set_solid         = host_set_solid,
+    .play_sound        = host_play_sound,
 };
 
 /* ---- Pendulum hits on fighters: the game's per-fighter stage hazard check (ftCo_800C07F8, device type 1, the
@@ -868,14 +906,8 @@ static float sb_bone_scale(HSD_JObj* bone) {
     return sqrtf(a * a + b * b + c * c);
 }
 
-static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
-    (void)gobj;
-    SbRuntimeCtx* rc = s_pend_rc;
-    if (!rc || !fobj || !arg || rc->editor.active) return false;
-    Fighter* fp = GET_FIGHTER(fobj);
-    if (!fp) return false;
-    bool any = false;
-    for (uint16_t i = 0; i < rc->state.behav_count && !any; i++) any = rc->state.behaviours[i].desc.kind == SB_BH_PENDULUM;
+/* A pendulum touching one of the fighter's hurtboxes (sb_pendulum_contact) fills *hit. */
+static bool sb_pend_hurt(SbRuntimeCtx* rc, Fighter* fp, uint8_t slot, bool any, SbStageHit* hit) {
     if (!any) return false;
     SbHurtCapsule caps[15];
     uint32_t n = 0;
@@ -892,9 +924,26 @@ static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
         caps[n].radius = hc->scale * sb_bone_scale(hc->bone);
         n++;
     }
+    if (!sb_pendulum_contact(&rc->state, slot, fp->player_idx, fp->x221B_b0, fp->facing_dir, caps, n, hit)) return false;
+    return true;
+}
+
+static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
+    (void)gobj;
+    SbRuntimeCtx* rc = s_pend_rc;
+    if (!rc || !fobj || !arg || rc->editor.active) return false;
+    Fighter* fp = GET_FIGHTER(fobj);
+    if (!fp) return false;
+    /* The game has one stage hazard slot (ft_804D6570): pendulums, seesaws and rope bridges share this callback. */
     uint8_t slot = sb_fighter_slot(fp);
     SbStageHit hit;
-    if (!sb_pendulum_contact(&rc->state, slot, fp->player_idx, fp->x221B_b0, fp->facing_dir, caps, n, &hit)) return false;
+    bool any = false, seesaw = false;
+    for (uint16_t i = 0; i < rc->state.behav_count; i++) {
+        uint8_t k = rc->state.behaviours[i].desc.kind;
+        if (k == SB_BH_PENDULUM) any = true;
+        if (k == SB_BH_SEESAW || k == SB_BH_BRIDGE) seesaw = true; /* both launch through sb_seesaw_launch */
+    }
+    if (!(seesaw && sb_seesaw_launch(&rc->state, slot, &hit)) && !sb_pend_hurt(rc, fp, slot, any, &hit)) return false;
     lbColl_80008D30_arg1* d = &s_pend_hit[slot];
     memset(d, 0, sizeof(*d));
     d->state = HitCapsule_Enabled;
@@ -1514,6 +1563,12 @@ static void sb_proc(HSD_GObj* gobj) {
         }
         sn->slot = sb_fighter_slot(fp);
         sn->port = fp->player_idx;
+        /* on a ledge: CliffCatch through CliffJumpQuick2, the twelve ledge states (Crumble Tiles' crumble_tiles.c) */
+        sn->on_ledge = fp->motion_id >= ftCo_MS_CliffCatch && fp->motion_id <= ftCo_MS_CliffCatch + 11;
+        sn->facing = fp->facing_dir;
+        sn->weight = fp->co_attrs.weight;         /* seesaws: weight x distance tips them */
+        sn->vel_y = fp->self_vel.y;               /* and the speed a fighter lands with */
+        sn->idle = fp->motion_id == ftCo_MS_Wait; /* standing still slides downhill */
         sn->shield = fp->x221B_b0 && fp->shield_hit.bone;
         sn->shield_x = sn->shield_y = sn->shield_r = 0.0f;
         if (sn->shield) {

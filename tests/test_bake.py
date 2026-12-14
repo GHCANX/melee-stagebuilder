@@ -213,6 +213,25 @@ class CollisionLayout(unittest.TestCase):
         self.assertLess(v[top["v1"]][0], v[top["v2"]][0], "a rotated slab's top still runs left to right")
         self.check_layout(plan)
 
+    def test_spin_about_a_shared_pivot(self):
+        """A spin's pivot becomes its mover's pivot and round-trips through the binary doc as an offset."""
+        d = doc(shapes=[
+            dict(kind="box", x=0, y=-10, w=100, h=20),
+            dict(kind="box", x=0, y=70, w=120, h=8, behaviour=dict(type="spin", period=1500, pivot=[0, 160])),
+            dict(kind="box", x=40, y=50, w=30, h=6, behaviour=dict(type="spin"))])
+        plan, warn = bake.plan(d)
+        self.assertEqual(warn, [])
+        self.assertEqual(plan["movers"][0]["pivot"], [0.0, 160.0])
+        self.assertEqual(plan["movers"][1]["pivot"], [40.0, 50.0])
+        n = stagedoc.normalize(d)
+        self.assertEqual(n["shapes"][1]["behaviour"][3:], (0.0, 90.0))
+        back = stagedoc.unpack(stagedoc.pack(d))
+        self.assertEqual(back["shapes"][1]["behaviour"]["pivot"], [0.0, 160.0])
+        self.assertNotIn("pivot", back["shapes"][2]["behaviour"])
+        with self.assertRaises(stagedoc.DocError):
+            stagedoc.normalize(doc(shapes=[dict(kind="box", x=0, y=0, w=10, h=10,
+                                                behaviour=dict(type="spin", pivot=[0, 900]))]))
+
     def test_movers(self):
         plan, warn = bake.plan(doc(shapes=[
             dict(kind="box", x=0, y=-10, w=100, h=20),

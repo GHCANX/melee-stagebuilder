@@ -19,7 +19,9 @@
  * Rewrites every runtime feature from the console/ISO edition's PowerPC engine
  * (engine/canvas_core.h) in deterministic, rollback-safe C:
  *   - Crumble shapes: 90-frame shake on contact, gravity fall, collision disable,
- *     240-frame regrow once no fighter overlaps the shape.
+ *     240-frame regrow once no fighter overlaps the shape. With a wear time (param_a) they wear like Crumble
+ *     Tiles' tiles instead: standing, hanging on their ledge and downward hits wear them, past half wear they
+ *     shake and darken, then they fall without collision and regrow after `period` frames.
  *   - Bounce shapes: launch grounded fighters upward through Fall with configurable power.
  *   - Conveyor shapes: move grounded fighters along the shape's rotation angle.
  *   - Breakable shapes: OBB hitbox strike test against active fighter hitboxes,
@@ -28,6 +30,10 @@
  *     picked up or knocked > 30 units away).
  *   - In-match Title Card: 180-frame (3 s) fade-in / hold / fade-out stage banner.
  *   - Swing shapes: hang from a pivot above them and swing back and forth (a looping animation, like move).
+ *   - Seesaw shapes: a plank on a pivot at its centre that fighters' weight, landings and attacks tilt, with a
+ *     spring back to level and stops; it slides still fighters downhill and launches one on a fast rising end.
+ *   - Rope bridge planks: the planks of a chain sag and bounce as a damped string under weight, landings and hits,
+ *     launch a fighter when they whip up, snap when strained, hang from their ends as a rope, then reel back.
  *   - Pendulum shapes: a rigid pendulum that attacks push around and that hits fighters once it moves fast
  *     enough (Pendulum Pit's physics: tools/tetherball_physics/physics.c in melee-physics-stages).
  */
@@ -51,6 +57,25 @@
 #define SB_CRUMBLE_SHAKE_AMP      0.75f
 #define SB_CRUMBLE_FALL_G         0.18f
 #define SB_CRUMBLE_CLEAR_MARGIN   6.0f
+
+/* Worn crumble (param_a > 0: frames of wear to fall), Crumble Tiles' tuning (its Tb param block). */
+#define SB_WEAR_MAX_FRAMES        2000.0f /* param_a at most (the editor clamps every behaviour value to 2000) */
+#define SB_WEAR_METEOR_MAX        100.0f  /* param_b: wear per point of downward hit strength, at most */
+#define SB_WEAR_HIT_MIN_STR       8.0f    /* weakest downward hit that wears (strength as the pendulum's) */
+#define SB_WEAR_DOWN_SIN          (-0.5f) /* a hit is downward when sin(angle) <= this */
+#define SB_WEAR_HIT_REACH         6.0f    /* a hitbox wears the shape within its radius + this of the top */
+#define SB_WEAR_HIT_COOLDOWN      20u     /* frames before the same fighter's hits wear it again */
+#define SB_WEAR_SHAKE_AMP         1.2f    /* shake at full wear, from half wear */
+#define SB_WEAR_SHAKE_SPEED       1.3f    /* radians per frame */
+#define SB_WEAR_DARKEST           0.45f   /* tint at full wear */
+#define SB_WEAR_FALL_G            0.35f   /* per frame per frame, while it falls without collision */
+#define SB_WEAR_FALL_FRAMES       50u     /* then it is gone */
+#define SB_WEAR_HANG_DEPTH        40.0f   /* a fighter on a ledge this far below the top or less wears it, */
+#define SB_WEAR_HANG_REACH        20.0f   /* with the shape's near top corner up to this far ahead, */
+#define SB_WEAR_HANG_BACK         3.0f    /* or this far behind */
+#define SB_WEAR_STAND_TOL         4.0f    /* and its feet at most this far above the top */
+#define SB_WEAR_SFX_CRACK         0x5A    /* common hit sounds, as the old stage */
+#define SB_WEAR_SFX_FALL          0x56
 #define SB_DEFAULT_BOUNCE_POWER   4.5f
 #define SB_DEFAULT_CONVEYOR_SPEED 0.6f
 #define SB_MAX_SPEED              12.0f
@@ -65,6 +90,8 @@
 #define SB_DEFAULT_PEND_LENGTH    58.0f
 #define SB_PEND_MIN_LENGTH        5.0f
 #define SB_PEND_MAX_LENGTH        300.0f
+/* A spin's pivot: its offset from the shape's centre (param_a x, param_b y; 0, 0 = the centre), each axis at most. */
+#define SB_SPIN_PIVOT_MAX         500.0f
 #define SB_PEND_GRAVITY           0.12f   /* gOverL * L */
 #define SB_PEND_DAMP              0.998f  /* angular speed kept per frame */
 #define SB_PEND_IMPULSE           0.43125f /* tangential speed per unit of hit strength */
@@ -86,6 +113,60 @@
 #define SB_PEND_LAG_ADD           3.0f
 #define SB_PEND_SLOTS             12u     /* port * 2 + (Nana ? 1 : 0) */
 
+/* Seesaw, Seesaw's tuning (melee-physics-stages tools/physics_stages/seesaw.c and HsdTools/PhysicsStages/Seesaw.cs).
+ * The plank turns about its own centre; theta is counter-clockwise, so a fighter on the right tips it clockwise. */
+#define SB_SEESAW_DEFAULT_TILT    25.0f   /* param_a: the stops, degrees either way (0: this) */
+#define SB_SEESAW_MIN_TILT        1.0f
+#define SB_SEESAW_MAX_TILT        80.0f
+#define SB_SEESAW_WEIGHT_K        9e-8f   /* angular acceleration per weight x distance */
+#define SB_SEESAW_LAND_K          5.5e-7f /* landing kick per weight x fall speed x distance */
+#define SB_SEESAW_ATK_K           8e-6f   /* attack push per hit strength x distance */
+#define SB_SEESAW_SPRING          0.001f  /* back toward level, per radian */
+#define SB_SEESAW_DAMP            0.97f
+#define SB_SEESAW_BOUNCE          0.3f    /* speed kept, reversed, at a stop */
+#define SB_SEESAW_MAX_OMEGA       0.03f   /* radians per frame */
+#define SB_SEESAW_SLIDE           1.0f    /* a still fighter slides this many units per frame times sin(tilt) */
+#define SB_SEESAW_SLIDE_MIN       (6.0f * 3.14159265f / 180.0f) /* from this tilt */
+#define SB_SEESAW_LAUNCH_V        1.4f    /* the end under a fighter rising this fast launches them */
+#define SB_SEESAW_LAUNCH_BASE     40.0f   /* set knockback, plus per unit of speed above that, at most */
+#define SB_SEESAW_LAUNCH_PER      30.0f
+#define SB_SEESAW_LAUNCH_MAX      110.0f
+#define SB_SEESAW_LAUNCH_CD       60u
+#define SB_SEESAW_ATK_CD          20u
+#define SB_SEESAW_REACH           6.0f    /* a hitbox pushes it within its radius + this of the plank */
+
+/* Rope bridge, Rope Bridge's tuning (melee-physics-stages tools/physics_stages/rope_bridge.c, RopeBridge.cs).
+ * The planks of one chain (param_a) are the bridge, left to right; their ends are its nodes, the outer two pinned. */
+#define SB_MAX_BRIDGES            2u
+#define SB_BRIDGE_MAX_PLANKS      16u
+#define SB_BRIDGE_TENSION         0.3f    /* pull toward the neighbours' shape (the rest shape is as drawn) */
+#define SB_BRIDGE_DAMP            0.97f
+#define SB_BRIDGE_WEIGHT_K        0.0072f /* per weight, at the node under a standing fighter */
+#define SB_BRIDGE_LAND_K          0.007f  /* landing kick per weight x fall speed */
+#define SB_BRIDGE_ATK_K           0.025f  /* attack push per hit strength, along the vertical part of its angle */
+#define SB_BRIDGE_MAX_VY          4.0f
+#define SB_BRIDGE_MIN_DY          (-40.0f) /* a node stays within this far below its rest height, */
+#define SB_BRIDGE_MAX_DY          15.0f    /* and this far above */
+#define SB_BRIDGE_BREAK_DIP       8.0f    /* a plank this far below rest for SB_BRIDGE_BREAK_FRAMES snaps, */
+#define SB_BRIDGE_HARD_DIP        15.0f   /* or this far at once */
+#define SB_BRIDGE_BREAK_FRAMES    30u
+#define SB_BRIDGE_LAUNCH_V        1.6f    /* the bridge rising this fast under a fighter launches them */
+#define SB_BRIDGE_LAUNCH_BASE     35.0f
+#define SB_BRIDGE_LAUNCH_PER      25.0f
+#define SB_BRIDGE_LAUNCH_MAX      110.0f
+#define SB_BRIDGE_ATK_CD          20u
+#define SB_BRIDGE_REACH           1.0f    /* a hitbox pushes a plank within its radius + this */
+#define SB_BRIDGE_G2              0.22f   /* snapped: the halves fall as a rope (Verlet, rigid planks) */
+#define SB_BRIDGE_DAMP2           0.975f
+#define SB_BRIDGE_ITER            8u
+#define SB_BRIDGE_HANG_FRAMES     360u    /* hanging, then reeled back in over */
+#define SB_BRIDGE_REEL_FRAMES     75u
+#define SB_BRIDGE_COLL_OFF_SIN    0.62f   /* a hanging plank steeper than this stops colliding, */
+#define SB_BRIDGE_COLL_ON_SIN     0.5f    /* and collides again below this */
+#define SB_BRIDGE_WEIGHT2_K       0.0025f /* snapped: weight on a hanging half, */
+#define SB_BRIDGE_ATK2_K          0.04f   /* and the swing a hit gives it */
+#define SB_BRIDGE_SNAP_SFX        0x56    /* the crumble's falling sound */
+
 #define SB_HDR_FLAG_TITLE_CARD 0x0001u
 #define SB_NO_INDEX            0xFFFFu
 
@@ -99,7 +180,9 @@ typedef enum SbBehaviourKind {
     SB_BH_BREAKABLE = 6,
     SB_BH_SWING     = 7, /* handled by native HSD joint animation (baked) or the live pool */
     SB_BH_PENDULUM  = 8,
-    SB_BH_COUNT     = 9,
+    SB_BH_SEESAW    = 9,
+    SB_BH_BRIDGE    = 10,
+    SB_BH_COUNT     = 11,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {
@@ -111,6 +194,7 @@ typedef enum SbPhase {
     SB_PHASE_IDLE    = 0,
     SB_PHASE_SHAKING = 1,
     SB_PHASE_GONE    = 2,
+    SB_PHASE_FALLING = 3, /* worn crumble: falling without collision, still drawn */
 } SbPhase;
 
 typedef struct SbBehaviourDesc {
@@ -118,12 +202,14 @@ typedef struct SbBehaviourDesc {
     uint8_t  flags;
     uint16_t group_idx;  /* coll_data line group index (SB_NO_INDEX if none) */
     uint16_t jobj_idx;   /* parent joint index in map gobj 6 (SB_NO_INDEX if static) */
-    uint16_t period;     /* respawn frames (0 -> SB_REGROW_FRAMES) */
+    uint16_t period;     /* breakable and crumble: respawn frames (0 -> SB_REGROW_FRAMES) */
     float    x, y;       /* world-space centre */
     float    w, h;       /* shape dimensions */
     float    rot;        /* rotation in radians */
-    float    param_a;    /* bounce power or conveyor speed; pendulum: starting angle (degrees) */
-    float    param_b;    /* pendulum: length (centre to the pivot straight above it at rest) */
+    float    param_a;    /* bounce power or conveyor speed; pendulum: starting angle (degrees); crumble: frames of
+                          * wear to fall (0: the classic 90-frame crumble) */
+    float    param_b;    /* pendulum: length (centre to the pivot straight above it at rest); worn crumble: wear per
+                          * point of downward hit strength (0: hits don't wear it) */
 } SbBehaviourDesc;
 
 typedef struct SbObjectDesc {
@@ -150,9 +236,46 @@ typedef struct SbBehaviourState {
     float    pending_w;
     uint8_t  hitstop;
     uint8_t  owner;
-    uint8_t  hit_cd[SB_PEND_SLOTS];
+    uint8_t  hit_cd[SB_PEND_SLOTS];  /* worn crumble too: frames until that fighter's hits wear it again */
     uint8_t  hurt_cd[SB_PEND_SLOTS];
+    /* Worn crumble: frames since the match started (its shake), and the tint last sent (0: plain). */
+    uint16_t age;
+    uint16_t pad2;
+    uint32_t tint;
+    /* Seesaw (theta, omega and hit_cd above too): per fighter slot, the vertical speed while airborne (for the
+     * landing kick), which slots are airborne (bit per slot), the set knockback of a launch waiting for the hazard
+     * callback (0 none) and the frames until that fighter can be launched again. */
+    float    last_vy[SB_PEND_SLOTS];
+    uint16_t air_mask;
+    uint8_t  launch_kb[SB_PEND_SLOTS];
+    uint8_t  launch_cd[SB_PEND_SLOTS];
+    uint8_t  pad3[2];
 } SbBehaviourState;
+
+/* A rope bridge: its planks (behaviour indices, left to right), the nodes between them (rest and current, x and y,
+ * speeds), the strain per plank, the mode (0 intact, 1 snapped, 2 reeling), the snapped plank, the frames left in
+ * the mode, which planks collide, where the reel started, and per fighter slot the landing and launch state. */
+typedef struct SbBridgeState {
+    uint8_t  n;                                  /* planks (0: no bridge) */
+    uint8_t  mode;
+    int8_t   brk;
+    uint8_t  pad;
+    uint16_t timer;
+    uint16_t coll_on;
+    uint8_t  member[SB_BRIDGE_MAX_PLANKS];
+    uint16_t over[SB_BRIDGE_MAX_PLANKS];
+    float    rx[SB_BRIDGE_MAX_PLANKS + 1], ry[SB_BRIDGE_MAX_PLANKS + 1];
+    float    x[SB_BRIDGE_MAX_PLANKS + 1], y[SB_BRIDGE_MAX_PLANKS + 1];
+    float    vx[SB_BRIDGE_MAX_PLANKS + 1], vy[SB_BRIDGE_MAX_PLANKS + 1];
+    float    sx[SB_BRIDGE_MAX_PLANKS + 1], sy[SB_BRIDGE_MAX_PLANKS + 1];
+    float    len[SB_BRIDGE_MAX_PLANKS];
+    float    last_vy[SB_PEND_SLOTS];
+    uint16_t air_mask;
+    uint8_t  launch_kb[SB_PEND_SLOTS];
+    uint8_t  launch_cd[SB_PEND_SLOTS];
+    uint8_t  atk_cd[SB_PEND_SLOTS];
+    uint8_t  pad2[2];
+} SbBridgeState;
 
 typedef struct SbObjectState {
     SbObjectDesc desc;
@@ -169,6 +292,7 @@ typedef struct SbStageState {
     char     name[24];   /* sanitized ASCII stage name for title card */
     SbBehaviourState behaviours[SB_MAX_BEHAVIOURS];
     SbObjectState    objects[SB_MAX_OBJECTS];
+    SbBridgeState    bridges[SB_MAX_BRIDGES];
 } SbStageState;
 
 typedef struct SbHitboxSnapshot {
@@ -192,6 +316,11 @@ typedef struct SbFighterSnapshot {
     uint8_t  port;
     bool     shield;      /* shield up: shield_x, shield_y, shield_r are its bubble */
     float    shield_x, shield_y, shield_r;
+    bool     on_ledge;    /* hanging on a ledge (cliff catch, wait, getup, attack, roll or jump) */
+    float    facing;      /* +1 facing right, -1 left */
+    float    weight;      /* the fighter's weight attribute (Mario 100) */
+    float    vel_y;       /* its own vertical speed (units per frame) */
+    bool     idle;        /* standing still (Wait) */
 } SbFighterSnapshot;
 
 /* One of a fighter's hurtboxes: a capsule from a to b in world units. */
@@ -231,6 +360,13 @@ typedef struct SbHostOps {
     /* Pendulum: a new fighter (port) hit it last and owns it, so it cannot hurt them: the host shows their costume
      * colour and stock icon on the shape. */
     void  (*set_owner)(void* ctx, uint16_t jobj_idx, void* fighter_gobj, uint8_t port);
+    /* Worn crumble: the shape's colour over its texture, 0 the plain material, else 0x01RRGGBB (SbPoolLive.tint). */
+    void  (*set_tint)(void* ctx, uint16_t jobj_idx, uint32_t rgb);
+    /* Worn crumble: the shape keeps being drawn but stops (solid = false) or starts colliding. NULL: the host
+     * hides the shape with set_group_enabled instead. */
+    void  (*set_solid)(void* ctx, uint16_t group_idx, bool solid);
+    /* A stage sound (the game's common sound ids). */
+    void  (*play_sound)(void* ctx, int32_t sfx);
 } SbHostOps;
 
 #if defined(_WIN32)
@@ -269,6 +405,11 @@ static inline float sb_swing_angle(float a, uint16_t period, uint32_t frame) {
  * facing: the fighter's facing (+1 right), since a stage hit launches backwards from it. */
 SB_API bool sb_pendulum_contact(SbStageState* st, uint8_t slot, uint8_t port, bool shield, float facing,
                                 const SbHurtCapsule* caps, uint32_t cap_count, SbStageHit* out);
+
+/* Seesaw and rope bridge launch, for the same stage hazard callback: whether a seesaw or bridge flung this fighter
+ * (slot) up. On a launch,
+ * fills *out (straight up, set knockback by how fast the end rose) and returns true, once. */
+SB_API bool sb_seesaw_launch(SbStageState* st, uint8_t slot, SbStageHit* out);
 
 /* Where a pendulum's pivot is: straight above its shape's centre (at rest), its length away. */
 SB_API void sb_pendulum_pivot(const SbBehaviourDesc* d, float* px, float* py);
