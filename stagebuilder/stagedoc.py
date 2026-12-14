@@ -53,8 +53,10 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
                before Phase 5 load unchanged):
                  +00 type u8      BEHAVIOURS: 0 none, 1 move, 2 spin, 3 crumble, 4 bounce, 5 conveyor,
                                   6 breakable, 7 swing, 8 pendulum, 9 seesaw, 10 bridge, 11 cannon, 12 loop,
-                                  13 topple, 14 portal, 15 vine, 16 log, 17 sand
-                 +01 flags u8     bit0 spin clockwise / topple falls right / portal mirrors, bit1 spin eases in /
+                                  13 topple, 14 portal, 15 vine, 16 log, 17 sand,
+                                  18 crater
+                 +01 flags u8     bit0 spin clockwise / topple falls right / portal mirrors /
+                                  crater switch, bit1 spin eases in /
                                   portal is an exit only
                  +02 period u16   frames per cycle (move, spin; 0 = 240 / 360); breakable, worn crumble: frames
                                   until it returns (0 = 240); cannon: hold | flight << 8 (frames, 0 = 20 / 40);
@@ -129,6 +131,10 @@ left to right, drawn level, best "above" slabs: their ends are nodes, the outer 
 sinks it under your weight, slows you and weakens your jumps; stand on it 1.25 s and you are stuck for 2 s (mash jump
 to get out sooner), and knocked down on it you are buried; then you are safe from it for 4 s. Where nobody stands it
 rises back (Quicksand Pit; needs the native module).
+"crater" shapes {"type": "crater"} are the segments of a field of ground (at most 48), left to right, drawn level,
+best solid boxes as deep as they can be dug: downward attacks and hard landings dig craters into it, a segment dug
+through is a hole, and six items buried at random spots pop out when dug down to. A crater shape with "switch": true
+is the switch: hit it and the field refills (Crater Field; needs the native module).
 "breakable" behaviour: {"type": "breakable", "period"} (frames until it returns; 0 = 240). A "swing" shape
 {"type": "swing", "angle", "length", "period"} hangs from a pivot "length" units straight above its centre and swings
 "angle" degrees either way each "period" frames (defaults 45, 40, 180). A "pendulum" shape {"type": "pendulum",
@@ -180,9 +186,9 @@ LIGHTS = dict(day=[255, 255, 255], morning=[255, 236, 200], dusk=[255, 170, 125]
               cave=[150, 138, 120], ice=[185, 220, 255], toxic=[160, 240, 135], inferno=[255, 120, 90])
 FLAG_LEDGES, FLAG_MIRROR = 1, 2
 BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw", "bridge",
-              "cannon", "loop", "topple", "portal", "vine", "log", "sand"]
+              "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater"]
 # Behaviours only the native module runs (a .sbstage using one needs it).
-NATIVE_ONLY = {"pendulum", "seesaw", "bridge", "cannon", "loop", "topple", "portal", "vine", "log", "sand"}
+NATIVE_ONLY = {"pendulum", "seesaw", "bridge", "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater"}
 MAX_PORTAL_PAIR = 7        # gr_stagebuilder.h SB_PORTAL_MAX_PAIRS - 1
 MAX_TOPPLE_DAMAGE = 999.0  # gr_stagebuilder.h SB_TOPPLE_MAX_DAMAGE
 MAX_LOOP = 1000.0
@@ -306,6 +312,10 @@ def _behaviour(v, what, centre=(0.0, 0.0)):
             raise DocError(f"{what}: pit 0 or 1")
         if v.get("clockwise"):
             raise DocError(f"{what}: sand takes no clockwise")
+    elif ty == 18:
+        if v.get("clockwise"):
+            raise DocError(f"{what}: a crater takes switch, not clockwise")
+        flags = BHF_CW if v.get("switch") else 0
     elif ty in (15, 16):
         if v.get("clockwise"):
             raise DocError(f"{what}: a {BEHAVIOURS[ty]} takes no clockwise")
@@ -598,6 +608,8 @@ def unpack(b):
                 bh["width"], bh["height"] = round(ba, 4), round(bb, 4)
             elif ty == 17 and ba:
                 bh["pit"] = int(round(ba))
+            elif ty == 18 and fl & BHF_CW:
+                bh["switch"] = True
             elif ty == 14:
                 bh["pair"] = int(round(ba))
                 if fl & BHF_CW:

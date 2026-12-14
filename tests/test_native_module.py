@@ -35,6 +35,7 @@ SB_BH_PORTAL = 14
 SB_BH_VINE = 15
 SB_BH_LOG = 16
 SB_BH_SAND = 17
+SB_BH_CRATER = 18
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -126,6 +127,7 @@ class SbFighterSnapshot(ctypes.Structure):
         ("percent", ctypes.c_float),
         ("motion", ctypes.c_uint16),
         ("held", ctypes.c_uint32),
+        ("kb_vel_y", ctypes.c_float),
     ]
 
 
@@ -173,6 +175,8 @@ class SbHostOps(ctypes.Structure):
         ("set_camera", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_bool, ctypes.c_float, ctypes.c_float,
                                         ctypes.c_float)),
         ("command_fighter", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(SbFighterCommand))),
+        ("spawn_drop", ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_float, ctypes.c_float,
+                                        ctypes.c_float)),
     ]
 
 
@@ -2832,6 +2836,159 @@ class NativeModuleTests(unittest.TestCase):
                          [{"type": "sand"}, {"type": "sand"}, {"type": "sand", "pit": 1}, {"type": "sand", "pit": 1}])
         with self.assertRaises(stagedoc.DocError):
             stagedoc.pack({"name": "x", "shapes": [dict(doc["shapes"][0], behaviour={"type": "sand", "pit": 2})]})
+
+    # Crater Field: ten 8-wide segments from x -40 to 40, top at 0, 60 deep; the switch over the middle.
+    CRATER = [(SB_BH_CRATER, 0, 0x8000 + k, 0x8000 + k, 0, -36.0 + 8.0 * k, -30.0, 8.0, 60.0, 0.0, 0.0, 0.0)
+              for k in range(10)] + [(SB_BH_CRATER, 1, 0x8040, 0x8040, 0, 0.0, 54.5, 10.0, 9.0, 0.0, 0.0, 0.0)]
+
+    def _crater_run(self, script, frames=60, entries=None, drop=True):
+        state = ctypes.create_string_buffer(65536)
+        blob = pack_sbb2("Crater", entries or self.CRATER, [], title_card=False)
+        self.lib.sb_load_table(state, blob, len(blob))
+        log, frame = [], [0]
+        F = dict(SbHostOps._fields_)
+
+        def command(_c, g, cmd):
+            c = cmd.contents
+            log.append((frame[0], "cmd", g, c.flags, round(c.dx, 3), round(c.dy, 3), round(c.vy, 3)))
+
+        def spawn(_c, kind, x, y, vy):
+            log.append((frame[0], "drop", kind, x, y, vy))
+            return 1
+
+        cbs = dict(
+            set_group_enabled=F["set_group_enabled"](lambda _c, g, on: log.append((frame[0], "group", g, on))),
+            set_joint_hidden=F["set_joint_hidden"](lambda _c, j, h: log.append((frame[0], "hide", j, h))),
+            set_joint_offset=F["set_joint_offset"](lambda _c, j, dx, dy: log.append((frame[0], "off", j, dx, dy))),
+            set_tint=F["set_tint"](lambda _c, j, rgb: log.append((frame[0], "tint", j, rgb))),
+            attacker_hit=F["attacker_hit"](lambda _c, g, h, lag: log.append((frame[0], "hit", g, h, lag))),
+            command_fighter=F["command_fighter"](command))
+        if drop:
+            cbs["spawn_drop"] = F["spawn_drop"](spawn)
+        ops = SbHostOps(**cbs)
+        for f in range(1, frames + 1):
+            frame[0] = f
+            fts = script(f)
+            arr = (SbFighterSnapshot * max(1, len(fts)))(*fts)
+            self.lib.sb_step_frame(state, arr, len(fts), ctypes.byref(ops), None)
+        return log
+
+    @staticmethod
+    def _crater_fighter(x=0.0, y=0.0, hit=None, **kw):
+        ft = SbFighterSnapshot(**dict(dict(gobj=1, x=x, y=y, grounded=True, floor_group=-1, slot=0, weight=100.0,
+                                           facing=1.0), **kw))
+        if hit:
+            ft.hitbox_count = 1
+            ft.hitboxes[0] = SbHitboxSnapshot(**hit)
+        return ft
+
+    def test_crater_digs(self):
+        """Crater Field's ground: a downward attack that touches it digs a bowl (strength x 0.5 deep, at most 24),
+        the ground sinks toward it at 2 a frame, and the fighter's attacks don't dig again for 20 frames; upward,
+        Sakurai-angle and weak attacks dig nothing; a hard landing digs by weight x speed^2; dug past 1.5 it turns to
+        earth, and a segment dug as deep as it is tall is a hole (no collision, hidden)."""
+        spike = dict(x=0.0, y=-20.0, radius=3.0, damage=14.0, angle=270, kbg=0, bkb=0, index=2)  # reaches down
+        log = self._crater_run(lambda f: [self._crater_fighter(hit=spike if f <= 30 else None)], frames=30)
+        hits = [e for e in log if e[1] == "hit"]
+        self.assertEqual([(e[0], e[3], e[4]) for e in hits], [(1, 2, 0), (21, 2, 0)])  # its sound, then 20 frames
+        off = {(e[0], e[2]): e[4] for e in log if e[1] == "off"}
+        self.assertAlmostEqual(off[(1, 0x8004)], -2.0, places=4)  # node at x 0 down 2: segment 4 (-8..0) by half
+        self.assertAlmostEqual(off[(4, 0x8004)] + off[(4, 0x8005)], 2 * off[(4, 0x8004)], places=4)  # symmetric bowl
+        self.assertLess(off[(20, 0x8004)], -5.0)
+        tints = {e[2]: e[3] for e in log if e[1] == "tint" and e[0] == 20}
+        self.assertEqual(tints[0x8004], 0x01A8784E)
+        self.assertEqual(tints[0x8000], 0)
+        self.assertEqual(tints[0x8040], 0x01EB3228)  # the switch is up and ready
+        for hb in (dict(spike, angle=90), dict(spike, angle=361), dict(spike, damage=7.0)):
+            log = self._crater_run(lambda f: [self._crater_fighter(hit=hb)], frames=10)
+            self.assertFalse([e for e in log if e[1] == "hit"])
+            self.assertTrue(all(e[4] == 0.0 for e in log if e[1] == "off" and e[2] != 0x8040))
+        # A hard landing: falling at 6, then on the ground
+        slam = lambda f: [self._crater_fighter(x=20.0, y=4.0, grounded=False, vel_y=-6.0) if f == 1 else
+                          self._crater_fighter(x=20.0, y=0.0)]
+        off = {(e[0], e[2]): e[4] for e in self._crater_run(slam, frames=30) if e[1] == "off"}
+        self.assertLess(off[(30, 0x8007)], -10.0)
+        soft = lambda f: [self._crater_fighter(x=20.0, y=1.0, grounded=False, vel_y=-2.0) if f == 1 else
+                          self._crater_fighter(x=20.0, y=0.0)]
+        self.assertTrue(all(e[4] == 0.0 for e in self._crater_run(soft, frames=10) if e[1] == "off" and e[2] != 0x8040))
+        # Dug through: a hole
+        shallow = [(k, fl, g, j, p, x, -5.0, w, 10.0, r, a, b) if k == SB_BH_CRATER and not fl else (k, fl, g, j, p, x, y, w, h, r, a, b)
+                   for k, fl, g, j, p, x, y, w, h, r, a, b in self.CRATER]
+        log = self._crater_run(lambda f: [self._crater_fighter(hit=spike)], frames=60, entries=shallow)
+        self.assertIn(("group", 0x8004, False), [e[1:] for e in log])
+        self.assertIn(("hide", 0x8004, True), [e[1:] for e in log])
+        self.assertNotIn(("group", 0x8000, False), [e[1:] for e in log])
+
+    def test_crater_buried_items_and_switch(self):
+        """Six items are buried at seeded random spots and depths (8..51; the same on every load) and pop out, rising
+        at 2.2 from 4 above the ground, when the ground over one is dug down to it. Hitting the switch (hitlag by its
+        damage) refills the field at 0.6 a frame, lifting fighters under the rising ground; the switch is grey and
+        down meanwhile, then amber as it rises back over 150 frames, then red; a new set is buried."""
+        def digger(f):  # spikes sweeping the field, one fighter a slot
+            return [self._crater_fighter(x=-36.0 + 8.0 * ((f + 3 * s) % 10), y=-60.0, slot=s, gobj=10 + s,
+                                         hit=dict(x=-36.0 + 8.0 * ((f + 3 * s) % 10), y=-58.0, radius=200.0,
+                                                  damage=60.0, angle=270, kbg=0, bkb=0, index=0)) for s in range(4)]
+        log = self._crater_run(digger, frames=200)
+        drops = [e for e in log if e[1] == "drop"]
+        self.assertEqual(len(drops), 6)
+        self.assertTrue(all(e[2] in (0x00, 0x01, 0x02, 0x07, 0x2B, 0x2C, 0x2D) and abs(e[5] - 2.2) < 1e-6 for e in drops))
+        again = [e for e in self._crater_run(digger, frames=200) if e[1] == "drop"]
+        self.assertEqual(drops, again)  # seeded: the same field buries the same things
+        self.assertEqual(len([e for e in self._crater_run(digger, frames=200, drop=False) if e[1] == "drop"]), 0)
+
+        # Dig, then hit the switch at frame 40 with a fighter standing under the ground at x 20
+        sw = dict(x=0.0, y=54.5, radius=2.0, damage=12.0, angle=45, kbg=0, bkb=0, index=1)
+        spike = dict(x=20.0, y=2.0, radius=3.0, damage=40.0, angle=270, kbg=0, bkb=0, index=2)
+
+        def script(f):
+            fts = [self._crater_fighter(x=20.0, y=-30.0, slot=2, gobj=5, hit=spike if f < 30 else None)]
+            if f == 40:
+                fts.append(self._crater_fighter(x=0.0, y=46.0, slot=4, gobj=6, hit=sw))
+            return fts
+        log = self._crater_run(script, frames=400)
+        self.assertIn((40, "hit", 6, 1, 12), log)
+        tint = {e[0]: e[3] for e in log if e[1] == "tint" and e[2] == 0x8040}
+        self.assertEqual((tint[39], tint[41]), (0x01EB3228, 0x01828282))
+        lifts = [e for e in log if e[1] == "cmd" and e[2] == 5]
+        self.assertTrue(lifts and all(e[3] & 0x02 and e[5] > 0.0 for e in lifts))
+        off = {(e[0], e[2]): e[4] for e in log if e[1] == "off"}
+        done = min(f for f in range(41, 401) if all(off[(f, 0x8000 + k)] == 0.0 for k in range(10)))
+        self.assertEqual(tint[done + 1], 0x01E6AA32)  # amber, rising
+        self.assertAlmostEqual(off[(done + 1, 0x8040)], -0.65 * 9.0 * (149 / 150), places=3)
+        self.assertEqual(tint[done + 151], 0x01EB3228)
+        # A pressed switch can't be hit again until it is back up
+        self.assertEqual(len([e for e in log if e[1] == "hit" and e[2] == 6]), 1)
+
+    def test_crater_hostile_values_and_editor(self):
+        """Hostile crater values keep every call finite, and the switch saves, loads and round-trips."""
+        for v in (float("nan"), 1e30, -1e30):
+            bad = [(SB_BH_CRATER, 0xFF if k == 7 else k % 2, 0x8000 + k, 0x8000 + k, 0xFFFF, v if k % 3 else 0.0, v, v,
+                    v if k % 2 else 0.0, v, v, v) for k in range(60)]
+            hit = dict(x=v, y=v, radius=v, damage=v, angle=270, kbg=-5, bkb=99999, index=0)
+            log = self._crater_run(lambda f: [self._crater_fighter(x=v if f % 2 else 0.0, y=v, vel_y=v, kb_vel_y=v,
+                                                                   weight=v, grounded=bool(f % 3), hit=hit, slot=200)],
+                                   frames=120, entries=bad)
+            for e in log:
+                if e[1] in ("off", "cmd", "drop"):
+                    self.assertTrue(all(math.isfinite(x) for x in e[3:]), e)
+        doc = {"name": "Crater", "shapes": [{"kind": "box", "solidity": "solid", "texture": "grass", "x": -4 + 8 * k,
+                                             "y": -30, "w": 8, "h": 60, "behaviour": {"type": "crater"}} for k in range(2)]
+               + [{"kind": "box", "solidity": "solid", "texture": "metal", "x": 0, "y": 54.5, "w": 10, "h": 9,
+                   "behaviour": {"type": "crater", "switch": True}}]}
+        path = os.path.join(self.tmp, "crater.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "crater_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        want = [{"type": "crater"}, {"type": "crater"}, {"type": "crater", "switch": True}]
+        self.assertEqual([s["behaviour"] for s in saved["shapes"]], want)
+        self.assertEqual([s["behaviour"] for s in stagedoc.unpack(stagedoc.pack(saved))["shapes"]], want)
+        with self.assertRaises(stagedoc.DocError):
+            stagedoc.pack({"name": "x", "shapes": [dict(doc["shapes"][0], behaviour={"type": "crater", "clockwise": True})]})
 
     def test_rope_bridge_planks_stretch(self):
         """Each plank is stretched between its two nodes (scale = their distance over the drawn one): 1 at rest, and a

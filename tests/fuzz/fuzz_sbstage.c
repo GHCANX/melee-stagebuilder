@@ -151,11 +151,16 @@ static void hop_command(void* c, void* f, const SbFighterCommand* cmd) {
         abort();
     }
 }
+static void* hop_drop(void* c, uint8_t kind, float x, float y, float vy) {
+    (void)c; (void)kind; float v[3] = { x, y, vy }; need_finite("drop", 3, v);
+    return NULL; /* the item limit: the field asks again later */
+}
 static const SbHostOps k_host = { .apply_conveyor = hop_conveyor, .set_joint_hidden = hop_hidden, .set_joint_offset = hop_offset,
                                   .set_joint_rotation = hop_rot, .attacker_hit = hop_attacker, .shield_hit = hop_shield,
                                   .set_owner = hop_owner, .set_tint = hop_tint, .set_solid = hop_solid,
                                   .play_sound = hop_sound, .set_joint_scale = hop_scale, .set_counter = hop_counter,
-                                  .set_camera = hop_camera, .command_fighter = hop_command };
+                                  .set_camera = hop_camera, .command_fighter = hop_command,
+                                  .spawn_drop = hop_drop };
 
 static const SbLivePoolOps k_ops = { op_slot, op_coll, op_cursor, op_tri, op_tex, op_owner, op_depth,
                                      op_outline, op_ledges, op_oneway, op_tint };
@@ -250,6 +255,12 @@ static const char k_rich[] =
     "   \"behaviour\": {\"type\": \"sand\"}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"above\", \"texture\": \"sand\", \"x\": 58, \"y\": -20, \"w\": 8, \"h\": 3,\n"
     "   \"behaviour\": {\"type\": \"sand\"}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"solid\", \"texture\": \"grass\", \"x\": -34, \"y\": -40, \"w\": 8, \"h\": 40,\n"
+    "   \"behaviour\": {\"type\": \"crater\"}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"solid\", \"texture\": \"grass\", \"x\": -26, \"y\": -40, \"w\": 8, \"h\": 40,\n"
+    "   \"behaviour\": {\"type\": \"crater\"}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"deco\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 10, \"h\": 9,\n"
+    "   \"behaviour\": {\"type\": \"crater\", \"switch\": true}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"
@@ -425,6 +436,7 @@ int main(int argc, char** argv) {
                     ? (int32_t)(0x8000u | (ed->doc.shape_count - 2u)) : -1;
                 ft[0].weight = (f & 32) ? 1e30f : 100.0f;
                 ft[0].vel_y = (f & 1) ? -9.0f : (float)f;
+                ft[0].kb_vel_y = (f & 16) ? -1e30f : (f & 8) ? -12.0f : 0.0f; /* meteors into the crater field */
                 ft[0].idle = (f & 4) != 0;
                 ft[0].hitboxes[0].angle = (f & 2) ? 270 : 45;
                 ft[1].grounded = (f & 8) != 0;

@@ -134,6 +134,80 @@ static void build_sands(SbStageState* st) {
     }
 }
 
+static uint32_t sb_iabs(int v) { return (uint32_t)(v < 0 ? -v : v); }
+
+static uint32_t crater_rand(SbCraterState* c, uint32_t n) { /* xorshift32: the field's own, saved with the state */
+    uint32_t x = c->rng ? c->rng : 0x9E3779B9u;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    c->rng = x;
+    return n ? (x >> 8) % n : 0u;
+}
+
+/* A new set of buried items, every spot at least SB_CRATER_BUR_SEP from the others and from the last set's. */
+static void crater_new_pattern(SbCraterState* c) {
+    static const uint8_t kinds[8] = { 0x07, 0x07, 0x01, 0x02, 0x00, 0x2B, 0x2C, 0x2D }; /* Mr. Saturn x2, crate,
+                                                         barrel, capsule, Goomba, ReDead, Octorok (CraterField.cs) */
+    uint8_t old[SB_CRATER_BURIED];
+    memcpy(old, c->bur_xb, sizeof(old));
+    for (uint32_t i = 0; i < SB_CRATER_BURIED; i++) {
+        uint32_t xb = 0;
+        for (uint32_t tries = 0; tries < 32u; tries++) {
+            xb = 8u + crater_rand(c, 240u);
+            bool ok = true;
+            for (uint32_t j = 0; j < SB_CRATER_BURIED; j++) if (sb_iabs((int)xb - (int)old[j]) < SB_CRATER_BUR_SEP) ok = false;
+            for (uint32_t j = 0; j < i; j++) if (sb_iabs((int)xb - (int)c->bur_xb[j]) < SB_CRATER_BUR_SEP) ok = false;
+            if (ok) break;
+        }
+        c->bur_xb[i] = (uint8_t)xb;
+        c->bur_depth[i] = (uint8_t)(SB_CRATER_BUR_DMIN + crater_rand(c, SB_CRATER_BUR_DRANGE));
+        c->bur_kind[i] = (uint8_t)(kinds[crater_rand(c, 8u)] | 0x80u);
+    }
+}
+
+static void build_crater(SbStageState* st) {
+    SbCraterState* c = &st->crater;
+    memset(c, 0, sizeof(*c));
+    uint16_t n = st->behav_count > SB_MAX_BEHAVIOURS ? (uint16_t)SB_MAX_BEHAVIOURS : st->behav_count;
+    uint32_t seed = 0x2545F491u;
+    for (uint16_t i = 0; i < n; i++) {
+        const SbBehaviourDesc* d = &st->behaviours[i].desc;
+        if (d->kind != SB_BH_CRATER) continue;
+        if (d->flags & SB_CRATER_FLAG_SWITCH) {
+            if (!c->sw) c->sw = (uint8_t)(i + 1u);
+            continue;
+        }
+        if (c->n >= SB_CRATER_MAX_SEGS) continue;
+        float x = clampf_nan(d->x, -20000.0f, 20000.0f);
+        uint8_t k = c->n;
+        while (k > 0 && clampf_nan(st->behaviours[c->member[k - 1]].desc.x, -20000.0f, 20000.0f) > x) {
+            c->member[k] = c->member[k - 1];
+            k--;
+        }
+        c->member[k] = (uint8_t)i;
+        c->n++;
+        seed = seed * 31u + (uint32_t)(int32_t)x; /* the same field, the same first pattern */
+    }
+    if (c->n == 0) return;
+    for (uint8_t k = 0; k < c->n; k++) { /* drawn level: its ends at its top */
+        const SbBehaviourDesc* d = &st->behaviours[c->member[k]].desc;
+        float x = clampf_nan(d->x, -20000.0f, 20000.0f), h = clampf_nan(d->h, 1.0f, 4000.0f);
+        float top = clampf_nan(d->y, -20000.0f, 20000.0f) + h * 0.5f;
+        float hw = clampf_nan(d->w, 1.0f, 4000.0f) * 0.5f;
+        if (k == 0) { c->rx[0] = x - hw; c->ry[0] = top; c->dmax[0] = h; }
+        else {
+            c->rx[k] = (c->rx[k] + x - hw) * 0.5f;
+            c->ry[k] = (c->ry[k] + top) * 0.5f;
+            if (h < c->dmax[k]) c->dmax[k] = h;
+        }
+        c->rx[k + 1] = x + hw;
+        c->ry[k + 1] = top;
+        c->dmax[k + 1] = h;
+    }
+    for (uint8_t k = 0; k < c->n; k++) if (c->rx[k + 1] < c->rx[k] + 0.5f) c->rx[k + 1] = c->rx[k] + 0.5f;
+    c->rng = seed ? seed : 1u;
+    crater_new_pattern(c);
+}
+
 int sb_load_table(SbStageState* st, const uint8_t* data, uint32_t len) {
     memset(st, 0, sizeof(*st));
     if (!data || len < SB_BEHAV_HEADER_SIZE) {
@@ -206,6 +280,7 @@ int sb_load_table(SbStageState* st, const uint8_t* data, uint32_t len) {
     }
     build_bridges(st);
     build_sands(st);
+    build_crater(st);
     return (int)(keep_bh + keep_ob);
 }
 
@@ -1748,6 +1823,223 @@ static void step_sand(SbStageState* st, SbSandState* q, const SbFighterSnapshot*
     }
 }
 
+/* ---- Crater field (Crater Field: tools/physics_stages/crater_field.c in melee-physics-stages) ---- */
+
+static bool crater_hole(const SbCraterState* c, uint32_t k) { return (c->holes >> k) & 1u; }
+
+/* The ground's height under x (and the segment), false off the field or over a hole. */
+static bool crater_surf(const SbCraterState* c, float x, float* y, float* depth) {
+    uint8_t n = c->n > SB_CRATER_MAX_SEGS ? (uint8_t)SB_CRATER_MAX_SEGS : c->n;
+    if (!n || !(x >= c->rx[0] && x < c->rx[n])) return false;
+    uint32_t k = 0;
+    while (k + 1u < n && x >= c->rx[k + 1]) k++;
+    if (crater_hole(c, k)) return false;
+    float span = c->rx[k + 1] - c->rx[k];
+    float u = clampf_nan(span > 0.01f ? (x - c->rx[k]) / span : 0.0f, 0.0f, 1.0f);
+    float d = c->d[k] + (c->d[k + 1] - c->d[k]) * u;
+    *y = c->ry[k] + (c->ry[k + 1] - c->ry[k]) * u - d;
+    if (depth) *depth = d;
+    return true;
+}
+
+/* Blast a crater: deepen the targets in a smooth bowl around x, then lower the higher node of every step steeper than
+ * the slope limit (left to right, then right to left). Nothing is ever raised. */
+static void crater_dig(SbCraterState* c, float x, float depth) {
+    uint8_t n = c->n > SB_CRATER_MAX_SEGS ? (uint8_t)SB_CRATER_MAX_SEGS : c->n;
+    depth = clampf_nan(depth, 0.0f, SB_CRATER_MAX_DIG);
+    x = clampf_nan(x, -20000.0f, 20000.0f);
+    float r = SB_CRATER_R_BASE + SB_CRATER_R_PER * depth, rr = r * r;
+    for (uint32_t i = 0; i <= n; i++) {
+        float dx = c->rx[i] - x, dd = dx * dx;
+        if (dd >= rr) continue;
+        float v = c->tgt[i] + depth * (1.0f - dd / rr);
+        if (v > c->dmax[i]) v = c->dmax[i];
+        if (v > c->tgt[i]) c->tgt[i] = v;
+    }
+    for (uint32_t i = 1; i <= n; i++) { /* heights: ry - tgt */
+        float ms = SB_CRATER_MAX_STEP_K * (c->rx[i] - c->rx[i - 1]);
+        float lim = c->ry[i - 1] - c->tgt[i - 1] + ms;
+        if (c->ry[i] - c->tgt[i] > lim) c->tgt[i] = clampf_nan(c->ry[i] - lim, 0.0f, c->dmax[i]);
+    }
+    for (int32_t i = (int32_t)n - 1; i >= 0; i--) {
+        float ms = SB_CRATER_MAX_STEP_K * (c->rx[i + 1] - c->rx[i]);
+        float lim = c->ry[i + 1] - c->tgt[i + 1] + ms;
+        if (c->ry[i] - c->tgt[i] > lim) c->tgt[i] = clampf_nan(c->ry[i] - lim, 0.0f, c->dmax[i]);
+    }
+}
+
+static void step_crater(SbStageState* st, const SbFighterSnapshot* fighters, uint32_t fighter_count,
+                        const SbHostOps* ops, void* ctx) {
+    SbCraterState* c = &st->crater;
+    uint8_t n = c->n > SB_CRATER_MAX_SEGS ? (uint8_t)SB_CRATER_MAX_SEGS : c->n;
+    if (!n) return;
+    for (uint32_t i = 0; i <= n; i++) {
+        c->dmax[i] = clampf_nan(c->dmax[i], 0.25f, 4000.0f);
+        c->d[i] = clampf_nan(c->d[i], 0.0f, c->dmax[i]);
+        c->tgt[i] = clampf_nan(c->tgt[i], 0.0f, c->dmax[i]);
+    }
+    if (c->sw_cd) c->sw_cd--;
+    const SbBehaviourDesc* swd = (c->sw && c->sw <= st->behav_count && c->sw <= SB_MAX_BEHAVIOURS)
+                                     ? &st->behaviours[c->sw - 1u].desc : NULL;
+    bool pressed = false;
+
+    /* Fighters: slams into the ground, and downward attacks that touch it. */
+    for (uint32_t f = 0; f < fighter_count; f++) {
+        const SbFighterSnapshot* ft = &fighters[f];
+        uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+        if (c->cd[slot]) c->cd[slot]--;
+        float x = clampf_nan(ft->x, -20000.0f, 20000.0f), y = clampf_nan(ft->y, -20000.0f, 20000.0f), sy = 0.0f;
+        float vy = clampf_nan(ft->vel_y, -SB_CRATER_VY_MAX, SB_CRATER_VY_MAX)
+                   + clampf_nan(ft->kb_vel_y, -SB_CRATER_VY_MAX, SB_CRATER_VY_MAX);
+        float lv = clampf_nan(c->last_vy[slot], -SB_CRATER_VY_MAX, SB_CRATER_VY_MAX);
+        /* falling last frame and now stopped (landed, or bounced or slowed by more than half) at the ground: dig by
+         * the impact's energy, weight x speed^2 */
+        if (lv < 0.0f && crater_surf(c, x, &sy, NULL) && fabsf(y - sy) <= SB_CRATER_NEAR_TOL &&
+            (ft->grounded || vy - lv > -lv * 0.5f)) {
+            float e = clampf_nan(ft->weight, 0.0f, 1000.0f) * lv * lv;
+            if (e > SB_CRATER_IMPACT_E) crater_dig(c, x, (e - SB_CRATER_IMPACT_E) * SB_CRATER_IMPACT_K);
+        }
+        c->last_vy[slot] = ft->grounded ? 0.0f : clampf_nan(vy, -SB_CRATER_VY_MAX, SB_CRATER_VY_MAX);
+
+        uint8_t nh = ft->hitbox_count > SB_MAX_HITBOXES ? (uint8_t)SB_MAX_HITBOXES : ft->hitbox_count;
+        /* The switch: any hitbox touching it while it is up. */
+        if (swd && !c->regen && !c->sw_cd && !pressed) {
+            float sx = clampf_nan(swd->x, -20000.0f, 20000.0f), scy = clampf_nan(swd->y, -20000.0f, 20000.0f);
+            float hw = clampf_nan(swd->w, 0.0f, 4000.0f) * 0.5f, hh = clampf_nan(swd->h, 0.0f, 4000.0f) * 0.5f;
+            for (uint8_t h = 0; h < nh; h++) {
+                const SbHitboxSnapshot* hb = &ft->hitboxes[h];
+                float r = clampf_nan(hb->radius, 0.0f, 200.0f);
+                if (fabsf(clampf_nan(hb->x, -20000.0f, 20000.0f) - sx) > hw + r) continue;
+                if (fabsf(clampf_nan(hb->y, -20000.0f, 20000.0f) - scy) > hh + r) continue;
+                if (ops && ops->attacker_hit)
+                    ops->attacker_hit(ctx, ft->gobj, hb->index, (int32_t)clampf_nan(hb->damage, 0.0f, 999.0f));
+                pressed = true;
+                break;
+            }
+        }
+
+        if (c->cd[slot]) continue;
+        for (uint8_t h = 0; h < nh; h++) {
+            const SbHitboxSnapshot* hb = &ft->hitboxes[h];
+            if (hb->angle <= 180 || hb->angle >= 360) continue; /* launches downward only (not 361) */
+            float hx = clampf_nan(hb->x, -20000.0f, 20000.0f), hy = clampf_nan(hb->y, -20000.0f, 20000.0f);
+            if (!crater_surf(c, hx, &sy, NULL)) continue;
+            if (hy - clampf_nan(hb->radius, 0.0f, 200.0f) > sy + SB_CRATER_HIT_TOL) continue;
+            float str = clampf_nan(hb->damage, 0.0f, 999.0f) + clampf_nan((float)hb->bkb, 0.0f, 999.0f) * SB_PEND_BKB_SCALE
+                        + clampf_nan((float)hb->kbg, 0.0f, 999.0f) * SB_PEND_KBG_SCALE;
+            if (str < SB_CRATER_HIT_MIN) continue;
+            crater_dig(c, hx, str * SB_CRATER_HIT_K);
+            if (ops && ops->attacker_hit) ops->attacker_hit(ctx, ft->gobj, hb->index, 0); /* its hit sound */
+            c->cd[slot] = (uint8_t)SB_CRATER_DIG_CD;
+            break;
+        }
+    }
+    if (pressed) c->regen = 1u;
+
+    if (c->regen) {
+        /* Refill: everything rises back to rest; the targets follow the ground. */
+        bool done = true;
+        for (uint32_t i = 0; i <= n; i++) {
+            float nd = c->d[i] - SB_CRATER_REFILL_V;
+            if (nd <= 0.0f) nd = 0.0f;
+            else done = false;
+            c->d[i] = c->tgt[i] = nd;
+        }
+        /* fighters under the rising ground are lifted onto it (grounded ones ride their line) */
+        for (uint32_t f = 0; f < fighter_count; f++) {
+            const SbFighterSnapshot* ft = &fighters[f];
+            float sy = 0.0f;
+            if (ft->state_owns_pos || !crater_surf(c, clampf_nan(ft->x, -20000.0f, 20000.0f), &sy, NULL)) continue;
+            float under = sy - clampf_nan(ft->y, -20000.0f, 20000.0f);
+            if (!(under > (ft->grounded ? SB_CRATER_HIT_TOL : 0.0f) && under < SB_CRATER_PUSH_TOL)) continue;
+            if (!ops || !ops->command_fighter) continue;
+            SbFighterCommand cmd;
+            memset(&cmd, 0, sizeof(cmd));
+            cmd.flags = SB_FC_SHIFT;
+            cmd.dy = under + 0.125f;
+            cmd.facing = ft->facing < 0.0f ? -1.0f : 1.0f;
+            if (!ft->grounded && ft->vel_y < 0.0f) { /* and stops falling */
+                cmd.flags |= SB_FC_VEL;
+                cmd.vx = clampf_nan(ft->vel_x, -50.0f, 50.0f);
+                cmd.vy = 0.0f;
+            }
+            ops->command_fighter(ctx, ft->gobj, &cmd);
+        }
+        if (done) {
+            c->regen = 0u;
+            c->sw_cd = (uint8_t)SB_CRATER_SW_CD;
+            crater_new_pattern(c);
+        }
+    } else {
+        /* The ground sinks toward what was dug. */
+        for (uint32_t i = 0; i <= n; i++)
+            if (c->d[i] < c->tgt[i]) c->d[i] = c->d[i] + SB_CRATER_DIG_SPEED > c->tgt[i] ? c->tgt[i] : c->d[i] + SB_CRATER_DIG_SPEED;
+        /* Buried items: once the ground over one is dug down to it, it pops out. */
+        float step = (c->rx[n] - c->rx[0]) / 256.0f;
+        for (uint32_t b = 0; b < SB_CRATER_BURIED; b++) {
+            if (!(c->bur_kind[b] & 0x80u)) continue;
+            float x = c->rx[0] + step * (float)c->bur_xb[b], sy = 0.0f, dug = 0.0f;
+            if (!crater_surf(c, x, &sy, &dug)) { c->bur_kind[b] &= 0x7Fu; continue; } /* fell into a hole */
+            if (dug < (float)c->bur_depth[b]) continue;
+            void* g = NULL;
+            uint8_t kind = (uint8_t)(c->bur_kind[b] & 0x7Fu);
+            if (ops && ops->spawn_drop) g = ops->spawn_drop(ctx, kind, x, sy + SB_CRATER_POP_Y, SB_CRATER_POP_VY);
+            else if (ops && ops->spawn_item) g = ops->spawn_item(ctx, kind, x, sy + SB_CRATER_POP_Y);
+            else g = (void*)1; /* nothing to spawn it: count it as out */
+            if (!g) continue; /* the item limit: try again later */
+            c->bur_kind[b] = kind;
+        }
+    }
+
+    /* Segments: follow their two nodes, earth where dug, holes where dug through. */
+    for (uint32_t k = 0; k < n; k++) {
+        const SbBehaviourDesc* sd = &st->behaviours[c->member[k]].desc;
+        bool through = c->d[k] >= c->dmax[k] - 0.125f && c->d[k + 1] >= c->dmax[k + 1] - 0.125f;
+        if (crater_hole(c, k)) {
+            if (through) continue;
+            c->holes &= ~(1ull << k); /* refilled: solid again */
+            if (ops && ops->set_group_enabled) ops->set_group_enabled(ctx, sd->group_idx, true);
+            if (ops && ops->set_joint_hidden && sd->jobj_idx != SB_NO_INDEX) ops->set_joint_hidden(ctx, sd->jobj_idx, false);
+        }
+        if (through) {
+            c->holes |= 1ull << k;
+            if (ops && ops->set_group_enabled) ops->set_group_enabled(ctx, sd->group_idx, false);
+            if (ops && ops->set_joint_hidden && sd->jobj_idx != SB_NO_INDEX) ops->set_joint_hidden(ctx, sd->jobj_idx, true);
+            continue;
+        }
+        if (sd->jobj_idx == SB_NO_INDEX || !ops) continue;
+        float rdx = c->rx[k + 1] - c->rx[k], rdy = c->ry[k + 1] - c->ry[k];
+        float ddx = rdx, ddy = rdy - c->d[k + 1] + c->d[k];
+        float ang = atan2f(ddy, ddx) - atan2f(rdy, rdx);
+        if (!(ang == ang)) ang = 0.0f;
+        float oy = -(c->d[k] + c->d[k + 1]) * 0.5f;
+        float cy = clampf_nan(sd->y, -20000.0f, 20000.0f);
+        if (ops->set_joint_offset) ops->set_joint_offset(ctx, sd->jobj_idx, 0.0f, oy);
+        if (ops->set_joint_rotation)
+            ops->set_joint_rotation(ctx, sd->jobj_idx, (c->rx[k] + c->rx[k + 1]) * 0.5f, cy + oy, ang);
+        if (ops->set_joint_scale) {
+            float len = sqrtf(ddx * ddx + ddy * ddy), rlen = sqrtf(rdx * rdx + rdy * rdy);
+            ops->set_joint_scale(ctx, sd->jobj_idx, clampf_nan(rlen > 0.01f ? len / rlen : 1.0f, 0.25f, 4.0f));
+        }
+        if (ops->set_tint)
+            ops->set_tint(ctx, sd->jobj_idx, c->d[k] + c->d[k + 1] > 2.0f * SB_CRATER_DUG_LEVEL ? SB_CRATER_EARTH_TINT : 0u);
+    }
+
+    /* The switch: red and up when ready, grey and pressed while refilling, amber rising on its cooldown. */
+    if (swd && swd->jobj_idx != SB_NO_INDEX && ops) {
+        float sc = 1.0f;
+        uint32_t tint = SB_CRATER_SW_READY_TINT;
+        if (c->regen) { sc = SB_CRATER_SW_MIN; tint = SB_CRATER_SW_DOWN_TINT; }
+        else if (c->sw_cd) {
+            sc = SB_CRATER_SW_MIN + (1.0f - SB_CRATER_SW_MIN) * (1.0f - (float)c->sw_cd / (float)SB_CRATER_SW_CD);
+            tint = SB_CRATER_SW_CD_TINT;
+        }
+        if (ops->set_joint_offset)
+            ops->set_joint_offset(ctx, swd->jobj_idx, 0.0f, -(1.0f - sc) * clampf_nan(swd->h, 0.0f, 4000.0f));
+        if (ops->set_tint) ops->set_tint(ctx, swd->jobj_idx, tint);
+    }
+}
+
 static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters, uint32_t fighter_count,
                             const SbHostOps* ops, void* ctx) {
     uint8_t stood[SB_MAX_BEHAVIOURS]; /* fighters standing on each */
@@ -1787,6 +2079,7 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
     step_vines(st, fighters, fighter_count, ops, ctx);
     for (uint32_t c = 0; c < SB_MAX_SANDS; c++)
         if (st->sands[c].n) step_sand(st, &st->sands[c], fighters, fighter_count, ops, ctx);
+    step_crater(st, fighters, fighter_count, ops, ctx);
 
     uint32_t cams = 0; /* pendulum cameras handed out */
     /* 3. Crumble & breakable timers, shake/fall offsets, and fighter-safe regrow; pendulums. */

@@ -34,6 +34,7 @@
 #include <melee/if/ifall.h>
 #include <melee/it/inlines.h>
 #include <melee/it/it_26B1.h>
+#include <melee/it/itdrop.h>
 #include <melee/it/item.h>
 #include <melee/it/kinds/itflipper.h>
 #include <melee/it/types.h>
@@ -387,6 +388,21 @@ static void* host_spawn_item(void* ctx, uint8_t item_kind, float x, float y) {
     sp.facing_dir = 1.0f;
     sp.x48_ground_or_air = GA_Air;
     return Item_80268B18(&sp);
+}
+
+/* Crater Field's buried items: the item-drop spawner (enemies too), popping up at vy. */
+static void* host_spawn_drop(void* ctx, uint8_t item_kind, float x, float y, float vy) {
+    (void)ctx;
+    Vec3 pos = { x, y, 0.0f };
+    Item_GObj* g = it_8026F5C8(NULL, (ItemKind)item_kind, &pos);
+    if (g != NULL) {
+        Item* ip = GET_ITEM((HSD_GObj*)g);
+        if (ip != NULL) {
+            ip->x40_vel.x = 0.0f;
+            ip->x40_vel.y = vy;
+        }
+    }
+    return g;
 }
 
 static void host_query_item(void* ctx, void* item_gobj, SbItemStatus* out) {
@@ -1013,6 +1029,7 @@ static const SbHostOps k_host_ops = {
     .set_counter       = host_set_counter,
     .set_camera        = host_set_camera,
     .command_fighter   = host_command_fighter,
+    .spawn_drop        = host_spawn_drop,
 };
 
 /* ---- Pendulum hits on fighters: the game's per-fighter stage hazard check (ftCo_800C07F8, device type 1, the
@@ -1708,6 +1725,7 @@ static void sb_proc(HSD_GObj* gobj) {
         sn->stick_y = fp->input.lstick[0].y;
         sn->percent = fp->dmg.x1830_percent;
         sn->motion = (uint16_t)(fp->motion_id >= 0 && fp->motion_id < 0xFFFF ? fp->motion_id : 0xFFFF);
+        sn->kb_vel_y = fp->x8c_kb_vel.y; /* a meteor slams into Crater Field's ground */
         sn->held = (uint32_t)fp->input.held_buttons[0];
         sn->shield = fp->x221B_b0 && fp->shield_hit.bone;
         sn->shield_x = sn->shield_y = sn->shield_r = 0.0f;

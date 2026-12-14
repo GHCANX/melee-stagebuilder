@@ -42,6 +42,8 @@
  *     (Vine Swing).
  *   - Log shapes: a floating drum that running on spins the other way and that carries whoever stands on it (Log Roll).
  *   - Sand shapes: a quicksand pit whose segments sink under weight, slow fighters, trap and bury them (Quicksand Pit).
+ *   - Crater shapes: a field of ground dug into craters by downward hits and hard landings, with buried items and a
+ *     switch that refills it (Crater Field).
  *   - Topple shapes: pillars that hits damage until they tip over about their foot into a bridge, sweeping fighters
  *     off, then swing back up (Topple Towers).
  *   - Pendulum shapes: a rigid pendulum that attacks push around and that hits fighters once it moves fast
@@ -340,6 +342,45 @@ static inline void sb_vine_pivot(float x, float y, float h, float rot, float* px
 #define SB_SAND_HOP_TOL           10.0f   /* this far above the sand frees it */
 #define SB_SAND_STUCK_FRAMES      120u
 #define SB_SAND_MASH_CUT          20u
+
+/* Crater, Crater Field's ground (melee-physics-stages tools/physics_stages/crater_field.c, CraterField.cs). Every
+ * crater shape without the switch flag (at most SB_CRATER_MAX_SEGS) is a segment of the one field, left to right; their
+ * ends are nodes. Downward attacks that touch the ground (angle 181..359, strength over SB_CRATER_HIT_MIN) and hard
+ * landings (weight x falling speed squared over SB_CRATER_IMPACT_E) dig a bowl around where they land; nothing is
+ * ever raised but by the switch, and a slope limit widens craters as they deepen. A segment dug as deep as it is tall
+ * is a hole. SB_CRATER_BURIED items are buried at random spots and depths (the stage's own seeded RNG, so the same on
+ * every client) and pop out once the ground over one is dug down to it. The crater shape with the switch flag is the
+ * switch: an attack on it refills the field, lifting fighters caught under the rising ground, then buries a new set. */
+#define SB_CRATER_MAX_SEGS        48u
+#define SB_CRATER_FLAG_SWITCH     0x01u
+#define SB_CRATER_DIG_SPEED       2.0f    /* the ground sinks at most this a frame toward what was dug */
+#define SB_CRATER_MAX_STEP_K      1.5f    /* steepest step between nodes, times their spacing (56 degrees) */
+#define SB_CRATER_R_BASE          14.0f   /* crater radius: this */
+#define SB_CRATER_R_PER           0.6f    /* plus this times its depth */
+#define SB_CRATER_HIT_MIN         8.0f    /* weakest attack that digs (damage + bkb x 0.10 + kbg x 0.05) */
+#define SB_CRATER_HIT_K           0.5f    /* depth dug per strength */
+#define SB_CRATER_MAX_DIG         24.0f   /* deepest one dig */
+#define SB_CRATER_HIT_TOL         2.0f    /* a hitbox's bottom this far above the ground still touches it */
+#define SB_CRATER_IMPACT_E        540.0f  /* landing energy (weight x speed^2) that digs, */
+#define SB_CRATER_IMPACT_K        0.016f  /* depth per energy over it */
+#define SB_CRATER_NEAR_TOL        6.0f    /* how near the ground a landing counts */
+#define SB_CRATER_DUG_LEVEL       1.5f    /* dug deeper than this: earth instead of grass */
+#define SB_CRATER_DIG_CD          20u     /* frames after a fighter's dig before its attacks dig again */
+#define SB_CRATER_POP_VY          2.2f    /* a revealed item's upward speed */
+#define SB_CRATER_POP_Y           4.0f    /* and how far above the ground it appears */
+#define SB_CRATER_REFILL_V        0.6f    /* the ground's rise a frame while it refills */
+#define SB_CRATER_PUSH_TOL        40.0f   /* fighters this far under the rising ground are lifted onto it */
+#define SB_CRATER_SW_MIN          0.35f   /* a pressed switch's height */
+#define SB_CRATER_SW_CD           150u    /* frames the switch takes to rise back after a refill */
+#define SB_CRATER_BURIED          6u      /* items buried a pattern */
+#define SB_CRATER_BUR_DMIN        8u      /* buried this deep, */
+#define SB_CRATER_BUR_DRANGE      44u     /* plus up to this */
+#define SB_CRATER_BUR_SEP         10u     /* spots at least this many 256ths of the field apart */
+#define SB_CRATER_VY_MAX          100.0f
+#define SB_CRATER_EARTH_TINT      0x01A8784Eu
+#define SB_CRATER_SW_READY_TINT   0x01EB3228u
+#define SB_CRATER_SW_DOWN_TINT    0x01828282u
+#define SB_CRATER_SW_CD_TINT      0x01E6AA32u
 #define SB_MS_WAIT                0x0Eu   /* Wait .. KneeBend: standing, walking, dashing, running */
 #define SB_MS_KNEE_BEND           0x18u
 #define SB_MS_JUMP_B              0x1Au
@@ -382,7 +423,8 @@ typedef enum SbBehaviourKind {
     SB_BH_VINE      = 15,
     SB_BH_LOG       = 16,
     SB_BH_SAND      = 17,
-    SB_BH_COUNT     = 18,
+    SB_BH_CRATER    = 18,
+    SB_BH_COUNT     = 19,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {
@@ -497,6 +539,23 @@ typedef struct SbSandState {
     float    last_frac[SB_PEND_SLOTS], pin_x[SB_PEND_SLOTS];
 } SbSandState;
 
+/* Crater Field's ground: its segments (behaviour indices, left to right), the switch (behaviour index + 1, 0 none),
+ * its nodes' rest positions, how deep each can be dug (the shallower segment beside it), how deep it is and is being
+ * dug to, the holes (bit k: segment k), per fighter slot its vertical speed last frame while airborne and its dig
+ * cooldown, whether it refills and the switch's cooldown, the RNG and the buried items (kind | 0x80 while buried). */
+typedef struct SbCraterState {
+    uint8_t  n, sw, regen, sw_cd;
+    uint8_t  member[SB_CRATER_MAX_SEGS];
+    float    rx[SB_CRATER_MAX_SEGS + 1], ry[SB_CRATER_MAX_SEGS + 1], dmax[SB_CRATER_MAX_SEGS + 1];
+    float    d[SB_CRATER_MAX_SEGS + 1], tgt[SB_CRATER_MAX_SEGS + 1];
+    uint64_t holes;
+    float    last_vy[SB_PEND_SLOTS];
+    uint8_t  cd[SB_PEND_SLOTS];
+    uint32_t rng;
+    uint8_t  bur_xb[SB_CRATER_BURIED], bur_depth[SB_CRATER_BURIED], bur_kind[SB_CRATER_BURIED];
+    uint8_t  pad[2];
+} SbCraterState;
+
 typedef struct SbObjectState {
     SbObjectDesc desc;
     void*    live_gobj;  /* spawned flipper or item HSD_GObj* (NULL if waiting to respawn) */
@@ -526,6 +585,7 @@ typedef struct SbStageState {
     float    vine_r[SB_PEND_SLOTS];
     float    vine_hand[SB_PEND_SLOTS];
     SbSandState sands[SB_MAX_SANDS];
+    SbCraterState crater;
 } SbStageState;
 
 typedef struct SbHitboxSnapshot {
@@ -567,6 +627,8 @@ typedef struct SbFighterSnapshot {
     /* Appended. */
     uint16_t motion;      /* its motion state id (SB_MS_*) */
     uint32_t held;        /* buttons held (the game's HSD_Pad bits) */
+    /* Appended. */
+    float    kb_vel_y;    /* its knockback's vertical speed (a meteor's slam into the ground) */
 } SbFighterSnapshot;
 
 /* What a stage does to a fighter (SbHostOps.command_fighter); flags says which fields apply, in this order. */
@@ -655,6 +717,9 @@ typedef struct SbHostOps {
     void  (*set_camera)(void* ctx, uint8_t idx, bool active, float x, float y, float ext);
     /* Move, stop, turn or slow a fighter (SbFighterCommand). */
     void  (*command_fighter)(void* ctx, void* fighter_gobj, const SbFighterCommand* cmd);
+    /* Appended. An item dropped as the game drops one (enemies too: the item-drop spawner) at (x, y), rising at vy;
+     * NULL when the item limit is reached (asked again later). */
+    void* (*spawn_drop)(void* ctx, uint8_t item_kind, float x, float y, float vy);
 } SbHostOps;
 
 #define SB_MAX_CAMERAS 4u

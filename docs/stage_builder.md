@@ -563,6 +563,37 @@ states, so it mashes out as from Pitfall), and its facing, which the Bury states
 `examples/quicksand_pit.json` is Quicksand Pit: twelve sand segments in a stone block, with a soft metal platform
 over each side.
 
+### Crater
+
+`crater` shapes (`{"type": "crater"}`) are Crater Field's ground (melee-physics-stages
+`tools/physics_stages/crater_field.c`, `CraterField.cs`), run by `gr_stagebuilder.c` (`step_crater`) and drawn by the
+live pool. Every crater shape is a segment of the stage's one field (at most 48), sorted left to right; the points
+where neighbouring segments meet are nodes, and each can be dug as deep as the shallower segment beside it is tall.
+
+- **Digging.** A downward attack (angle 181 to 359, not the Sakurai angle) whose hitbox reaches within 2 units of the
+  ground, with strength (damage + base knockback × 0.10 + growth × 0.05) of 8 or more, digs a bowl half its strength
+  deep (at most 24) and 14 + 0.6 × depth wide either way, with its hit sound; that fighter's attacks dig again after 20
+  frames. A fighter falling onto the ground (its own and its knockback's speed, so meteors count) digs by weight ×
+  speed² over 540, × 0.016. The ground sinks toward what was dug at 2 units a frame and never rises by itself; a slope
+  limit (a step at most 1.5 × the node spacing) lowers the higher side, so craters widen as they deepen. Ground dug
+  deeper than 1.5 turns from grass to earth (a tint), and a segment dug as deep as it is tall is a hole: hidden, with
+  no collision.
+- **Buried items.** Six items (Mr. Saturn, crate, barrel, capsule, Goomba, ReDead or Octorok) are buried at random
+  spots across the field, 8 to 51 deep. Once the ground over one is dug down to it, it pops out 4 units above the
+  ground, rising at 2.2 (the game's item-drop spawner, so enemies work); one under a hole is lost. The spots come from
+  the stage's own random generator, saved in the stage state and seeded by the field's layout, so every client and
+  replay agrees.
+- **The switch.** The crater shape with `"switch": true` is the switch, not a segment. Any attack that touches it
+  (hitlag by its damage) refills the field: the ground rises back at 0.6 units a frame, holes close, and fighters up
+  to 40 units under the rising ground are lifted onto it. The switch is red when ready, grey and pressed down while
+  the field refills, and amber as it rises back over 150 frames; then a new set of items is buried away from the old
+  spots.
+
+`examples/crater_field.json` is Crater Field: forty 8-wide grass segments 126 deep between the side blast zones, with
+a metal platform over the middle carrying the switch. Each segment follows its two nodes by moving, turning and
+stretching (the old stage sheared it, so its sides stayed upright). Not ported: the outer walls that followed the end
+nodes (the end segments' own sides stand in for them) and Hyrule Temple's dynamics wind.
+
 ### Rope bridge
 
 A `bridge` shape (`{"type": "bridge", "chain"}`) is one plank of Rope Bridge (melee-physics-stages
