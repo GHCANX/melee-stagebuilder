@@ -57,7 +57,7 @@ typedef struct SbPoolLive {
     float    offset[SB_ED_MAX_SHAPES][2];  /* per-shape x, y offset */
     uint8_t  outlines;                     /* outline collision loops the host has (0: edge bars only) */
     uint8_t  outline_verts;                /* corners per outline loop (at most SB_POOL_MAX_OUTLINE_VERTS) */
-    float    angle[SB_ED_MAX_SHAPES];      /* pendulum shapes: radians turned about the pivot (counter-clockwise); seesaws: about their centre */
+    float    angle[SB_ED_MAX_SHAPES];      /* pendulum shapes: radians turned about the pivot (counter-clockwise); seesaws and bridge planks: about their centre */
     uint32_t tint[SB_ED_MAX_SHAPES];       /* 0, or 0x01RRGGBB: a pendulum's owner colour on the shape (not its rope),
                                             * or a worn crumble's darkening */
     uint64_t ghost;                        /* bit i: shape i is drawn but collides with nothing (a worn crumble falling) */

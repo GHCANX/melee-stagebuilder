@@ -27,6 +27,7 @@ SB_BH_BREAKABLE = 6
 SB_BH_SWING = 7
 SB_BH_PENDULUM = 8
 SB_BH_SEESAW = 9
+SB_BH_BRIDGE = 10
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -1870,6 +1871,173 @@ class NativeModuleTests(unittest.TestCase):
         self.assertTrue(all(abs(b[4] - -0.3) < 1e-4 and abs(b[0]) < 1e-3 and abs(b[1]) < 1e-3 for b in plank), plank)
         other = [boxes[i] for i in range(nb) if owners.get(i) == 1]
         self.assertTrue(other and all(abs(b[4]) < 1e-6 for b in other))  # a broken angle is level
+
+    def _bridge(self, planks=10):
+        """Rope Bridge's bridge: planks 11 wide from x = -55, sagging 0.4 * i * (10 - i) at node i."""
+        state = ctypes.create_string_buffer(16384)
+        ents = []
+        for k in range(planks):
+            ya, yb = -0.4 * k * (planks - k), -0.4 * (k + 1) * (planks - k - 1)
+            rot = math.atan2(yb - ya, 11.0)
+            ents.append((SB_BH_BRIDGE, 0, 0x8000 + k, 0x8000 + k, 0, -55.0 + 11.0 * k + 5.5, (ya + yb) / 2,
+                         math.hypot(11.0, yb - ya), 3.0, rot, 0.0, 0.0))
+        ents.reverse()  # the engine orders them by x
+        blob = pack_sbb2("Bridge", ents, [], title_card=False)
+        self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), planks)
+        return state
+
+    def _bridge_ops(self, events):
+        ops = self._pend_ops(events)
+        ops.set_joint_offset = SbHostOps._fields_[2][1](lambda _c, j, dx, dy: events.append(("off", j, dx, dy)))
+        ops.set_joint_hidden = SbHostOps._fields_[1][1](lambda _c, j, h: events.append(("hidden", j, bool(h))))
+        ops.set_solid = SbHostOps._fields_[14][1](lambda _c, g, sol: events.append(("solid", g, bool(sol))))
+        ops.play_sound = SbHostOps._fields_[15][1](lambda _c, sfx: events.append(("sound", sfx)))
+        return ops
+
+    def test_rope_bridge_physics(self):
+        """A rope bridge (Rope Bridge's physics): at rest its planks stay as drawn; a fighter's weight dips the plank
+        under them; a strong upward hit whips it up and launches a fighter standing there; too much weight snaps it,
+        the snapped plank goes, the halves hang and drop their collision as they turn steep, and 6 s later they are
+        reeled back in and everything returns."""
+        events = []
+        ops = self._bridge_ops(events)
+        state = self._bridge()
+
+        def offs():
+            return {e[1]: (e[2], e[3]) for e in events if e[0] == "off"}
+
+        empty = SbFighterSnapshot(gobj=9, x=0.0, y=300.0, grounded=False, slot=10, port=5)
+        self._step(state, [empty], ops)
+        self.assertTrue(all(abs(dx) < 1e-4 and abs(dy) < 1e-4 for dx, dy in offs().values()))
+        self.assertEqual(len(offs()), 10)
+
+        stand = SbFighterSnapshot(gobj=1, x=0.0, y=-10.0, grounded=True, floor_group=0x8005, slot=0, port=0, weight=100.0)
+        for _ in range(120):
+            events.clear()
+            self._step(state, [stand], ops)
+        o = offs()
+        self.assertLess(o[0x8005][1], -2.0)               # under them it dips
+        self.assertLess(o[0x8005][1], o[0x8001][1])        # more than near the cliff
+        self.assertFalse([e for e in events if e[0] == "hidden"])
+
+        # A strong upward hit on the plank whips it up under a fighter standing on it: launched straight up, once
+        state = self._bridge()
+        hitter = SbFighterSnapshot(gobj=2, x=-30.0, y=-5.0, grounded=False, slot=2, port=1, weight=100.0, hitbox_count=1)
+        hitter.hitboxes[0] = SbHitboxSnapshot(x=-32.5, y=-7.0, radius=4.0, prev_x=-32.5, prev_y=-7.0, damage=100.0,
+                                              angle=90, kbg=50, bkb=50, index=0)
+        rider = SbFighterSnapshot(gobj=3, x=-32.5, y=-7.0, grounded=True, floor_group=0x8002, slot=4, port=2,
+                                  weight=100.0)
+        self._step(state, [hitter, rider], ops)
+        hit = SbStageHit()
+        self.assertTrue(self.lib.sb_seesaw_launch(state, 4, ctypes.byref(hit)))
+        self.assertEqual((hit.damage, hit.angle, hit.kbg), (1, 90, 100))
+        self.assertTrue(35 <= hit.wdsk <= 110, hit.wdsk)
+        self.assertFalse(self.lib.sb_seesaw_launch(state, 4, ctypes.byref(hit)))
+
+        # Four heavyweights in the middle snap it
+        state = self._bridge()
+        events.clear()
+        crowd = [SbFighterSnapshot(gobj=10 + i, x=-2.0 + i, y=-10.0, grounded=True, floor_group=0x8004 + (i & 1),
+                                   slot=2 * i, port=i, weight=400.0) for i in range(4)]
+        snapped_at = None
+        for f in range(120):
+            self._step(state, crowd, ops)
+            if any(e[0] == "hidden" and e[2] for e in events):
+                snapped_at = f
+                break
+        self.assertIsNotNone(snapped_at)
+        gone = [e[1] for e in events if e[0] == "hidden" and e[2]]
+        self.assertEqual(len(gone), 1)
+        self.assertIn(("solid", gone[0], False), events)
+        self.assertIn(("sound", 0x56), events)
+        # Hanging: the planks next to the cut turn steep and stop colliding
+        events.clear()
+        for _ in range(120):
+            self._step(state, [empty], ops)
+        self.assertTrue([e for e in events if e[0] == "solid" and not e[2]])
+        # Then reeled back: the plank returns, everything collides again and sits where it was drawn
+        events.clear()
+        for _ in range(360):
+            self._step(state, [empty], ops)
+        self.assertIn(("hidden", gone[0], False), events)
+        self.assertTrue(all(e[2] for e in events if e[0] == "solid"))
+        events.clear()
+        self._step(state, [empty], ops)
+        self.assertTrue(all(abs(dx) < 1e-3 and abs(dy) < 1e-3 for dx, dy in offs().values()), offs())
+
+    def test_rope_bridge_in_the_editor(self):
+        """Bridge planks load and save their chain, are in the SBB2 table, and the live pool moves each one by its
+        offset and turns it about its centre."""
+        doc = {"name": "Span", "shapes": [
+            {"kind": "slab", "solidity": "platform", "texture": "wood", "x": -10, "y": 0, "w": 20, "h": 3,
+             "behaviour": {"type": "bridge"}},
+            {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 10, "y": 0, "w": 20, "h": 3,
+             "behaviour": {"type": "bridge", "chain": 1}},
+            {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 30, "y": 0, "w": 20, "h": 3,
+             "behaviour": {"type": "bridge", "chain": 7}},
+        ]}
+        path = os.path.join(self.tmp, "span.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "span_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual([s.get("behaviour") for s in saved["shapes"]],
+                         [{"type": "bridge"}, {"type": "bridge", "chain": 1}, {"type": "bridge", "chain": 1}])
+        bake.plan(saved, native=True)
+        sbb = ctypes.create_string_buffer(4096)
+        self.assertGreater(self.lib.sb_editor_build_sbb2(ed, sbb, 4096), 0)
+        self.assertEqual(struct.unpack_from(">H", sbb.raw, 6)[0], 3)
+
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        boxes, owners = {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, w, h, r, v))),
+            SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda *a: None),
+            SbLivePoolOps._fields_[4][1](lambda *a: None),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+        )
+        live = SbPoolLive()
+        live.offset[0][0], live.offset[0][1] = 1.0, -4.0
+        live.angle[0] = 0.2
+        nt = ctypes.c_uint16(0)
+        nb = self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+        plank = [boxes[i] for i in range(nb) if owners.get(i) == 0]
+        self.assertTrue(plank)
+        self.assertTrue(all(abs(b[0] - -9.0) < 1e-3 and abs(b[1] - -4.0) < 1e-3 and abs(b[4] - 0.2) < 1e-4
+                            for b in plank), plank)
+
+    def test_rope_bridge_hostile_values(self):
+        """Hostile plank numbers and fighters never give non-finite offsets or turns, and a 17th plank is ignored."""
+        for v in (float("nan"), 1e30, -1e30, float("inf")):
+            state = ctypes.create_string_buffer(16384)
+            ents = [(SB_BH_BRIDGE, 0xFF, 0x8000 + k, 0x8000 + k, 0xFFFF, v if k % 3 == 0 else k * 5.0, v, v, v, v,
+                     v if k % 2 else 0.0, v) for k in range(20)]
+            blob = pack_sbb2("X", ents, [], title_card=False)
+            self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), 20)
+            events = []
+            ops = self._bridge_ops(events)
+            ft = SbFighterSnapshot(gobj=1, x=v, y=v, grounded=True, floor_group=0x8003, slot=200, port=200,
+                                   hitbox_count=200, weight=v, vel_y=v, facing=v)
+            for h in range(4):
+                ft.hitboxes[h] = SbHitboxSnapshot(x=0.0, y=0.0, radius=float("inf"), prev_x=v, prev_y=0.0, damage=1e30,
+                                                  angle=-99999, kbg=2**31 - 1, bkb=-5, index=9)
+            for i in range(600):
+                ft.grounded = bool(i % 2)
+                self._step(state, [ft], ops)
+            for e in events:
+                if e[0] in ("off", "rot"):
+                    self.assertTrue(all(math.isfinite(x) for x in e[2:]), e)
+            hit = SbStageHit()
+            self.lib.sb_seesaw_launch(state, 255, ctypes.byref(hit))
 
     def test_pendulum_hostile_values(self):
         """A shared stage's pendulum numbers are clamped: no NaN or huge value makes it leave one turn or blow up."""

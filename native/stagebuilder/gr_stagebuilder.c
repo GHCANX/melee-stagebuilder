@@ -49,6 +49,58 @@ uint8_t sb_title_alpha(uint32_t age) {
     return 255u;
 }
 
+/* ---- Rope bridge (melee-physics-stages tools/physics_stages/rope_bridge.c) ---- */
+
+/* The planks of each chain (param_a 0 or 1), left to right, and the nodes between them at rest: a node joins the
+ * right end of one plank to the left end of the next (their midpoint); the outer two are pinned. */
+static void build_bridges(SbStageState* st) {
+    for (uint32_t c = 0; c < SB_MAX_BRIDGES; c++) {
+        SbBridgeState* b = &st->bridges[c];
+        memset(b, 0, sizeof(*b));
+        b->brk = -1;
+        uint16_t n = st->behav_count > SB_MAX_BEHAVIOURS ? (uint16_t)SB_MAX_BEHAVIOURS : st->behav_count;
+        for (uint16_t i = 0; i < n && b->n < SB_BRIDGE_MAX_PLANKS; i++) {
+            const SbBehaviourDesc* d = &st->behaviours[i].desc;
+            if (d->kind != SB_BH_BRIDGE) continue;
+            float ch = clampf_nan(d->param_a, 0.0f, (float)(SB_MAX_BRIDGES - 1u));
+            if ((uint32_t)(ch + 0.5f) != c) continue;
+            /* insertion by x */
+            float x = clampf_nan(d->x, -20000.0f, 20000.0f);
+            uint8_t k = b->n;
+            while (k > 0 && clampf_nan(st->behaviours[b->member[k - 1]].desc.x, -20000.0f, 20000.0f) > x) {
+                b->member[k] = b->member[k - 1];
+                k--;
+            }
+            b->member[k] = (uint8_t)i;
+            b->n++;
+        }
+        if (b->n == 0) continue;
+        float lx[SB_BRIDGE_MAX_PLANKS], ly[SB_BRIDGE_MAX_PLANKS], rxx[SB_BRIDGE_MAX_PLANKS], ryy[SB_BRIDGE_MAX_PLANKS];
+        for (uint8_t k = 0; k < b->n; k++) {
+            const SbBehaviourDesc* d = &st->behaviours[b->member[k]].desc;
+            float x = clampf_nan(d->x, -20000.0f, 20000.0f), y = clampf_nan(d->y, -20000.0f, 20000.0f);
+            float hw = clampf_nan(d->w, 1.0f, 4000.0f) * 0.5f, r = clampf_nan(d->rot, -2.0f * SB_PI, 2.0f * SB_PI);
+            float co = cosf(r), si = sinf(r);
+            if (co < 0.0f) { co = -co; si = -si; } /* its left end first */
+            lx[k] = x - hw * co; ly[k] = y - hw * si;
+            rxx[k] = x + hw * co; ryy[k] = y + hw * si;
+        }
+        b->rx[0] = lx[0]; b->ry[0] = ly[0];
+        for (uint8_t k = 1; k < b->n; k++) {
+            b->rx[k] = (rxx[k - 1] + lx[k]) * 0.5f;
+            b->ry[k] = (ryy[k - 1] + ly[k]) * 0.5f;
+        }
+        b->rx[b->n] = rxx[b->n - 1]; b->ry[b->n] = ryy[b->n - 1];
+        for (uint8_t i = 0; i <= b->n; i++) { b->x[i] = b->rx[i]; b->y[i] = b->ry[i]; }
+        for (uint8_t k = 0; k < b->n; k++) {
+            float dx = b->rx[k + 1] - b->rx[k], dy = b->ry[k + 1] - b->ry[k];
+            float L = sqrtf(dx * dx + dy * dy);
+            b->len[k] = L > 1.0f ? L : 1.0f;
+        }
+        b->coll_on = (uint16_t)((1u << b->n) - 1u);
+    }
+}
+
 int sb_load_table(SbStageState* st, const uint8_t* data, uint32_t len) {
     memset(st, 0, sizeof(*st));
     if (!data || len < SB_BEHAV_HEADER_SIZE) {
@@ -117,6 +169,7 @@ int sb_load_table(SbStageState* st, const uint8_t* data, uint32_t len) {
         os->live_gobj      = NULL;
         os->timer          = 0;
     }
+    build_bridges(st);
     return (int)(keep_bh + keep_ob);
 }
 
@@ -434,9 +487,245 @@ static void step_seesaw(SbBehaviourState* bs, const SbFighterSnapshot* fighters,
         ops->set_joint_rotation(ctx, bs->desc.jobj_idx, cx, cy, bs->theta);
 }
 
+
+static void wear_set_solid(SbBehaviourState* bs, bool solid, const SbHostOps* ops, void* ctx);
+
+/* Which plank of the bridge a floor group is, or -1. */
+static int bridge_plank_of(const SbStageState* st, const SbBridgeState* b, int32_t group) {
+    if (group < 0) return -1;
+    for (uint8_t k = 0; k < b->n; k++)
+        if ((int32_t)st->behaviours[b->member[k]].desc.group_idx == group) return k;
+    return -1;
+}
+
+/* Where (px, py) falls along plank k (0 its left node, 1 its right), from the nodes. */
+static float bridge_u(const SbBridgeState* b, int k, float px, float py) {
+    float ax = b->x[k], ay = b->y[k], ux = b->x[k + 1] - ax, uy = b->y[k + 1] - ay, uu = ux * ux + uy * uy;
+    float u = uu > 0.0f ? ((px - ax) * ux + (py - ay) * uy) / uu : 0.5f;
+    if (!(u == u)) u = 0.5f;
+    return u < 0.0f ? 0.0f : u > 1.0f ? 1.0f : u;
+}
+
+static void bridge_set_coll(SbStageState* st, SbBridgeState* b, int k, bool on, const SbHostOps* ops, void* ctx) {
+    uint16_t bit = (uint16_t)(1u << k);
+    if (((b->coll_on & bit) != 0) == on) return;
+    b->coll_on ^= bit;
+    wear_set_solid(&st->behaviours[b->member[k]], on, ops, ctx);
+}
+
+static void step_bridge(SbStageState* st, SbBridgeState* b, const SbFighterSnapshot* fighters, uint32_t fighter_count,
+                        const SbHostOps* ops, void* ctx) {
+    uint8_t n = b->n > SB_BRIDGE_MAX_PLANKS ? (uint8_t)SB_BRIDGE_MAX_PLANKS : b->n;
+    if (n == 0) return;
+    float acc[SB_BRIDGE_MAX_PLANKS + 1];
+    memset(acc, 0, sizeof(acc));
+    for (uint32_t i = 0; i < SB_PEND_SLOTS; i++) {
+        if (b->atk_cd[i]) b->atk_cd[i]--;
+        if (b->launch_cd[i]) b->launch_cd[i]--;
+    }
+
+    /* Fighters: weight, landings, attacks on planks, launches. */
+    for (uint32_t f = 0; f < fighter_count; f++) {
+        const SbFighterSnapshot* ft = &fighters[f];
+        uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+        uint16_t bit = (uint16_t)(1u << slot);
+        float fx = clampf_nan(ft->x, -20000.0f, 20000.0f), fy = clampf_nan(ft->y, -20000.0f, 20000.0f);
+        float w = clampf_nan(ft->weight, 0.0f, 1000.0f);
+        int k = ft->grounded ? bridge_plank_of(st, b, ft->floor_group) : -1;
+        if (k >= 0 && k != b->brk) {
+            float u = bridge_u(b, k, fx, fy);
+            if (b->mode == 0) {
+                acc[k] -= w * SB_BRIDGE_WEIGHT_K * (1.0f - u);
+                acc[k + 1] -= w * SB_BRIDGE_WEIGHT_K * u;
+                if (b->air_mask & bit) {
+                    float imp = SB_BRIDGE_LAND_K * w * fabsf(clampf_nan(b->last_vy[slot], -50.0f, 50.0f));
+                    b->vy[k] -= imp * (1.0f - u);
+                    b->vy[k + 1] -= imp * u;
+                }
+                float nv = b->vy[k] + (b->vy[k + 1] - b->vy[k]) * u;
+                if (nv > SB_BRIDGE_LAUNCH_V && !b->launch_cd[slot] && !ft->state_owns_pos) {
+                    float kb = SB_BRIDGE_LAUNCH_BASE + (nv - SB_BRIDGE_LAUNCH_V) * SB_BRIDGE_LAUNCH_PER;
+                    if (kb > SB_BRIDGE_LAUNCH_MAX) kb = SB_BRIDGE_LAUNCH_MAX;
+                    b->launch_kb[slot] = (uint8_t)kb;
+                    b->launch_cd[slot] = 60u;
+                }
+            } else if (b->mode == 1) {
+                b->vy[k] -= w * SB_BRIDGE_WEIGHT2_K * (1.0f - u);
+                b->vy[k + 1] -= w * SB_BRIDGE_WEIGHT2_K * u;
+            }
+        }
+        if (ft->grounded) { b->air_mask &= (uint16_t)~bit; b->last_vy[slot] = 0.0f; }
+        else { b->air_mask |= bit; b->last_vy[slot] = clampf_nan(ft->vel_y, -50.0f, 50.0f); }
+
+        if (b->atk_cd[slot] || b->mode == 2) continue;
+        uint8_t nh = ft->hitbox_count > SB_MAX_HITBOXES ? (uint8_t)SB_MAX_HITBOXES : ft->hitbox_count;
+        for (uint8_t h = 0; h < nh; h++) {
+            const SbHitboxSnapshot* hb = &ft->hitboxes[h];
+            float hx = clampf_nan(hb->x, -20000.0f, 20000.0f), hy = clampf_nan(hb->y, -20000.0f, 20000.0f);
+            float r = clampf_nan(hb->radius, 0.0f, 200.0f) + SB_BRIDGE_REACH;
+            int best = -1;
+            float bu = 0.0f, bd = r * r;
+            for (uint8_t j = 0; j < n; j++) {
+                if ((int)j == b->brk) continue;
+                float u = bridge_u(b, j, hx, hy);
+                float cx = b->x[j] + (b->x[j + 1] - b->x[j]) * u, cy = b->y[j] + (b->y[j + 1] - b->y[j]) * u;
+                float d = (hx - cx) * (hx - cx) + (hy - cy) * (hy - cy);
+                if (d <= bd) { bd = d; best = j; bu = u; }
+            }
+            if (best < 0) continue;
+            float a = (hb->angle == 361 ? SB_PEND_ANGLE_361 : clampf_nan((float)hb->angle, -360.0f, 360.0f))
+                      * (SB_PI / 180.0f);
+            float str = clampf_nan(hb->damage, 0.0f, 999.0f)
+                        + clampf_nan((float)hb->bkb, 0.0f, 999.0f) * SB_PEND_BKB_SCALE
+                        + clampf_nan((float)hb->kbg, 0.0f, 999.0f) * SB_PEND_KBG_SCALE;
+            if (b->mode == 0) {
+                float push = sinf(a) * SB_BRIDGE_ATK_K * str;
+                b->vy[best] += push * (1.0f - bu);
+                b->vy[best + 1] += push * bu;
+            } else {
+                float face = ft->facing < 0.0f ? -1.0f : 1.0f;
+                float px = cosf(a) * face * SB_BRIDGE_ATK2_K * str, py = sinf(a) * SB_BRIDGE_ATK2_K * str;
+                b->vx[best] += px * (1.0f - bu); b->vy[best] += py * (1.0f - bu);
+                b->vx[best + 1] += px * bu;      b->vy[best + 1] += py * bu;
+            }
+            b->atk_cd[slot] = SB_BRIDGE_ATK_CD;
+            break;
+        }
+    }
+
+    if (b->mode == 0) {
+        /* Intact: a damped string pulled toward its drawn shape (ends pinned). */
+        for (uint8_t i = 1; i < n; i++) {
+            float lap = b->y[i - 1] - 2.0f * b->y[i] + b->y[i + 1];
+            float lap0 = b->ry[i - 1] - 2.0f * b->ry[i] + b->ry[i + 1];
+            float a = SB_BRIDGE_TENSION * (lap - lap0) + acc[i];
+            b->vy[i] = clampf_nan((b->vy[i] + a) * SB_BRIDGE_DAMP, -SB_BRIDGE_MAX_VY, SB_BRIDGE_MAX_VY);
+        }
+        for (uint8_t i = 1; i < n; i++) {
+            b->y[i] = clampf_nan(b->y[i] + b->vy[i], b->ry[i] + SB_BRIDGE_MIN_DY, b->ry[i] + SB_BRIDGE_MAX_DY);
+            b->x[i] = b->rx[i];
+            b->vx[i] = 0.0f;
+        }
+        /* A plank held too far below its rest, or yanked hard, snaps the bridge. */
+        for (uint8_t k = 0; k < n; k++) {
+            float dip = (b->ry[k] + b->ry[k + 1] - b->y[k] - b->y[k + 1]) * 0.5f;
+            if (dip > SB_BRIDGE_HARD_DIP || (dip > SB_BRIDGE_BREAK_DIP && ++b->over[k] > SB_BRIDGE_BREAK_FRAMES)) {
+                memset(b->over, 0, sizeof(b->over));
+                for (uint8_t i = 0; i <= n; i++) b->vx[i] = 0.0f;
+                b->mode = 1;
+                b->brk = (int8_t)k;
+                b->timer = SB_BRIDGE_HANG_FRAMES;
+                const SbBehaviourState* ps = &st->behaviours[b->member[k]];
+                if (ps->desc.jobj_idx != SB_NO_INDEX && ops && ops->set_joint_hidden) ops->set_joint_hidden(ctx, ps->desc.jobj_idx, true);
+                bridge_set_coll(st, b, k, false, ops, ctx);
+                if (ops && ops->play_sound) ops->play_sound(ctx, SB_BRIDGE_SNAP_SFX);
+                break;
+            } else if (dip <= SB_BRIDGE_BREAK_DIP) {
+                b->over[k] = 0;
+            }
+        }
+    } else if (b->mode == 1) {
+        /* Snapped: both halves hang from their ends as a rope (Verlet, rigid planks, the snapped link left out). */
+        float ox[SB_BRIDGE_MAX_PLANKS + 1], oy[SB_BRIDGE_MAX_PLANKS + 1];
+        for (uint8_t i = 1; i < n; i++) {
+            ox[i] = b->x[i]; oy[i] = b->y[i];
+            b->vx[i] = clampf_nan(b->vx[i] * SB_BRIDGE_DAMP2, -20.0f, 20.0f);
+            b->vy[i] = clampf_nan((b->vy[i] - SB_BRIDGE_G2) * SB_BRIDGE_DAMP2, -20.0f, 20.0f);
+            b->x[i] += b->vx[i];
+            b->y[i] += b->vy[i];
+        }
+        for (uint32_t it = 0; it < SB_BRIDGE_ITER; it++) {
+            for (uint8_t k = 0; k < n; k++) {
+                if ((int)k == b->brk) continue;
+                float ddx = b->x[k + 1] - b->x[k], ddy = b->y[k + 1] - b->y[k];
+                float d = sqrtf(ddx * ddx + ddy * ddy);
+                if (!(d > 0.0f)) continue;
+                float diff = (d - b->len[k]) / d;
+                bool fa = k > 0, fb = k + 1 < n; /* the outer nodes are pinned */
+                if (fa && fb) {
+                    b->x[k] += ddx * diff * 0.5f;     b->y[k] += ddy * diff * 0.5f;
+                    b->x[k + 1] -= ddx * diff * 0.5f; b->y[k + 1] -= ddy * diff * 0.5f;
+                } else if (fa) {
+                    b->x[k] += ddx * diff;            b->y[k] += ddy * diff;
+                } else if (fb) {
+                    b->x[k + 1] -= ddx * diff;        b->y[k + 1] -= ddy * diff;
+                }
+            }
+        }
+        for (uint8_t i = 1; i < n; i++) {
+            b->x[i] = clampf_nan(b->x[i], b->rx[i] - 4000.0f, b->rx[i] + 4000.0f);
+            b->y[i] = clampf_nan(b->y[i], b->ry[i] - 4000.0f, b->ry[i] + 4000.0f);
+            b->vx[i] = b->x[i] - ox[i];
+            b->vy[i] = b->y[i] - oy[i];
+        }
+        if (b->timer) b->timer--;
+        if (b->timer == 0) {
+            for (uint8_t i = 0; i <= n; i++) { b->sx[i] = b->x[i]; b->sy[i] = b->y[i]; }
+            b->mode = 2;
+            b->timer = SB_BRIDGE_REEL_FRAMES;
+        }
+    } else {
+        /* Reeling: both halves eased back into the drawn shape; the snapped plank returns two fifths of the way in. */
+        if (b->timer) b->timer--;
+        float k = 1.0f - (float)b->timer / (float)SB_BRIDGE_REEL_FRAMES;
+        float e = k * k * (3.0f - 2.0f * k);
+        for (uint8_t i = 0; i <= n; i++) {
+            b->x[i] = b->sx[i] + (b->rx[i] - b->sx[i]) * e;
+            b->y[i] = b->sy[i] + (b->ry[i] - b->sy[i]) * e;
+            b->vx[i] = b->vy[i] = 0.0f;
+        }
+        if (b->brk >= 0 && (uint32_t)b->timer * 5u <= SB_BRIDGE_REEL_FRAMES * 2u) {
+            const SbBehaviourState* ps = &st->behaviours[b->member[b->brk]];
+            if (ps->desc.jobj_idx != SB_NO_INDEX && ops && ops->set_joint_hidden) ops->set_joint_hidden(ctx, ps->desc.jobj_idx, false);
+            bridge_set_coll(st, b, b->brk, true, ops, ctx);
+            b->brk = -1;
+        }
+        if (b->timer == 0) {
+            b->mode = 0;
+            for (uint8_t j = 0; j < n; j++) bridge_set_coll(st, b, j, true, ops, ctx);
+        }
+    }
+
+    /* Planks: where each one is (offset of its middle and turn from the drawn shape), and, hanging, whether it still
+     * collides. */
+    for (uint8_t k = 0; k < n; k++) {
+        const SbBehaviourState* ps = &st->behaviours[b->member[k]];
+        float ddx = b->x[k + 1] - b->x[k], ddy = b->y[k + 1] - b->y[k];
+        float rdx = b->rx[k + 1] - b->rx[k], rdy = b->ry[k + 1] - b->ry[k];
+        float ang = atan2f(ddy, ddx) - atan2f(rdy, rdx);
+        if (!(ang == ang)) ang = 0.0f;
+        while (ang > SB_PI) ang -= 2.0f * SB_PI;
+        while (ang < -SB_PI) ang += 2.0f * SB_PI;
+        float ox = (b->x[k] + b->x[k + 1] - b->rx[k] - b->rx[k + 1]) * 0.5f;
+        float oy = (b->y[k] + b->y[k + 1] - b->ry[k] - b->ry[k + 1]) * 0.5f;
+        if (b->mode == 1 && (int)k != b->brk) {
+            float len = sqrtf(ddx * ddx + ddy * ddy);
+            float as = len > 0.0f ? fabsf(ddy) / len : 0.0f;
+            bool on = (b->coll_on >> k) & 1u;
+            bool want = on ? as < SB_BRIDGE_COLL_OFF_SIN : as < SB_BRIDGE_COLL_ON_SIN;
+            if (ddx < 0.0f) want = false; /* hanging past vertical */
+            bridge_set_coll(st, b, k, want, ops, ctx);
+        }
+        if (ps->desc.jobj_idx == SB_NO_INDEX || !ops) continue;
+        if (ops->set_joint_offset) ops->set_joint_offset(ctx, ps->desc.jobj_idx, ox, oy);
+        if (ops->set_joint_rotation)
+            ops->set_joint_rotation(ctx, ps->desc.jobj_idx, (b->x[k] + b->x[k + 1]) * 0.5f, (b->y[k] + b->y[k + 1]) * 0.5f, ang);
+    }
+}
+
 bool sb_seesaw_launch(SbStageState* st, uint8_t slot, SbStageHit* out) {
     if (!st || !out) return false;
     if (slot >= SB_PEND_SLOTS) slot = (uint8_t)(SB_PEND_SLOTS - 1u);
+    for (uint32_t c = 0; c < SB_MAX_BRIDGES; c++) {
+        SbBridgeState* b = &st->bridges[c];
+        if (!b->n || !b->launch_kb[slot]) continue;
+        out->damage = 1;
+        out->angle = 90;
+        out->kbg = 100;
+        out->wdsk = b->launch_kb[slot];
+        b->launch_kb[slot] = 0;
+        return true;
+    }
     uint16_t n = st->behav_count > SB_MAX_BEHAVIOURS ? (uint16_t)SB_MAX_BEHAVIOURS : st->behav_count;
     for (uint16_t i = 0; i < n; i++) {
         SbBehaviourState* bs = &st->behaviours[i];
@@ -768,6 +1057,7 @@ static void step_title_card(SbStageState* st, const SbHostOps* ops, void* ctx) {
 void sb_step_frame(SbStageState* st, const SbFighterSnapshot* fighters, uint32_t fighter_count,
                    const SbHostOps* ops, void* ctx) {
     step_behaviours(st, fighters, fighter_count, ops, ctx);
+    for (uint32_t c = 0; c < SB_MAX_BRIDGES; c++) step_bridge(st, &st->bridges[c], fighters, fighter_count, ops, ctx);
     step_objects(st, ops, ctx);
     step_title_card(st, ops, ctx);
 }

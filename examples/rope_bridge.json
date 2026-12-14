@@ -1,0 +1,30 @@
+{
+  "name": "Rope Bridge",
+  "host": "battlefield",
+  "background": "sky",
+  "music": "yoshistory",
+  "title_card": true,
+  "blast": [-224, 224, 200, -108.8],
+  "camera": [-185, 185, 160, -85],
+  "camera_distance": [380, 1000],
+  "spawns": [[-70, 5], [70, 5], [-22, 5], [22, 5]],
+  "respawn": [0, 85],
+  "items": [[-70, 40], [70, 40], [0, 55], [-30, 10], [30, 10]],
+  "shapes": [
+    {"kind": "box", "solidity": "solid", "texture": "grass", "x": -70, "y": -57.5, "w": 30, "h": 115, "ledges": true},
+    {"kind": "box", "solidity": "solid", "texture": "grass", "x": 70, "y": -57.5, "w": 30, "h": 115, "ledges": true},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": -70, "y": 30.5, "w": 24, "h": 3},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 70, "y": 30.5, "w": 24, "h": 3},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 0, "y": 46.5, "w": 36, "h": 3},
+    {"kind": "slab", "solidity": "above", "texture": "wood", "x": -49.5, "y": -1.8, "w": 11.574, "h": 3, "rot": -18.122, "behaviour": {"type": "bridge"}},
+    {"kind": "slab", "solidity": "above", "texture": "wood", "x": -38.5, "y": -5.0, "w": 11.351, "h": 3, "rot": -14.281, "behaviour": {"type": "bridge"}},
+    {"kind": "slab", "solidity": "above", "texture": "wood", "x": -27.5, "y": -7.4, "w": 11.18, "h": 3, "rot": -10.305, "behaviour": {"type": "bridge"}},
+    {"kind": "slab", "solidity": "above", "texture": "wood", "x": -16.5, "y": -9.0, "w": 11.065, "h": 3, "rot": -6.226, "behaviour": {"type": "bridge"}},
+    {"kind": "slab", "solidity": "above", "texture": "wood", "x": -5.5, "y": -9.8, "w": 11.007, "h": 3, "rot": -2.083, "behaviour": {"type": "bridge"}},
+    {"kind": "slab", "solidity": "above", "texture": "wood", "x": 5.5, "y": -9.8, "w": 11.007, "h": 3, "rot": 2.083, "behaviour": {"type": "bridge"}},
+    {"kind": "slab", "solidity": "above", "texture": "wood", "x": 16.5, "y": -9.0, "w": 11.065, "h": 3, "rot": 6.226, "behaviour": {"type": "bridge"}},
+    {"kind": "slab", "solidity": "above", "texture": "wood", "x": 27.5, "y": -7.4, "w": 11.18, "h": 3, "rot": 10.305, "behaviour": {"type": "bridge"}},
+    {"kind": "slab", "solidity": "above", "texture": "wood", "x": 38.5, "y": -5.0, "w": 11.351, "h": 3, "rot": 14.281, "behaviour": {"type": "bridge"}},
+    {"kind": "slab", "solidity": "above", "texture": "wood", "x": 49.5, "y": -1.8, "w": 11.574, "h": 3, "rot": 18.122, "behaviour": {"type": "bridge"}}
+  ]
+}

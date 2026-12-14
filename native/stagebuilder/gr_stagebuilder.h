@@ -32,6 +32,8 @@
  *   - Swing shapes: hang from a pivot above them and swing back and forth (a looping animation, like move).
  *   - Seesaw shapes: a plank on a pivot at its centre that fighters' weight, landings and attacks tilt, with a
  *     spring back to level and stops; it slides still fighters downhill and launches one on a fast rising end.
+ *   - Rope bridge planks: the planks of a chain sag and bounce as a damped string under weight, landings and hits,
+ *     launch a fighter when they whip up, snap when strained, hang from their ends as a rope, then reel back.
  *   - Pendulum shapes: a rigid pendulum that attacks push around and that hits fighters once it moves fast
  *     enough (Pendulum Pit's physics: tools/tetherball_physics/physics.c in melee-physics-stages).
  */
@@ -133,6 +135,38 @@
 #define SB_SEESAW_ATK_CD          20u
 #define SB_SEESAW_REACH           6.0f    /* a hitbox pushes it within its radius + this of the plank */
 
+/* Rope bridge, Rope Bridge's tuning (melee-physics-stages tools/physics_stages/rope_bridge.c, RopeBridge.cs).
+ * The planks of one chain (param_a) are the bridge, left to right; their ends are its nodes, the outer two pinned. */
+#define SB_MAX_BRIDGES            2u
+#define SB_BRIDGE_MAX_PLANKS      16u
+#define SB_BRIDGE_TENSION         0.3f    /* pull toward the neighbours' shape (the rest shape is as drawn) */
+#define SB_BRIDGE_DAMP            0.97f
+#define SB_BRIDGE_WEIGHT_K        0.0072f /* per weight, at the node under a standing fighter */
+#define SB_BRIDGE_LAND_K          0.007f  /* landing kick per weight x fall speed */
+#define SB_BRIDGE_ATK_K           0.025f  /* attack push per hit strength, along the vertical part of its angle */
+#define SB_BRIDGE_MAX_VY          4.0f
+#define SB_BRIDGE_MIN_DY          (-40.0f) /* a node stays within this far below its rest height, */
+#define SB_BRIDGE_MAX_DY          15.0f    /* and this far above */
+#define SB_BRIDGE_BREAK_DIP       8.0f    /* a plank this far below rest for SB_BRIDGE_BREAK_FRAMES snaps, */
+#define SB_BRIDGE_HARD_DIP        15.0f   /* or this far at once */
+#define SB_BRIDGE_BREAK_FRAMES    30u
+#define SB_BRIDGE_LAUNCH_V        1.6f    /* the bridge rising this fast under a fighter launches them */
+#define SB_BRIDGE_LAUNCH_BASE     35.0f
+#define SB_BRIDGE_LAUNCH_PER      25.0f
+#define SB_BRIDGE_LAUNCH_MAX      110.0f
+#define SB_BRIDGE_ATK_CD          20u
+#define SB_BRIDGE_REACH           1.0f    /* a hitbox pushes a plank within its radius + this */
+#define SB_BRIDGE_G2              0.22f   /* snapped: the halves fall as a rope (Verlet, rigid planks) */
+#define SB_BRIDGE_DAMP2           0.975f
+#define SB_BRIDGE_ITER            8u
+#define SB_BRIDGE_HANG_FRAMES     360u    /* hanging, then reeled back in over */
+#define SB_BRIDGE_REEL_FRAMES     75u
+#define SB_BRIDGE_COLL_OFF_SIN    0.62f   /* a hanging plank steeper than this stops colliding, */
+#define SB_BRIDGE_COLL_ON_SIN     0.5f    /* and collides again below this */
+#define SB_BRIDGE_WEIGHT2_K       0.0025f /* snapped: weight on a hanging half, */
+#define SB_BRIDGE_ATK2_K          0.04f   /* and the swing a hit gives it */
+#define SB_BRIDGE_SNAP_SFX        0x56    /* the crumble's falling sound */
+
 #define SB_HDR_FLAG_TITLE_CARD 0x0001u
 #define SB_NO_INDEX            0xFFFFu
 
@@ -147,7 +181,8 @@ typedef enum SbBehaviourKind {
     SB_BH_SWING     = 7, /* handled by native HSD joint animation (baked) or the live pool */
     SB_BH_PENDULUM  = 8,
     SB_BH_SEESAW    = 9,
-    SB_BH_COUNT     = 10,
+    SB_BH_BRIDGE    = 10,
+    SB_BH_COUNT     = 11,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {
@@ -217,6 +252,31 @@ typedef struct SbBehaviourState {
     uint8_t  pad3[2];
 } SbBehaviourState;
 
+/* A rope bridge: its planks (behaviour indices, left to right), the nodes between them (rest and current, x and y,
+ * speeds), the strain per plank, the mode (0 intact, 1 snapped, 2 reeling), the snapped plank, the frames left in
+ * the mode, which planks collide, where the reel started, and per fighter slot the landing and launch state. */
+typedef struct SbBridgeState {
+    uint8_t  n;                                  /* planks (0: no bridge) */
+    uint8_t  mode;
+    int8_t   brk;
+    uint8_t  pad;
+    uint16_t timer;
+    uint16_t coll_on;
+    uint8_t  member[SB_BRIDGE_MAX_PLANKS];
+    uint16_t over[SB_BRIDGE_MAX_PLANKS];
+    float    rx[SB_BRIDGE_MAX_PLANKS + 1], ry[SB_BRIDGE_MAX_PLANKS + 1];
+    float    x[SB_BRIDGE_MAX_PLANKS + 1], y[SB_BRIDGE_MAX_PLANKS + 1];
+    float    vx[SB_BRIDGE_MAX_PLANKS + 1], vy[SB_BRIDGE_MAX_PLANKS + 1];
+    float    sx[SB_BRIDGE_MAX_PLANKS + 1], sy[SB_BRIDGE_MAX_PLANKS + 1];
+    float    len[SB_BRIDGE_MAX_PLANKS];
+    float    last_vy[SB_PEND_SLOTS];
+    uint16_t air_mask;
+    uint8_t  launch_kb[SB_PEND_SLOTS];
+    uint8_t  launch_cd[SB_PEND_SLOTS];
+    uint8_t  atk_cd[SB_PEND_SLOTS];
+    uint8_t  pad2[2];
+} SbBridgeState;
+
 typedef struct SbObjectState {
     SbObjectDesc desc;
     void*    live_gobj;  /* spawned flipper or item HSD_GObj* (NULL if waiting to respawn) */
@@ -232,6 +292,7 @@ typedef struct SbStageState {
     char     name[24];   /* sanitized ASCII stage name for title card */
     SbBehaviourState behaviours[SB_MAX_BEHAVIOURS];
     SbObjectState    objects[SB_MAX_OBJECTS];
+    SbBridgeState    bridges[SB_MAX_BRIDGES];
 } SbStageState;
 
 typedef struct SbHitboxSnapshot {
@@ -345,7 +406,8 @@ static inline float sb_swing_angle(float a, uint16_t period, uint32_t frame) {
 SB_API bool sb_pendulum_contact(SbStageState* st, uint8_t slot, uint8_t port, bool shield, float facing,
                                 const SbHurtCapsule* caps, uint32_t cap_count, SbStageHit* out);
 
-/* Seesaw launch, for the same stage hazard callback: whether a seesaw flung this fighter (slot) up. On a launch,
+/* Seesaw and rope bridge launch, for the same stage hazard callback: whether a seesaw or bridge flung this fighter
+ * (slot) up. On a launch,
  * fills *out (straight up, set knockback by how fast the end rose) and returns true, once. */
 SB_API bool sb_seesaw_launch(SbStageState* st, uint8_t slot, SbStageHit* out);
 
