@@ -54,10 +54,13 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
                  +00 type u8      BEHAVIOURS: 0 none, 1 move, 2 spin, 3 crumble, 4 bounce, 5 conveyor,
                                   6 breakable, 7 swing, 8 pendulum
                  +01 flags u8     bit0 spin clockwise
-                 +02 period u16   frames per cycle (move, spin; 0 = 240 / 360)
+                 +02 period u16   frames per cycle (move, spin; 0 = 240 / 360); breakable, worn crumble: frames
+                                  until it returns (0 = 240)
                  +04 a f32        move: dx; bounce: launch speed (0 = 4.5); conveyor: speed (+ = along +x);
-                                  swing: angle either way (degrees, 0 = 45); pendulum: starting angle (degrees)
-                 +08 b f32        move: dy; swing, pendulum: length (centre to pivot; 0 = 40 / 58)
+                                  swing: angle either way (degrees, 0 = 45); pendulum: starting angle (degrees);
+                                  crumble: frames of wear to fall (0 = the classic 90-frame crumble)
+                 +08 b f32        move: dy; swing, pendulum: length (centre to pivot; 0 = 40 / 58); crumble: wear
+                                  per point of downward hit strength
   0xAB0  352   polygons[8], 44 bytes each (a shape of kind 4 "polygon" names entry (flags >> 4) & 7):
                  +00 n u8         points (3..10), +01 3 reserved
                  +04 v[10][2] s16 points around the shape's centre, 16384 = w (x) or h (y); unrotated
@@ -70,7 +73,11 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
 
 JSON form (what humans edit): see examples/demo.json. A shape may carry "behaviour": {"type": "move", "dx", "dy",
 "period"} | {"type": "spin", "period", "clockwise"} | {"type": "crumble"} | {"type": "bounce", "power"} |
-{"type": "conveyor", "speed"} (examples/behaviours.json). A "polygon" shape takes "points": 3..10 [x, y] in world
+{"type": "conveyor", "speed"} (examples/behaviours.json). A worn crumble {"type": "crumble", "wear", "meteor",
+"period"} falls after "wear" frames of wear (1..2000; 0 = the classic crumble): each fighter standing on it or hanging
+on its ledge wears it a frame at a time, and a downward hit on its top "meteor" frames per point of strength (0..100;
+0 = none). Past half wear it shakes and darkens; it falls without collision and returns "period" frames later
+(0 = 240) once nobody is in its space (Crumble Tiles; needs the native module). A "polygon" shape takes "points": 3..10 [x, y] in world
 units around its "x", "y" (before "rot"); w and h come from them (at most 8 polygons; edges must not cross).
 "breakable" behaviour: {"type": "breakable", "period"} (frames until it returns; 0 = 240). A "swing" shape
 {"type": "swing", "angle", "length", "period"} hangs from a pivot "length" units straight above its centre and swings
@@ -125,6 +132,8 @@ FLAG_LEDGES, FLAG_MIRROR = 1, 2
 BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum"]
 HANG_BEHAVIOURS = (7, 8)   # swing, pendulum: "angle" (degrees) in a, "length" in b
 MAX_HANG_LENGTH = 300.0    # gr_stagebuilder.h SB_PEND_MAX_LENGTH
+MAX_WEAR = 2000.0          # gr_stagebuilder.h SB_WEAR_MAX_FRAMES
+MAX_METEOR = 100.0         # gr_stagebuilder.h SB_WEAR_METEOR_MAX
 OBJ_OFF, OBJ_SIZE, MAX_OBJ = 0xC10, 12, 12
 OBJ_KINDS = ["flipper", "item"]
 # Common items an item spawner can make (ItemKind 0..0x22, builder.c S_IT*)
@@ -203,6 +212,14 @@ def _behaviour(v, what):
         a = float(v.get("power", 0))
     elif ty == 5:
         a = float(v.get("speed", 0))
+    elif ty == 3:
+        a, b = float(v.get("wear", 0)), float(v.get("meteor", 0))
+        if not (math.isfinite(a) and 0.0 <= a <= MAX_WEAR and a == int(a)):
+            raise DocError(f"{what}: wear 0..{MAX_WEAR:g} whole frames (0 = the classic crumble)")
+        if not (math.isfinite(b) and 0.0 <= b <= MAX_METEOR):
+            raise DocError(f"{what}: meteor 0..{MAX_METEOR:g} wear per point of hit strength")
+        if a == 0.0 and b != 0.0:
+            raise DocError(f"{what}: meteor needs a wear time")
     elif ty in HANG_BEHAVIOURS:
         a, b = float(v.get("angle", 0)), float(v.get("length", 0))
         if not (math.isfinite(a) and -180.0 <= a <= 180.0):
@@ -443,6 +460,8 @@ def unpack(b):
                 bh["power"] = round(ba, 4)
             elif ty == 5:
                 bh["speed"] = round(ba, 4)
+            elif ty == 3 and ba >= 1.0:
+                bh["wear"], bh["meteor"] = round(ba), round(bb, 4)
             elif ty in HANG_BEHAVIOURS:
                 bh["angle"], bh["length"] = round(ba, 4), round(bb, 4)
             s["behaviour"] = bh

@@ -1153,6 +1153,8 @@ static int save_json_to(const SbEditor* ed, const char* path) {
             else if (s->behav_kind == SB_BH_SPIN) fprintf(f, ", \"clockwise\": %s", s->behav_cw ? "true" : "false");
             else if (s->behav_kind == SB_BH_BOUNCE) fprintf(f, ", \"power\": %.2f", s->behav_a);
             else if (s->behav_kind == SB_BH_CONVEYOR) fprintf(f, ", \"speed\": %.2f", s->behav_a);
+            else if (s->behav_kind == SB_BH_CRUMBLE && s->behav_a >= 1.0f)
+                fprintf(f, ", \"wear\": %.0f, \"meteor\": %.2f", s->behav_a, s->behav_b);
             else if (s->behav_kind == SB_BH_SWING || s->behav_kind == SB_BH_PENDULUM)
                 fprintf(f, ", \"angle\": %.2f, \"length\": %.2f", s->behav_a, s->behav_b);
             fprintf(f, "}");
@@ -1308,6 +1310,17 @@ static bool parse_shape(const char* item, SbEdShape* s) {
         else if (s->behav_kind == SB_BH_SPIN) { if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? 1u : 0u; }
         else if (s->behav_kind == SB_BH_BOUNCE) json_extract_num(bh, "power", &s->behav_a);
         else if (s->behav_kind == SB_BH_CONVEYOR) json_extract_num(bh, "speed", &s->behav_a);
+        else if (s->behav_kind == SB_BH_CRUMBLE) {
+            /* wear: frames of wear to fall (0: the classic crumble); meteor: wear per point of downward hit
+             * strength (stagedoc.normalize) */
+            json_extract_num(bh, "wear", &s->behav_a);
+            json_extract_num(bh, "meteor", &s->behav_b);
+            if (!(s->behav_a == s->behav_a)) s->behav_a = 0.0f;
+            if (!(s->behav_b == s->behav_b)) s->behav_b = 0.0f;
+            s->behav_a = sb_clampf(s->behav_a, 0.0f, SB_WEAR_MAX_FRAMES);
+            s->behav_a = (float)(int)s->behav_a;
+            s->behav_b = s->behav_a >= 1.0f ? sb_clampf(s->behav_b, 0.0f, SB_WEAR_METEOR_MAX) : 0.0f;
+        }
         else if (s->behav_kind == SB_BH_SWING || s->behav_kind == SB_BH_PENDULUM) {
             /* angle: swing either way / starting angle, degrees; length: centre to pivot (stagedoc.normalize) */
             json_extract_num(bh, "angle", &s->behav_a);
@@ -1911,6 +1924,8 @@ bool sb_editor_shape_pristine(const SbEditor* ed, uint16_t i) {
     if (!s->baked || s->baked > ed->baked_count || !ed->baked_ok[s->baked - 1u]) return false;
     /* a pendulum moves by what happens in the match: the live pool always draws it, never the baked copy */
     if (s->behav_kind == SB_BH_PENDULUM) return false;
+    /* nor a worn crumble: it darkens and falls without collision, which only the pool can draw */
+    if (s->behav_kind == SB_BH_CRUMBLE && s->behav_a >= 1.0f) return false;
     /* the first shape carrying this tag is the baked one; a copy (pasted, mirrored) is a new shape */
     for (uint16_t j = 0; j < i; j++) if (ed->doc.shapes[j].baked == s->baked) return false;
     return same_shape(s, &ed->baked[s->baked - 1u]);

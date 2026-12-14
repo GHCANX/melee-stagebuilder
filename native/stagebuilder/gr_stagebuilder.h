@@ -19,7 +19,9 @@
  * Rewrites every runtime feature from the console/ISO edition's PowerPC engine
  * (engine/canvas_core.h) in deterministic, rollback-safe C:
  *   - Crumble shapes: 90-frame shake on contact, gravity fall, collision disable,
- *     240-frame regrow once no fighter overlaps the shape.
+ *     240-frame regrow once no fighter overlaps the shape. With a wear time (param_a) they wear like Crumble
+ *     Tiles' tiles instead: standing, hanging on their ledge and downward hits wear them, past half wear they
+ *     shake and darken, then they fall without collision and regrow after `period` frames.
  *   - Bounce shapes: launch grounded fighters upward through Fall with configurable power.
  *   - Conveyor shapes: move grounded fighters along the shape's rotation angle.
  *   - Breakable shapes: OBB hitbox strike test against active fighter hitboxes,
@@ -51,6 +53,25 @@
 #define SB_CRUMBLE_SHAKE_AMP      0.75f
 #define SB_CRUMBLE_FALL_G         0.18f
 #define SB_CRUMBLE_CLEAR_MARGIN   6.0f
+
+/* Worn crumble (param_a > 0: frames of wear to fall), Crumble Tiles' tuning (its Tb param block). */
+#define SB_WEAR_MAX_FRAMES        2000.0f /* param_a at most (the editor clamps every behaviour value to 2000) */
+#define SB_WEAR_METEOR_MAX        100.0f  /* param_b: wear per point of downward hit strength, at most */
+#define SB_WEAR_HIT_MIN_STR       8.0f    /* weakest downward hit that wears (strength as the pendulum's) */
+#define SB_WEAR_DOWN_SIN          (-0.5f) /* a hit is downward when sin(angle) <= this */
+#define SB_WEAR_HIT_REACH         6.0f    /* a hitbox wears the shape within its radius + this of the top */
+#define SB_WEAR_HIT_COOLDOWN      20u     /* frames before the same fighter's hits wear it again */
+#define SB_WEAR_SHAKE_AMP         1.2f    /* shake at full wear, from half wear */
+#define SB_WEAR_SHAKE_SPEED       1.3f    /* radians per frame */
+#define SB_WEAR_DARKEST           0.45f   /* tint at full wear */
+#define SB_WEAR_FALL_G            0.35f   /* per frame per frame, while it falls without collision */
+#define SB_WEAR_FALL_FRAMES       50u     /* then it is gone */
+#define SB_WEAR_HANG_DEPTH        40.0f   /* a fighter on a ledge this far below the top or less wears it, */
+#define SB_WEAR_HANG_REACH        20.0f   /* with the shape's near top corner up to this far ahead, */
+#define SB_WEAR_HANG_BACK         3.0f    /* or this far behind */
+#define SB_WEAR_STAND_TOL         4.0f    /* and its feet at most this far above the top */
+#define SB_WEAR_SFX_CRACK         0x5A    /* common hit sounds, as the old stage */
+#define SB_WEAR_SFX_FALL          0x56
 #define SB_DEFAULT_BOUNCE_POWER   4.5f
 #define SB_DEFAULT_CONVEYOR_SPEED 0.6f
 #define SB_MAX_SPEED              12.0f
@@ -111,6 +132,7 @@ typedef enum SbPhase {
     SB_PHASE_IDLE    = 0,
     SB_PHASE_SHAKING = 1,
     SB_PHASE_GONE    = 2,
+    SB_PHASE_FALLING = 3, /* worn crumble: falling without collision, still drawn */
 } SbPhase;
 
 typedef struct SbBehaviourDesc {
@@ -118,12 +140,14 @@ typedef struct SbBehaviourDesc {
     uint8_t  flags;
     uint16_t group_idx;  /* coll_data line group index (SB_NO_INDEX if none) */
     uint16_t jobj_idx;   /* parent joint index in map gobj 6 (SB_NO_INDEX if static) */
-    uint16_t period;     /* respawn frames (0 -> SB_REGROW_FRAMES) */
+    uint16_t period;     /* breakable and crumble: respawn frames (0 -> SB_REGROW_FRAMES) */
     float    x, y;       /* world-space centre */
     float    w, h;       /* shape dimensions */
     float    rot;        /* rotation in radians */
-    float    param_a;    /* bounce power or conveyor speed; pendulum: starting angle (degrees) */
-    float    param_b;    /* pendulum: length (centre to the pivot straight above it at rest) */
+    float    param_a;    /* bounce power or conveyor speed; pendulum: starting angle (degrees); crumble: frames of
+                          * wear to fall (0: the classic 90-frame crumble) */
+    float    param_b;    /* pendulum: length (centre to the pivot straight above it at rest); worn crumble: wear per
+                          * point of downward hit strength (0: hits don't wear it) */
 } SbBehaviourDesc;
 
 typedef struct SbObjectDesc {
@@ -150,8 +174,12 @@ typedef struct SbBehaviourState {
     float    pending_w;
     uint8_t  hitstop;
     uint8_t  owner;
-    uint8_t  hit_cd[SB_PEND_SLOTS];
+    uint8_t  hit_cd[SB_PEND_SLOTS];  /* worn crumble too: frames until that fighter's hits wear it again */
     uint8_t  hurt_cd[SB_PEND_SLOTS];
+    /* Worn crumble: frames since the match started (its shake), and the tint last sent (0: plain). */
+    uint16_t age;
+    uint16_t pad2;
+    uint32_t tint;
 } SbBehaviourState;
 
 typedef struct SbObjectState {
@@ -192,6 +220,8 @@ typedef struct SbFighterSnapshot {
     uint8_t  port;
     bool     shield;      /* shield up: shield_x, shield_y, shield_r are its bubble */
     float    shield_x, shield_y, shield_r;
+    bool     on_ledge;    /* hanging on a ledge (cliff catch, wait, getup, attack, roll or jump) */
+    float    facing;      /* +1 facing right, -1 left */
 } SbFighterSnapshot;
 
 /* One of a fighter's hurtboxes: a capsule from a to b in world units. */
@@ -231,6 +261,13 @@ typedef struct SbHostOps {
     /* Pendulum: a new fighter (port) hit it last and owns it, so it cannot hurt them: the host shows their costume
      * colour and stock icon on the shape. */
     void  (*set_owner)(void* ctx, uint16_t jobj_idx, void* fighter_gobj, uint8_t port);
+    /* Worn crumble: the shape's colour over its texture, 0 the plain material, else 0x01RRGGBB (SbPoolLive.tint). */
+    void  (*set_tint)(void* ctx, uint16_t jobj_idx, uint32_t rgb);
+    /* Worn crumble: the shape keeps being drawn but stops (solid = false) or starts colliding. NULL: the host
+     * hides the shape with set_group_enabled instead. */
+    void  (*set_solid)(void* ctx, uint16_t group_idx, bool solid);
+    /* A stage sound (the game's common sound ids). */
+    void  (*play_sound)(void* ctx, int32_t sfx);
 } SbHostOps;
 
 #if defined(_WIN32)

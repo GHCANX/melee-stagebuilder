@@ -18,6 +18,7 @@ NATIVE_DIR = os.path.join(REPO, "native", "stagebuilder")
 sys.path.insert(0, os.path.join(REPO, "stagebuilder"))
 import bake  # noqa: E402
 import mu_export  # noqa: E402
+import stagedoc  # noqa: E402
 
 SB_BH_CRUMBLE = 3
 SB_BH_BOUNCE = 4
@@ -99,6 +100,8 @@ class SbFighterSnapshot(ctypes.Structure):
         ("shield_x", ctypes.c_float),
         ("shield_y", ctypes.c_float),
         ("shield_r", ctypes.c_float),
+        ("on_ledge", ctypes.c_bool),
+        ("facing", ctypes.c_float),
     ]
 
 
@@ -132,6 +135,9 @@ class SbHostOps(ctypes.Structure):
         ("shield_hit", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int32, ctypes.c_float,
                                         ctypes.c_float, ctypes.c_float)),
         ("set_owner", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_void_p, ctypes.c_uint8)),
+        ("set_tint", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint32)),
+        ("set_solid", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool)),
+        ("play_sound", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int32)),
     ]
 
 
@@ -180,7 +186,7 @@ class SbLivePoolOps(ctypes.Structure):
 class SbPoolLive(ctypes.Structure):
     _fields_ = [("frame", ctypes.c_uint32), ("hidden", ctypes.c_uint64), ("offset", (ctypes.c_float * 2) * 64),
                 ("outlines", ctypes.c_uint8), ("outline_verts", ctypes.c_uint8), ("angle", ctypes.c_float * 64),
-                ("tint", ctypes.c_uint32 * 64)]
+                ("tint", ctypes.c_uint32 * 64), ("ghost", ctypes.c_uint64)]
 
 
 ED_BUF_SIZE = 1024 * 1024  # generously sized for SbEditor (includes 16-deep undo/redo stacks)
@@ -1714,6 +1720,285 @@ class NativeModuleTests(unittest.TestCase):
             caps = (SbHurtCapsule * 1)(SbHurtCapsule(ax=float("nan"), ay=0.0, bx=0.0, by=float("inf"), radius=1e30))
             self.lib.sb_pendulum_contact(state, 255, 255, False, float("nan"), caps, 1, ctypes.byref(hit))
             self.assertTrue(0 <= hit.angle < 360 or hit.angle == 0)
+
+    def _wear_ops(self, events, solid=True):
+        ops = SbHostOps(
+            set_group_enabled=SbHostOps._fields_[0][1](lambda _c, g, en: events.append(("group", g, bool(en)))),
+            set_joint_hidden=SbHostOps._fields_[1][1](lambda _c, j, h: events.append(("hide", j, bool(h)))),
+            set_joint_offset=SbHostOps._fields_[2][1](lambda _c, j, dx, dy: events.append(("off", j, dx, dy))),
+            apply_bounce=SbHostOps._fields_[3][1](lambda *a: None),
+            apply_conveyor=SbHostOps._fields_[4][1](lambda *a: None),
+            spawn_flipper=SbHostOps._fields_[5][1](lambda *a: None),
+            spawn_item=SbHostOps._fields_[6][1](lambda *a: None),
+            query_item=SbHostOps._fields_[7][1](lambda *a: None),
+            update_title_card=SbHostOps._fields_[8][1](lambda *a: None),
+            set_tint=SbHostOps._fields_[13][1](lambda _c, j, rgb: events.append(("tint", j, rgb))),
+            play_sound=SbHostOps._fields_[15][1](lambda _c, sfx: events.append(("sound", sfx))),
+        )
+        if solid:
+            ops.set_solid = SbHostOps._fields_[14][1](lambda _c, g, s: events.append(("solid", g, bool(s))))
+        return ops
+
+    @staticmethod
+    def _wear_of(events, wear_max=120):
+        """The wear the last tint a worn crumble sent shows (255 x (1 - 0.55 x wear / max) grey; 0 = unworn)."""
+        t = [e[2] for e in events if e[0] == "tint"]
+        if not t or t[-1] == 0:
+            return 0
+        c = t[-1] & 0xFF
+        return next(w for w in range(wear_max + 1) if int(255.0 * (1.0 - 0.55 * w / wear_max)) == c)
+
+    WORN_TILE = (SB_BH_CRUMBLE, 0, 0x8000, 0x8000, 480, -84.0, -3.0, 24.0, 6.0, 0.0, 120.0, 3.0)
+
+    def test_worn_crumble_physics(self):
+        """A worn crumble (Crumble Tiles' tiles): each fighter standing on it wears it a frame at a time; at half wear
+        it cracks (one sound) and starts to shake and darken; at full wear it falls without collision (still drawn),
+        then is gone, and comes back `period` frames later once nobody is in its space."""
+        key = 0x8000
+        state = ctypes.create_string_buffer(16384)
+        blob = pack_sbb2("Crumble Tiles", [self.WORN_TILE], [], title_card=False)
+        self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), 1)
+        events = []
+        ops = self._wear_ops(events)
+        on = SbFighterSnapshot(gobj=1, x=-84.0, y=0.0, grounded=True, floor_group=key, slot=0, port=0)
+        away = SbFighterSnapshot(gobj=1, x=200.0, y=0.0, grounded=True, floor_group=-1, slot=0, port=0)
+
+        def step(ft, n=1):
+            for _ in range(n):
+                self.lib.sb_step_frame(state, ctypes.byref(ft), 1, ctypes.byref(ops), None)
+
+        step(on, 59)
+        self.assertNotIn(("sound", 0x5A), events)
+        self.assertTrue(all(e[2] == 0.0 and e[3] == 0.0 for e in events if e[0] == "off"))  # no shake yet
+        tints = [e[2] for e in events if e[0] == "tint"]
+        self.assertEqual(len(tints), len(set(tints)))  # sent only when it changes
+        self.assertTrue(all(t >> 24 == 1 for t in tints))
+        self.assertEqual(self._wear_of(events), 59)
+        events.clear()
+        step(on)  # 60: half wear
+        self.assertEqual([e for e in events if e[0] == "sound"], [("sound", 0x5A)])
+        step(on, 20)
+        shake = [e[2] for e in events if e[0] == "off"]
+        self.assertTrue(any(abs(x) > 0.01 for x in shake) and all(abs(x) <= 1.2 for x in shake))
+        self.assertEqual(sum(1 for e in events if e == ("sound", 0x5A)), 1)  # the crack sounds once
+        step(away, 30)  # nobody on it: the wear stays
+        self.assertEqual(self._wear_of(events), 80)
+        events.clear()
+        step(on, 39)
+        self.assertNotIn(("sound", 0x56), events)
+        events.clear()
+        step(on)  # 120: it falls
+        self.assertIn(("sound", 0x56), events)
+        self.assertIn(("solid", key, False), events)
+        self.assertFalse(any(e[0] in ("group", "hide") for e in events))  # still drawn
+        events.clear()
+        step(away, 49)
+        ys = [e[3] for e in events if e[0] == "off"]
+        self.assertEqual(len(ys), 49)
+        self.assertTrue(all(b < a for a, b in zip(ys, ys[1:])))
+        self.assertAlmostEqual(ys[0], -0.35 * 1 * 2 / 2, places=4)  # -g t (t + 1) / 2 at t = 1, the frame after
+        self.assertNotIn(("hide", key, True), events)
+        events.clear()
+        step(away)  # 50 frames of falling: gone
+        self.assertIn(("hide", key, True), events)
+        events.clear()
+        inside = SbFighterSnapshot(gobj=1, x=-84.0, y=-3.0, grounded=False, floor_group=-1, slot=0, port=0)
+        step(inside, 600)  # past `period`, but someone is in its space
+        self.assertNotIn(("hide", key, False), events)
+        step(away)
+        self.assertIn(("hide", key, False), events)
+        self.assertIn(("solid", key, True), events)
+        self.assertIn(("tint", key, 0), events)
+        self.assertEqual([e for e in events if e[0] == "off"][-1][2:], (0.0, 0.0))
+
+    def test_worn_crumble_ledges_and_hits(self):
+        """Two fighters on a worn crumble wear it twice as fast; hanging on its ledge facing it wears it (facing away,
+        not); downward hits on its top wear it by strength x meteor, once per 20 frames per fighter; upward hits,
+        the Sakurai angle and weak hits don't."""
+        key = 0x8000
+        blob = pack_sbb2("Crumble Tiles", [self.WORN_TILE], [], title_card=False)
+        state = ctypes.create_string_buffer(16384)
+        self.lib.sb_load_table(state, blob, len(blob))
+        events = []
+        ops = self._wear_ops(events)
+        two = (SbFighterSnapshot * 2)(
+            SbFighterSnapshot(gobj=1, x=-84.0, y=0.0, grounded=True, floor_group=key, slot=0, port=0),
+            SbFighterSnapshot(gobj=2, x=-80.0, y=0.0, grounded=True, floor_group=key, slot=2, port=1))
+        for _ in range(10):
+            self.lib.sb_step_frame(state, two, 2, ctypes.byref(ops), None)
+        self.assertEqual(self._wear_of(events), 20)
+        for facing, expect in ((1.0, 30), (-1.0, 30)):  # left edge at -96, the fighter 8 left of it
+            hang = SbFighterSnapshot(gobj=3, x=-104.0, y=-12.0, grounded=False, floor_group=-1, slot=4, port=2,
+                                     on_ledge=True, facing=facing)
+            for _ in range(10):
+                self.lib.sb_step_frame(state, ctypes.byref(hang), 1, ctypes.byref(ops), None)
+            self.assertEqual(self._wear_of(events), expect)
+
+        state = ctypes.create_string_buffer(16384)
+        self.lib.sb_load_table(state, blob, len(blob))
+        events.clear()
+
+        def hit(angle, dmg, kbg=100, bkb=30, slot=0, x=-84.0, y=2.0):
+            ft = SbFighterSnapshot(gobj=5, x=-84.0, y=20.0, grounded=False, floor_group=-1, slot=slot, port=slot // 2,
+                                   hitbox_count=1)
+            ft.hitboxes[0] = SbHitboxSnapshot(x=x, y=y, radius=4.0, prev_x=x, prev_y=y + 5.0, damage=dmg,
+                                              angle=angle, kbg=kbg, bkb=bkb, index=0)
+            self.lib.sb_step_frame(state, ctypes.byref(ft), 1, ctypes.byref(ops), None)
+            return self._wear_of(events)
+
+        self.assertEqual(hit(45, 12.0), 0)  # upward
+        self.assertEqual(hit(361, 12.0), 0)  # the Sakurai angle never counts
+        self.assertEqual(hit(270, 2.0, kbg=0, bkb=0), 0)  # strength 2 < 8
+        self.assertEqual(hit(270, 12.0, x=-50.0), 0)  # beside the tile
+        self.assertEqual(hit(270, 12.0, y=30.0), 0)  # well above its top
+        self.assertEqual(hit(270, 12.0), 60)  # 12 + 3 + 5 = 20, x 3
+        self.assertEqual(hit(270, 12.0), 60)  # same fighter: cooldown
+        for _ in range(18):
+            hit(45, 12.0)
+        self.assertEqual(hit(290, 2.0), 90)  # 20 frames later: 2 + 3 + 5 = 10, x 3
+        self.assertNotIn(("sound", 0x56), events)
+        hit(270, 2.0, slot=2)  # another fighter is not held back by the first one's cooldown: 90 + 30 = 120, it falls
+        self.assertIn(("sound", 0x56), events)
+
+    def test_worn_crumble_classic_and_fallback(self):
+        """A crumble with no wear time is the classic one (hidden at 90 frames, its group off); a host without
+        set_solid gets set_group_enabled when a worn crumble falls."""
+        key = 0x8000
+        events = []
+        state = ctypes.create_string_buffer(16384)
+        classic = (SB_BH_CRUMBLE, 0, key, key, 0, 0.0, -3.0, 24.0, 6.0, 0.0, 0.0, 0.0)
+        blob = pack_sbb2("C", [classic], [], title_card=False)
+        self.lib.sb_load_table(state, blob, len(blob))
+        ops = self._wear_ops(events)
+        on = SbFighterSnapshot(gobj=1, x=0.0, y=0.0, grounded=True, floor_group=key, slot=0, port=0)
+        for _ in range(90):
+            self.lib.sb_step_frame(state, ctypes.byref(on), 1, ctypes.byref(ops), None)
+        self.assertIn(("hide", key, True), events)
+        self.assertIn(("group", key, False), events)
+        self.assertFalse(any(e[0] in ("tint", "sound", "solid") for e in events))
+
+        events.clear()
+        state = ctypes.create_string_buffer(16384)
+        blob = pack_sbb2("C", [self.WORN_TILE], [], title_card=False)
+        self.lib.sb_load_table(state, blob, len(blob))
+        ops = self._wear_ops(events, solid=False)
+        on.x = -84.0
+        for _ in range(120):
+            self.lib.sb_step_frame(state, ctypes.byref(on), 1, ctypes.byref(ops), None)
+        self.assertIn(("group", key, False), events)
+
+    def test_worn_crumble_hostile_values(self):
+        """A shared stage's worn crumble numbers are clamped: no NaN or huge value breaks its offsets or tint."""
+        for a, b, w, period in ((float("nan"), float("nan"), float("nan"), 0xFFFF), (1e30, -1e30, 1e30, 1),
+                                (float("inf"), float("inf"), -5.0, 0), (1.0, 1e9, 0.0, 2), (3600.5, 100.0, 1e-30, 7)):
+            state = ctypes.create_string_buffer(16384)
+            blob = pack_sbb2("X", [(SB_BH_CRUMBLE, 0xFF, 0x8000, 0x8000, period, float("nan"), 1e38, w, w,
+                                    float("inf"), a, b)], [], title_card=False)
+            self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), 1)
+            events = []
+            ops = self._wear_ops(events)
+            fts = (SbFighterSnapshot * 2)()
+            fts[0] = SbFighterSnapshot(gobj=1, x=float("nan"), y=float("inf"), grounded=True, floor_group=0x8000,
+                                       slot=200, port=200, hitbox_count=200, on_ledge=True, facing=float("nan"))
+            fts[1] = SbFighterSnapshot(gobj=2, x=1e30, y=-1e30, grounded=False, floor_group=-1, slot=255, port=255,
+                                       hitbox_count=4, on_ledge=True, facing=-1e30)
+            for k in range(2):
+                for h in range(4):
+                    fts[k].hitboxes[h] = SbHitboxSnapshot(x=0.0, y=float("nan"), radius=float("inf"),
+                                                          prev_x=float("nan"), prev_y=0.0, damage=1e30,
+                                                          angle=-99999 if h else 270, kbg=2**31 - 1, bkb=-5, index=9)
+            for _ in range(5000):
+                self.lib.sb_step_frame(state, fts, 2, ctypes.byref(ops), None)
+            for e in events:
+                if e[0] == "off":
+                    self.assertTrue(math.isfinite(e[2]) and math.isfinite(e[3]), e)
+                elif e[0] == "tint":
+                    self.assertTrue(e[2] == 0 or e[2] >> 24 == 1, e)
+
+    def test_worn_crumble_in_the_editor(self):
+        """A worn crumble loads and saves (wear, meteor, period), goes in the SBB2 table with them, is never drawn as
+        baked, and the live pool draws a ghost (falling) shape without collision and a worn one darkened."""
+        doc = {"name": "Tiles", "shapes": [
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": -84, "y": -3, "w": 24, "h": 6,
+             "ledges": True, "behaviour": {"type": "crumble", "wear": 120, "meteor": 3, "period": 480}},
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": 84, "y": -3, "w": 24, "h": 6,
+             "behaviour": {"type": "crumble"}},
+        ]}
+        stagedoc.normalize(doc)
+        rt = stagedoc.unpack(stagedoc.pack(doc))
+        self.assertEqual(rt["shapes"][0]["behaviour"], {"type": "crumble", "period": 480, "wear": 120, "meteor": 3.0})
+        self.assertEqual(rt["shapes"][1]["behaviour"], {"type": "crumble"})
+        for bad in ({"type": "crumble", "wear": 0.5}, {"type": "crumble", "meteor": 2}, {"type": "crumble", "wear": 4000},
+                    {"type": "crumble", "wear": 60, "meteor": 101}, {"type": "crumble", "wear": float("nan")}):
+            with self.assertRaises(stagedoc.DocError):
+                stagedoc.normalize({"name": "B", "shapes": [dict(doc["shapes"][0], behaviour=bad)]})
+
+        path = os.path.join(self.tmp, "tiles.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "tiles_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["shapes"][0]["behaviour"], {"type": "crumble", "period": 480, "wear": 120, "meteor": 3.0})
+        self.assertEqual(saved["shapes"][1]["behaviour"], {"type": "crumble"})
+        bake.plan(saved, native=True)
+
+        # hostile JSON: clamped on load
+        hostile = {"name": "H", "shapes": [dict(doc["shapes"][0],
+                                                behaviour={"type": "crumble", "wear": 1e9, "meteor": -4})]}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(hostile, f)
+        ed2 = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed2, path.encode()), 0)
+        sbb = ctypes.create_string_buffer(4096)
+        self.assertGreater(self.lib.sb_editor_build_sbb2(ed2, sbb, 4096), 0)
+        self.assertEqual(struct.unpack_from(">ff", sbb.raw, 36 + 28), (2000.0, 0.0))
+
+        n = self.lib.sb_editor_build_sbb2(ed, sbb, 4096)
+        self.assertGreater(n, 0)
+        self.assertEqual(struct.unpack_from(">H", sbb.raw, 6)[0], 2)
+        self.assertEqual(struct.unpack_from(">H", sbb.raw, 36 + 6)[0], 480)
+        self.assertEqual(struct.unpack_from(">ff", sbb.raw, 36 + 28), (120.0, 3.0))
+        self.assertEqual(struct.unpack_from(">ff", sbb.raw, 72 + 28), (0.0, 0.0))
+
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        boxes, coll, owners, tints, tris = {}, {}, {}, {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, v))),
+            SbLivePoolOps._fields_[1][1](lambda c, i, en: coll.__setitem__(i, bool(en))),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda c, i, x, y, sx, sy, r, v: tris.__setitem__(i, (x, y, v))),
+            SbLivePoolOps._fields_[4][1](lambda *a: None),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+        )
+        ops.set_slot_tint = SbLivePoolOps._fields_[10][1](lambda c, tri, i, rgb: tints.__setitem__((bool(tri), i), rgb))
+        live = SbPoolLive()
+
+        def sync():
+            boxes.clear(); coll.clear(); owners.clear(); tints.clear(); tris.clear()
+            nt = ctypes.c_uint16(0)
+            nb = self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+            return nb, nt.value
+
+        nb, _nt = sync()
+        own0 = [i for i in range(nb) if owners.get(i) == 0]
+        self.assertTrue(own0 and all(coll[i] and boxes[i][2] for i in own0))  # solid, drawn by the pool
+        live.tint[0] = 0x01A0A0A0
+        nb, _nt = sync()
+        self.assertTrue(all(tints[(False, i)] == 0x01A0A0A0 for i in range(nb) if owners.get(i) == 0))
+        live.ghost = 1  # shape 0 falling: drawn, collides with nothing
+        live.offset[0][1] = -30.0
+        nb, nt = sync()
+        self.assertFalse(any(coll.get(i) for i in range(nb) if owners.get(i) == 0))
+        drawn = [tris[i] for i in range(nt) if tris[i][2]]
+        self.assertTrue(any(y < -30.0 for _x, y, _v in drawn))  # its fill fell with it
+        self.assertTrue(any(coll[i] for i in range(nb) if owners.get(i) == 1))  # the other one is still solid
 
     def test_swing_and_pendulum_in_the_editor(self):
         """Swing and pendulum shapes load and save (angle, length), Y cycles to them, a pendulum is in the SBB2 table
