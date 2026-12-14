@@ -53,6 +53,28 @@ typedef enum SbEditorTool {
     SB_TOOL_COUNT = 9,
 } SbEditorTool;
 
+/* The stage a Stage Builder stage is played on (its "host"): the host's own code, backdrop and music, with the
+ * stage's shapes instead of the host's platforms. Battlefield and Final Destination's backdrops are the Stage
+ * Builder's own skies; the others keep the host's backdrop (and its hazards that need no platform: Whispy's wind,
+ * the Shy Guys). The names are
+ * stage.json's "host" values. A release that does not know a host plays a stage on it as Battlefield. */
+typedef enum SbHost {
+    SB_HOST_BATTLEFIELD = 0,
+    SB_HOST_FINAL_DESTINATION = 1,
+    SB_HOST_DREAM_LAND = 2,
+    SB_HOST_YOSHIS_STORY = 3,
+    SB_HOST_FOUNTAIN = 4,
+    SB_HOST_COUNT = 5,
+} SbHost;
+
+/* stage.json's name of host h ("battlefield"), and its label ("Battlefield"); h is taken modulo SB_HOST_COUNT. */
+const char* sb_editor_host_key(unsigned h);
+const char* sb_editor_host_label(unsigned h);
+/* Host h's external stage id (the stage select's: 31 Battlefield, 32 Final Destination, 28 Dream Land, 8 Yoshi's
+ * Story, 2 Fountain of Dreams), and the host whose stage id is `stage` (-1 for none). */
+int sb_editor_host_stage(unsigned h);
+int sb_editor_host_of_stage(int stage);
+
 typedef enum SbStagePreset {
     SB_PRESET_STARTER = 0,
     SB_PRESET_BATTLEFIELD = 1,
@@ -60,7 +82,8 @@ typedef enum SbStagePreset {
     SB_PRESET_YOSHIS_STORY = 3,
     SB_PRESET_POKEMON_STADIUM = 4,
     SB_PRESET_FOUNTAIN = 5,
-    SB_PRESET_COUNT = 6,
+    SB_PRESET_DREAM_LAND = 6,
+    SB_PRESET_COUNT = 7,
 } SbStagePreset;
 
 typedef enum SbMenuPage {
@@ -121,7 +144,7 @@ typedef struct SbEdObject {
 
 typedef struct SbEdDoc {
     char       name[24];
-    uint8_t    host;         /* 0 battlefield, 1 finaldestination */
+    uint8_t    host;         /* SbHost: 0 battlefield, 1 finaldestination, 2 dreamland, ... (SB_HOST_COUNT) */
     uint8_t    music;        /* 0..11 */
     uint8_t    light;        /* 0..7 preset */
     uint8_t    bg_count;     /* 1..3 */
@@ -359,6 +382,13 @@ SB_API bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* 
  * sticks and the D-Pad, which are drawn as shapes alone). */
 SB_API const char* sb_glyph_name(uint8_t glyph);
 SB_API const char* sb_glyph_letter(uint8_t glyph);
+/* Text for the game's SisLib text (HSD_SisLib_803A67EC), which knows only letters, digits, space and " ' , - . :
+ * and reads any other byte as the first half of a two-byte Shift-JIS character: a lone "&", "!" or "_" (keys on the
+ * name keyboard, and any stage name) took the string's end with it and went on encoding stack garbage, which filled
+ * the match's small SisLib heap (0x4800) and stopped the game. The symbols the font has become their full-width
+ * pairs, anything else a space. Off Melee Unlocked (MU_NATIVE) the result also stays within what the retail
+ * encoder's 128-byte buffer holds, its kerning bytes counted. Writes at most cap - 1 bytes and a NUL, never half a pair; returns the length. */
+SB_API uint32_t sb_sis_text(char* out, uint32_t cap, const char* in);
 /* Single-player convenience wrapper (formats port 0). */
 SB_API int  sb_editor_hud_text(const SbEditor* ed, char* buf, uint32_t cap);
 

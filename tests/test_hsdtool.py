@@ -190,8 +190,9 @@ class HsdtoolRoundTrip(unittest.TestCase):
         CI compares its join with a direct bake of the same plan."""
         import base_plan
         plans = base_plan.write(os.path.join(self.tmp, "plans"))
+        self.assertEqual(len(plans), len(base_plan.HOSTS))
         for path in plans:
-            host = "finaldestination" if "finaldestination" in path else "battlefield"
+            host = os.path.basename(path)[len("base_"):-len(".plan.json")]
             out = os.path.join(self.tmp, f"overlay_{host}.dat")
             with self.subTest(host=host):
                 mu_export.hsdtool("base-overlay", path, out)
@@ -200,6 +201,9 @@ class HsdtoolRoundTrip(unittest.TestCase):
                 self.assertIn(b"sb_stage_" + host.encode() + b"\0", b)
                 self.assertLess(len(b), 512 * 1024)
                 self.assertFalse(os.path.exists(out + ".synth.tmp"))
+                # version 1 for the sky hosts, 2 (with the kept backdrop groups) for the backdrop hosts
+                at = b.index(b"SBBO")
+                self.assertEqual(int.from_bytes(b[at + 4:at + 8], "big"), 2 if base_plan.bake.HOSTS[host].get("backdrop") else 1)
         plan = json.load(open(plans[0]))
         plan["music"] = 5
         bad = os.path.join(self.tmp, "not_base.plan.json")

@@ -16,8 +16,9 @@ static class Synth
     // type, item spawns, points joints nested one level down.
     public static void Base(string outPath, string host = "battlefield", bool rich = false)
     {
-        int groupCount = host == "finaldestination" ? 10 : 7;
-        int moverGroup = host == "finaldestination" ? 3 : 6;
+        var roles = Bake.RolesOf(host);
+        int groupCount = roles.Groups;
+        int moverGroup = roles.Movers;
         var file = new HSDRawFile();
         var groups = new List<SBM_Map_GOBJ>();
         for (int g = 0; g < groupCount; g++)
@@ -40,6 +41,11 @@ static class Synth
                 mats.Add(new HSD_MatAnimJoint { Child = new HSD_MatAnimJoint() });
                 mg.MaterialAnimations = mats;
                 anims.Array = new[] { Kit.EmptyAnimTree(root) };
+                // a collision link, as retail groups with moving parts have (a backdrop host's join drops it)
+                mg.CollisionLinks = new HSDArrayAccessor<SBM_Map_GOBJ_CollisionLink>
+                    { Array = new[] { new SBM_Map_GOBJ_CollisionLink { CollisionIndex = 0, JOBJIndex = 1 },
+                                     new SBM_Map_GOBJ_CollisionLink { CollisionIndex = 0, JOBJIndex = 2 } } };
+                mg.CollisionLinkCount = 2;
             }
             if (g == moverGroup)
             {
@@ -77,6 +83,7 @@ static class Synth
         var mh = new SBM_Map_Head();
         mh.GeneralPoints = new HSDArrayAccessor<SBM_GeneralPoints> { Array = new[] { gpi } };
         mh.ModelGroups = new HSDArrayAccessor<SBM_Map_GOBJ> { Array = groups.ToArray() };
+        if (rich) Bake.FlagLighting(groups.ToArray()); // as retail files are: a backdrop host keeps these meshes
         file.Roots.Add(new HSDRootNode { Name = "map_head", Data = mh });
         file.Roots.Add(new HSDRootNode { Name = "coll_data", Data = new SBM_Coll_Data() });
         var gp = new SBM_GroundParam();
@@ -125,7 +132,7 @@ static class Synth
         var mh = (SBM_Map_Head)f["map_head"].Data;
         var mgs = mh.ModelGroups.Array;
         bool hasAnimMover = plan.GetProperty("movers").EnumerateArray().Any(m => m.GetProperty("anim").GetProperty("type").GetString() != "static");
-        int moverIdx = plan.GetProperty("host").GetString() == "finaldestination" ? 3 : 6;
+        int moverIdx = Bake.RolesOf(plan.GetProperty("host").GetString()!).Movers;
         var mg6 = mgs[moverIdx];
         var links = mg6.CollisionLinks?.Array ?? Array.Empty<SBM_Map_GOBJ_CollisionLink>();
         int moverLinks = plan.GetProperty("movers").EnumerateArray().Sum(m => m.GetProperty("groups").GetArrayLength());

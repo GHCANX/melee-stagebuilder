@@ -30,7 +30,7 @@ FORMAT_VERSION = 1
 MAX_TOTAL = 8 * 1024 * 1024      # bytes, all entries unpacked
 MAX_ENTRIES = 64
 MAX_PREVIEW = (1280, 720)
-HOSTS = ("battlefield", "finaldestination")
+HOSTS = ("battlefield", "finaldestination", "dreamland", "yoshistory", "fountain")  # bake.HOSTS
 # Files a stage must never carry: game data (baked stage files, discs, saves, patches) or code.
 REFUSED_EXT = (".dat", ".iso", ".gcm", ".ciso", ".rvz", ".gci", ".xdelta", ".usd", ".dol", ".rel", ".gct",
                ".exe", ".dll", ".so", ".dylib", ".bat", ".sh", ".ps1", ".py")
