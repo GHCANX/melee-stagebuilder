@@ -368,6 +368,18 @@ static void animate(const SbEdShape* s, uint32_t frame, float pend_angle, float*
         }
         return;
     }
+    if (s->behav_kind == SB_BH_VINE) {
+        /* swung about the middle of its top edge by the angle the engine reached */
+        float ang = pend_angle;
+        if (!(ang == ang) || ang > 3.0f || ang < -3.0f) ang = 0.0f; /* the engine keeps it within 75 degrees either way */
+        float px, py;
+        sb_vine_pivot(*x, *y, s->h, *rot, &px, &py);
+        float c = cosf(ang), sn = sinf(ang), dx = *x - px, dy = *y - py;
+        *x = px + dx * c - dy * sn;
+        *y = py + dx * sn + dy * c;
+        *rot += ang;
+        return;
+    }
     if (s->behav_kind == SB_BH_TOPPLE) {
         /* turned about the bottom corner on the side it falls to */
         float ang = pend_angle;

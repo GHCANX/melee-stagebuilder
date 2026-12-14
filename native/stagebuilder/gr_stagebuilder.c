@@ -150,8 +150,10 @@ int sb_load_table(SbStageState* st, const uint8_t* data, uint32_t len) {
             float a0 = clampf_nan(bs->desc.param_a, -180.0f, 180.0f);
             bs->theta = a0 * (SB_PI / 180.0f);
         }
+        if (bs->desc.kind == SB_BH_VINE) bs->theta = clampf_nan(bs->desc.rot, -SB_VINE_MAX_ANGLE, SB_VINE_MAX_ANGLE);
         bs->owner = SB_PEND_NO_OWNER;
     }
+    memset(st->vine_of, SB_VINE_NONE, sizeof(st->vine_of));
 
     uint32_t obj_base = SB_BEHAV_HEADER_SIZE + (uint32_t)nbh * SB_BEHAV_ENTRY_SIZE;
     uint16_t keep_ob = nob > SB_MAX_OBJECTS ? SB_MAX_OBJECTS : nob;
@@ -1300,6 +1302,175 @@ static void step_portals(SbStageState* st, const SbFighterSnapshot* fighters, ui
         if (st->behaviours[i].desc.kind == SB_BH_PORTAL) portal_pulse(&st->behaviours[i], ops, ctx);
 }
 
+/* ---- Vines (Vine Swing: tools/physics_stages/vine_swing.c in melee-physics-stages) ---- */
+
+typedef struct SbVineGeom {
+    float px, py, len, rot0;
+} SbVineGeom;
+
+static void vine_geom(const SbBehaviourDesc* d, SbVineGeom* g) {
+    g->rot0 = clampf_nan(d->rot, -SB_VINE_MAX_ANGLE, SB_VINE_MAX_ANGLE);
+    g->len = clampf_nan(d->h, SB_VINE_MIN_LENGTH, SB_VINE_MAX_LENGTH);
+    sb_vine_pivot(clampf_nan(d->x, -20000.0f, 20000.0f), clampf_nan(d->y, -20000.0f, 20000.0f), g->len, g->rot0,
+                  &g->px, &g->py);
+}
+
+static void vine_command(const SbHostOps* ops, void* ctx, void* gobj, uint32_t flags, float dx, float dy, float vx,
+                         float vy) {
+    if (!ops || !ops->command_fighter) return;
+    SbFighterCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.flags = flags;
+    cmd.dx = clampf_nan(dx, -1000.0f, 1000.0f);
+    cmd.dy = clampf_nan(dy, -1000.0f, 1000.0f);
+    cmd.vx = clampf_nan(vx, -20.0f, 20.0f);
+    cmd.vy = clampf_nan(vy, -20.0f, 20.0f);
+    cmd.jumps = 1u;
+    ops->command_fighter(ctx, gobj, &cmd);
+}
+
+static bool vine_riding_motion(uint32_t m) {
+    return (m >= SB_MS_FALL && m <= SB_MS_FALL_AERIAL_B) || (m >= SB_MS_ATTACK_AIR_N && m <= SB_MS_ATTACK_AIR_LW);
+}
+
+static void step_vines(SbStageState* st, const SbFighterSnapshot* fighters, uint32_t fighter_count,
+                       const SbHostOps* ops, void* ctx) {
+    uint16_t n = st->behav_count > SB_MAX_BEHAVIOURS ? (uint16_t)SB_MAX_BEHAVIOURS : st->behav_count;
+    bool any = false;
+    for (uint16_t i = 0; i < n; i++) any = any || st->behaviours[i].desc.kind == SB_BH_VINE;
+    if (!any) return;
+    float sn[SB_MAX_BEHAVIOURS], cs[SB_MAX_BEHAVIOURS], sum_r[SB_MAX_BEHAVIOURS], pump[SB_MAX_BEHAVIOURS];
+    uint8_t riders[SB_MAX_BEHAVIOURS];
+    SbVineGeom geo[SB_MAX_BEHAVIOURS];
+    for (uint16_t k = 0; k < n; k++) {
+        SbBehaviourState* v = &st->behaviours[k];
+        sum_r[k] = pump[k] = 0.0f;
+        riders[k] = 0u;
+        if (v->desc.kind != SB_BH_VINE) continue;
+        vine_geom(&v->desc, &geo[k]);
+        v->theta = clampf_nan(v->theta, -SB_VINE_MAX_ANGLE, SB_VINE_MAX_ANGLE);
+        v->omega = clampf_nan(v->omega, -1.0f, 1.0f);
+        sn[k] = sinf(v->theta);
+        cs[k] = cosf(v->theta);
+    }
+    uint16_t seen = 0u;
+    for (uint32_t f = 0; f < fighter_count; f++) {
+        const SbFighterSnapshot* ft = &fighters[f];
+        uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+        seen |= (uint16_t)(1u << slot);
+        uint32_t mid = ft->motion;
+        float x = clampf_nan(ft->x, -20000.0f, 20000.0f), y = clampf_nan(ft->y, -20000.0f, 20000.0f);
+        if (st->vine_cd[slot]) st->vine_cd[slot]--;
+        if (st->vine_atk_cd[slot]) st->vine_atk_cd[slot]--;
+        uint8_t k = st->vine_of[slot];
+        if (k >= n || st->behaviours[k].desc.kind != SB_BH_VINE) k = st->vine_of[slot] = SB_VINE_NONE;
+
+        if (k != SB_VINE_NONE) {
+            SbBehaviourState* v = &st->behaviours[k];
+            float r = clampf_nan(st->vine_r[slot], 0.0f, geo[k].len);
+            float vt = r * v->omega, tx = vt * cs[k], ty = vt * sn[k];
+            if (mid == SB_MS_ESCAPE_AIR) { /* shield again: stay on */
+                vine_command(ops, ctx, ft->gobj, SB_FC_FALL, 0.0f, 0.0f, 0.0f, 0.0f);
+                mid = SB_MS_FALL;
+            }
+            float sy = clampf_nan(ft->stick_y, -1.0f, 1.0f);
+            bool jump = mid == SB_MS_JUMP_AERIAL_F || mid == SB_MS_JUMP_AERIAL_B ||
+                        (mid >= SB_MS_CHAR_SPECIFIC && ((ft->held & (SB_PAD_X | SB_PAD_Y)) || sy > SB_VINE_UP));
+            if (!vine_riding_motion(mid) || ft->busy || ft->damaged) {
+                /* off: a jump keeps most of the swing and gives the double jump back */
+                if (jump && !ft->grounded && !ft->busy && !ft->damaged)
+                    vine_command(ops, ctx, ft->gobj, SB_FC_ADDVEL | SB_FC_JUMPS, 0.0f, 0.0f, tx * SB_VINE_JUMP_KEEP,
+                                 ty * SB_VINE_JUMP_KEEP + SB_VINE_JUMP_BOOST);
+                st->vine_of[slot] = SB_VINE_NONE;
+                st->vine_cd[slot] = SB_VINE_REGRAB_CD;
+                continue;
+            }
+            if (sy < -SB_VINE_DOWN && !(ft->held & SB_PAD_A) && mid >= SB_MS_FALL && mid <= SB_MS_FALL_AERIAL_B) {
+                vine_command(ops, ctx, ft->gobj, SB_FC_VEL, 0.0f, 0.0f, tx, ty); /* stick down: drop with the swing */
+                st->vine_of[slot] = SB_VINE_NONE;
+                st->vine_cd[slot] = SB_VINE_REGRAB_CD;
+                continue;
+            }
+            float hx = geo[k].px + r * sn[k], hy = geo[k].py - r * cs[k] - st->vine_hand[slot];
+            vine_command(ops, ctx, ft->gobj, SB_FC_SHIFT | SB_FC_VEL, hx - x, hy - y, tx, ty);
+            sum_r[k] += r;
+            riders[k]++;
+            pump[k] += clampf_nan(ft->stick_x, -1.0f, 1.0f) * SB_VINE_PUMP;
+        } else if (!st->vine_cd[slot] && !ft->grounded && !ft->busy && !ft->state_owns_pos &&
+                   (mid == SB_MS_ESCAPE_AIR ||
+                    (mid >= SB_MS_JUMP_F && mid <= SB_MS_DAMAGE_FALL && (ft->held & (SB_PAD_L | SB_PAD_R))))) {
+            float hand = clampf_nan(2.0f * (ft->mid_y - ft->y), 0.0f, 60.0f); /* the ECB's top, above the feet */
+            float hx = x, hy = y + hand;
+            for (uint16_t v = 0; v < n; v++) {
+                if (st->behaviours[v].desc.kind != SB_BH_VINE) continue;
+                const SbVineGeom* g = &geo[v];
+                float rmin = SB_VINE_R_MIN < g->len * 0.5f ? SB_VINE_R_MIN : g->len * 0.5f;
+                float ax = g->px + rmin * sn[v], ay = g->py - rmin * cs[v];
+                float bx = g->px + g->len * sn[v], by = g->py - g->len * cs[v];
+                float cx, cy;
+                if (seg_dist2(hx, hy, ax, ay, bx, by, &cx, &cy) > SB_VINE_GRAB_R * SB_VINE_GRAB_R) continue;
+                float dx = cx - g->px, dy = cy - g->py, r = sqrtf(dx * dx + dy * dy);
+                if (r < rmin) r = rmin;
+                if (r > g->len) r = g->len;
+                float w = (clampf_nan(ft->vel_x, -50.0f, 50.0f) * cs[v] + clampf_nan(ft->vel_y, -50.0f, 50.0f) * sn[v]) / r;
+                bool others = false;
+                for (uint32_t j = 0; j < SB_PEND_SLOTS; j++) others = others || st->vine_of[j] == v;
+                SbBehaviourState* vs = &st->behaviours[v];
+                vs->omega = others ? (vs->omega + w) * 0.5f : w;
+                st->vine_of[slot] = (uint8_t)v;
+                st->vine_r[slot] = r;
+                st->vine_hand[slot] = hand;
+                vine_command(ops, ctx, ft->gobj, SB_FC_FALL | SB_FC_SHIFT | SB_FC_VEL | SB_FC_JUMPS,
+                             g->px + r * sn[v] - x, g->py - r * cs[v] - hand - y, 0.0f, 0.0f);
+                break;
+            }
+        }
+
+        /* Attacks push vines (not the one this fighter holds). */
+        if (st->vine_atk_cd[slot]) continue;
+        uint8_t nh = ft->hitbox_count > SB_MAX_HITBOXES ? (uint8_t)SB_MAX_HITBOXES : ft->hitbox_count;
+        for (uint8_t h = 0; h < nh; h++) {
+            const SbHitboxSnapshot* hb = &ft->hitboxes[h];
+            float rr = clampf_nan(hb->radius, 0.0f, 200.0f) + SB_VINE_THICK;
+            float hx = clampf_nan(hb->x, -20000.0f, 20000.0f), hy = clampf_nan(hb->y, -20000.0f, 20000.0f);
+            int hit = -1;
+            for (uint16_t v = 0; v < n && hit < 0; v++) {
+                if (st->behaviours[v].desc.kind != SB_BH_VINE || v == st->vine_of[slot]) continue;
+                const SbVineGeom* g = &geo[v];
+                float cx, cy;
+                if (seg_dist2(hx, hy, g->px, g->py, g->px + g->len * sn[v], g->py - g->len * cs[v], &cx, &cy) <= rr * rr)
+                    hit = v;
+            }
+            if (hit < 0) continue;
+            float s = (clampf_nan(hb->damage, 0.0f, 999.0f) + clampf_nan((float)hb->bkb, 0.0f, 999.0f) * SB_PEND_BKB_SCALE
+                       + clampf_nan((float)hb->kbg, 0.0f, 999.0f) * SB_PEND_KBG_SCALE) * SB_VINE_ATK_K;
+            st->behaviours[hit].omega += ft->facing < 0.0f ? -s : s;
+            if (ops && ops->attacker_hit) ops->attacker_hit(ctx, ft->gobj, hb->index, 0);
+            st->vine_atk_cd[slot] = SB_VINE_ATK_CD;
+            break;
+        }
+    }
+    for (uint32_t i = 0; i < SB_PEND_SLOTS; i++) if (!(seen & (1u << i))) st->vine_of[i] = SB_VINE_NONE; /* gone */
+
+    for (uint16_t k = 0; k < n; k++) {
+        SbBehaviourState* v = &st->behaviours[k];
+        if (v->desc.kind != SB_BH_VINE) continue;
+        float reff = riders[k] ? sum_r[k] / (float)riders[k] : geo[k].len * SB_VINE_EMPTY_K;
+        if (reff < 1.0f) reff = 1.0f;
+        float om = v->omega + (pump[k] - SB_VINE_G * sn[k]) / reff;
+        om *= riders[k] ? SB_VINE_DAMP_RIDDEN : SB_VINE_DAMP_EMPTY;
+        float wmax = SB_VINE_MAX_V / reff;
+        om = clampf_nan(om, -wmax, wmax);
+        float th = v->theta + om;
+        if (th > SB_VINE_MAX_ANGLE) { th = SB_VINE_MAX_ANGLE; om = 0.0f; }
+        if (th < -SB_VINE_MAX_ANGLE) { th = -SB_VINE_MAX_ANGLE; om = 0.0f; }
+        v->theta = th;
+        v->omega = om;
+        if (ops && ops->set_joint_rotation && v->desc.jobj_idx != SB_NO_INDEX)
+            ops->set_joint_rotation(ctx, v->desc.jobj_idx, geo[k].px, geo[k].py, th - geo[k].rot0);
+    }
+}
+
 static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters, uint32_t fighter_count,
                             const SbHostOps* ops, void* ctx) {
     uint8_t stood[SB_MAX_BEHAVIOURS]; /* fighters standing on each */
@@ -1336,6 +1507,7 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
     /* 2. Ledges and downward hits wear worn crumbles. */
     wear_from_fighters(st, fighters, fighter_count);
     step_portals(st, fighters, fighter_count, ops, ctx);
+    step_vines(st, fighters, fighter_count, ops, ctx);
 
     uint32_t cams = 0; /* pendulum cameras handed out */
     /* 3. Crumble & breakable timers, shake/fall offsets, and fighter-safe regrow; pendulums. */

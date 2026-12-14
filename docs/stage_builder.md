@@ -506,6 +506,30 @@ with the same speed, and a blue portal off each side, mirrored, so a fighter lau
 the other still flying outward and can be KO'd off the far side. The portals are octagons, not circles: a round fill
 costs 28 triangle slots, an octagon 12.
 
+### Vine
+
+A `vine` shape (`{"type": "vine"}`) is one of Vine Swing's vines (melee-physics-stages
+`tools/physics_stages/vine_swing.c`, `VineSwing.cs`), run by `gr_stagebuilder.c` (`step_vines`) and drawn by the
+live pool, which swings it about the middle of its top edge (`sb_vine_pivot`). It is as long as the shape is tall,
+starts at the angle it is drawn at (within 75°), and swings as a pendulum under 0.12 units/frame² of gravity:
+
+- **grab**: an airborne fighter holding L or R while jumping or falling, or air dodging, whose hand (the top of its
+  ECB, from the snapshot's `mid_y`) comes within 9 units of the vine (no closer than 16 to the pivot) grabs it there.
+  It is put in Fall with one jump used, and the vine takes on its speed (averaged with anyone already on it).
+- **riding**: every frame the rider is moved so its hand is on its grip, with the swing's speed and no knockback, and
+  its stick pumps the swing (0.035 a frame at full tilt). The swing is damped (0.997 ridden, 0.985 empty), limited
+  to 4.2 units a frame at the grip and to 75° either way. Shielding again keeps it on.
+- **letting go**: a jump (the double jump, or a character's own jump with X, Y or stick up) adds 0.8 of the swing's
+  speed plus 0.6 up and gives the double jump back; stick down (not a down-air) drops with the swing; a hit, a grab
+  or anything but falling or an aerial lets go. It can't grab again for 20 frames.
+- **attacks** that touch a vine (other than the one held) push it the way the attacker faces, by strength × 0.0016,
+  with the hitbox's sound and no hitlag.
+
+The snapshot carries the fighter's motion id and held buttons for this (`motion`, `held`), and the host's
+`command_fighter` gained `SB_FC_ADDVEL` (add to its own speed). `examples/vine_swing.json` is Vine Swing: two jungle
+cliffs over a pit with a stone island in the middle, a soft platform over each cliff, and four vines (78, 66, 66 and
+78 long) hanging from a branch at y = 112.
+
 ### Rope bridge
 
 A `bridge` shape (`{"type": "bridge", "chain"}`) is one plank of Rope Bridge (melee-physics-stages

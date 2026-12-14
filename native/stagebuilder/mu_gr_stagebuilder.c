@@ -969,6 +969,11 @@ static void host_command_fighter(void* ctx, void* fighter_gobj, const SbFighterC
         fp->x8c_kb_vel.x = m[0] * kx + m[1] * ky;
         fp->x8c_kb_vel.y = m[2] * kx + m[3] * ky;
     }
+    if (f & SB_FC_ADDVEL) {
+        float vx = cmd->vx == cmd->vx ? cmd->vx : 0.0f, vy = cmd->vy == cmd->vy ? cmd->vy : 0.0f;
+        fp->self_vel.x += vx < -20.0f ? -20.0f : vx > 20.0f ? 20.0f : vx;
+        fp->self_vel.y += vy < -20.0f ? -20.0f : vy > 20.0f ? 20.0f : vy;
+    }
     if ((f & SB_FC_REFRESH) && fp->ground_or_air == GA_Air && fp->motion_id >= ftCo_MS_FallSpecial &&
         fp->motion_id <= ftCo_MS_FallSpecialB) {
         /* helpless after an up-B: Fall, so it can act again; Fall's entry clamps its drift, so its own speed and
@@ -1695,6 +1700,8 @@ static void sb_proc(HSD_GObj* gobj) {
         sn->stick_x = fp->input.lstick[0].x;
         sn->stick_y = fp->input.lstick[0].y;
         sn->percent = fp->dmg.x1830_percent;
+        sn->motion = (uint16_t)(fp->motion_id >= 0 && fp->motion_id < 0xFFFF ? fp->motion_id : 0xFFFF);
+        sn->held = (uint32_t)fp->input.held_buttons[0];
         sn->shield = fp->x221B_b0 && fp->shield_hit.bone;
         sn->shield_x = sn->shield_y = sn->shield_r = 0.0f;
         if (sn->shield) {

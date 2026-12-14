@@ -38,6 +38,8 @@
  *   - Loop shapes: travel a rectangle at a steady speed (Randall's path; Rope Bridge's cloud).
  *   - Portal shapes: a fighter crossing one's mouth comes out of its pair, with its speed and knockback turned to
  *     match (Portal Gap).
+ *   - Vine shapes: hang and swing as pendulums that fighters grab by shielding in the air, ride, pump and jump off
+ *     (Vine Swing).
  *   - Topple shapes: pillars that hits damage until they tip over about their foot into a bridge, sweeping fighters
  *     off, then swing back up (Topple Towers).
  *   - Pendulum shapes: a rigid pendulum that attacks push around and that hits fighters once it moves fast
@@ -247,6 +249,49 @@
 #define SB_PORTAL_SFX             0x6F
 #define SB_PORTAL_MAX_JUMP        1000.0f /* a pair further apart than this either way sends nobody (the host's limit) */
 
+/* Vine, Vine Swing's vines (melee-physics-stages tools/physics_stages/vine_swing.c, VineSwing.cs). A vine shape hangs
+ * from the middle of its top edge (its pivot) and is as long as it is tall; it swings as a pendulum. Holding shield in
+ * the air (L or R held while jumping or falling, or an air dodge) with a hand near it grabs it: the fighter hangs from
+ * where it caught it and swings, pumping with the stick, and lets go with the swing's speed by jumping (keeping most
+ * of the swing, its double jump back) or pressing down, or when hit. Attacks that touch a vine push it. Common motion
+ * ids (ftCommon/forward.h) the vine reads from SbFighterSnapshot.motion: */
+#define SB_MS_JUMP_F              0x19u
+#define SB_MS_JUMP_AERIAL_F       0x1Bu
+#define SB_MS_JUMP_AERIAL_B       0x1Cu
+#define SB_MS_FALL                0x1Du
+#define SB_MS_FALL_AERIAL_B       0x22u
+#define SB_MS_DAMAGE_FALL         0x26u
+#define SB_MS_ATTACK_AIR_N        0x41u
+#define SB_MS_ATTACK_AIR_LW       0x45u
+#define SB_MS_ESCAPE_AIR          0xECu
+#define SB_MS_CHAR_SPECIFIC       0x155u  /* the first character-specific motion (Kirby's and Jigglypuff's extra jumps) */
+#define SB_VINE_NONE              0xFFu
+#define SB_VINE_G                 0.12f   /* gravity along the swing */
+#define SB_VINE_DAMP_RIDDEN       0.997f
+#define SB_VINE_DAMP_EMPTY        0.985f
+#define SB_VINE_PUMP              0.035f  /* tangential acceleration at full stick */
+#define SB_VINE_MAX_V             4.2f
+#define SB_VINE_MAX_ANGLE         (75.0f * 3.14159265f / 180.0f)
+#define SB_VINE_GRAB_R            9.0f    /* the hand this near the vine grabs it, */
+#define SB_VINE_R_MIN             16.0f   /* no closer to the pivot than this (half a short vine) */
+#define SB_VINE_THICK             2.0f    /* hits within their radius + this push it */
+#define SB_VINE_ATK_K             0.0016f /* radians per frame per point of strength */
+#define SB_VINE_DOWN              0.6f    /* stick down past this lets go */
+#define SB_VINE_UP                0.7f    /* stick up past this counts as a jump */
+#define SB_VINE_JUMP_KEEP         0.8f    /* share of the swing a jump off keeps */
+#define SB_VINE_JUMP_BOOST        0.6f
+#define SB_VINE_EMPTY_K           0.67f   /* an empty vine swings as a pendulum this share of its length */
+#define SB_VINE_REGRAB_CD         20u
+#define SB_VINE_ATK_CD            15u
+#define SB_VINE_MIN_LENGTH        4.0f
+#define SB_VINE_MAX_LENGTH        400.0f
+
+/* A vine's pivot: the middle of its top edge (x, y its centre, h its length, rot its drawn angle in radians). */
+static inline void sb_vine_pivot(float x, float y, float h, float rot, float* px, float* py) {
+    *px = x - 0.5f * h * sinf(rot);
+    *py = y + 0.5f * h * cosf(rot);
+}
+
 /* A counter's value (SbHostOps.set_counter): 0 none; else tenths of a second ("2.0" .. "0.1") in the yellow of a worn
  * crumble, or with SB_COUNTER_WHOLE a whole number 1..99; SB_COUNTER_WHITE and SB_COUNTER_AMBER pick its colour. */
 #define SB_COUNTER_VALUE          0x03FFu
@@ -273,7 +318,8 @@ typedef enum SbBehaviourKind {
     SB_BH_LOOP      = 12, /* drawn by the live pool along its path (a looping animation, like move) */
     SB_BH_TOPPLE    = 13,
     SB_BH_PORTAL    = 14,
-    SB_BH_COUNT     = 15,
+    SB_BH_VINE      = 15,
+    SB_BH_COUNT     = 16,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {
@@ -394,6 +440,13 @@ typedef struct SbStageState {
     float    portal_lx[SB_PEND_SLOTS], portal_ly[SB_PEND_SLOTS];
     uint8_t  portal_seen[SB_PEND_SLOTS];
     uint8_t  portal_cd[SB_PEND_SLOTS];
+    /* Vines: per fighter slot, the vine it holds (SB_VINE_NONE: none), the frames until it can grab one again and
+     * until its attacks push one again, its grip's distance from the pivot and its hand's height above its feet. */
+    uint8_t  vine_of[SB_PEND_SLOTS];
+    uint8_t  vine_cd[SB_PEND_SLOTS];
+    uint8_t  vine_atk_cd[SB_PEND_SLOTS];
+    float    vine_r[SB_PEND_SLOTS];
+    float    vine_hand[SB_PEND_SLOTS];
 } SbStageState;
 
 typedef struct SbHitboxSnapshot {
@@ -432,6 +485,9 @@ typedef struct SbFighterSnapshot {
     uint32_t pressed;     /* buttons pressed this frame (the game's HSD_Pad bits) */
     float    stick_x, stick_y; /* control stick, -1..1 */
     float    percent;
+    /* Appended. */
+    uint16_t motion;      /* its motion state id (SB_MS_*) */
+    uint32_t held;        /* buttons held (the game's HSD_Pad bits) */
 } SbFighterSnapshot;
 
 /* What a stage does to a fighter (SbHostOps.command_fighter); flags says which fields apply, in this order. */
@@ -444,6 +500,7 @@ typedef struct SbFighterSnapshot {
 #define SB_FC_TURN    0x40u /* its own speed and its knockback (x, y) times the matrix turn (x' = t0 x + t1 y,
                              * y' = t2 x + t3 y; portals) */
 #define SB_FC_REFRESH 0x80u /* if helpless (FallSpecial), put it in Fall, keeping its own speed and knockback exactly */
+#define SB_FC_ADDVEL  0x100u /* add vx, vy to its own speed (after the rest; a jump off a vine) */
 #define SB_PAD_A      0x0100u /* HSD_Pad bits the stages read */
 #define SB_PAD_B      0x0200u
 #define SB_PAD_X      0x0400u
@@ -493,7 +550,8 @@ typedef struct SbHostOps {
     void  (*update_title_card)(void* ctx, const char* name, uint8_t alpha, bool visible);
     /* Pendulum: turn the shape about its pivot (px, py) by theta radians (counter-clockwise). */
     void  (*set_joint_rotation)(void* ctx, uint16_t jobj_idx, float px, float py, float theta);
-    /* A fighter's hitbox hit a stage object: hitlag for it (as for a hit on an item) and the hitbox's hit sound. */
+    /* A fighter's hitbox hit a stage object: hitlag for it (as for a hit on an item; lag_damage 0: none) and the
+     * hitbox's hit sound. */
     void  (*attacker_hit)(void* ctx, void* fighter_gobj, uint8_t hitbox, int32_t lag_damage);
     /* A stage object hit a raised shield at (x, y): shield damage, pushback away from push_dir (-1 or +1). */
     void  (*shield_hit)(void* ctx, void* fighter_gobj, int32_t damage, float push_dir, float x, float y);

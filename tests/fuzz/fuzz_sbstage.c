@@ -77,7 +77,7 @@ static void hop_rot(void* c, uint16_t j, float px, float py, float th) {
 }
 static void hop_attacker(void* c, void* f, uint8_t h, int32_t lag) {
     (void)c; (void)f;
-    if (h >= SB_MAX_HITBOXES || lag < 1 || lag > 10000) { fprintf(stderr, "attacker hit %u %d\n", h, lag); abort(); }
+    if (h >= SB_MAX_HITBOXES || lag < 0 || lag > 10000) { fprintf(stderr, "attacker hit %u %d\n", h, lag); abort(); }
 }
 static void hop_shield(void* c, void* f, int32_t dmg, float dir, float x, float y) {
     (void)c; (void)f; float v[3] = { dir, x, y }; need_finite("shield", 3, v);
@@ -145,7 +145,7 @@ static void hop_command(void* c, void* f, const SbFighterCommand* cmd) {
     need_finite("command", 10, v);
     for (int i = 0; i < 4; i++)
         if (fabsf(cmd->turn[i]) > 1.001f) { fprintf(stderr, "turn %f\n", cmd->turn[i]); abort(); }
-    if (!f || cmd->flags > 0xFFu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
+    if (!f || cmd->flags > 0x1FFu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
         fabsf(cmd->vy) > 50.0f || cmd->scale < 0.0f || cmd->scale > 1.0f) {
         fprintf(stderr, "command %x %f %f %f %f %f\n", cmd->flags, cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->scale);
         abort();
@@ -242,6 +242,8 @@ static const char k_rich[] =
     "   \"behaviour\": {\"type\": \"portal\", \"pair\": 1}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"deco\", \"texture\": \"water\", \"x\": 20, \"y\": 30, \"w\": 44, \"h\": 44, \"rot\": 90,\n"
     "   \"behaviour\": {\"type\": \"portal\", \"pair\": 1, \"mirror\": true}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"deco\", \"texture\": \"grass\", \"x\": 12, \"y\": 60, \"w\": 2, \"h\": 66, \"rot\": 20,\n"
+    "   \"behaviour\": {\"type\": \"vine\"}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"
@@ -429,6 +431,11 @@ int main(int argc, char** argv) {
                 ft[1].busy = (f % 17) == 0;
                 ft[1].damaged = (f % 23) == 0;
                 ft[0].mid_y = ft[0].y;
+                /* vines: shield held while jumping or falling (grab), riding, jumping off */
+                ft[1].motion = (uint16_t)((f & 3) == 0 ? 0x19u : (f & 3) == 1 ? 0x1Du : (f & 3) == 2 ? 0x1Bu : 0x155u);
+                ft[1].held = (f & 1) ? 0x40u : 0x400u;
+                ft[1].stick_x = (f & 8) ? 1.0f : -1.0f;
+                ft[1].stick_y = (f % 11) == 0 ? -1.0f : 0.0f;
                 sb_step_frame(&st, ft, 2, &k_host, NULL);
                 if (sb_pendulum_contact(&st, (uint8_t)(f % 12), 3, false, f & 1 ? 1.0f : -1.0f, &cap, 1, &hit) &&
                     (hit.damage < 0 || hit.damage > 10000 || hit.angle < 0 || hit.angle >= 361 || hit.kbg < 0 ||

@@ -32,6 +32,7 @@ SB_BH_BRIDGE = 10
 SB_BH_CANNON = 11
 SB_BH_TOPPLE = 13
 SB_BH_PORTAL = 14
+SB_BH_VINE = 15
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -121,6 +122,8 @@ class SbFighterSnapshot(ctypes.Structure):
         ("stick_x", ctypes.c_float),
         ("stick_y", ctypes.c_float),
         ("percent", ctypes.c_float),
+        ("motion", ctypes.c_uint16),
+        ("held", ctypes.c_uint32),
     ]
 
 
@@ -2508,6 +2511,130 @@ class NativeModuleTests(unittest.TestCase):
 
         self.lib.sb_editor_set_active(ed, False) if hasattr(self.lib, "sb_editor_set_active") else None
         self.assertNotEqual(turned(0), turned(10))  # its fill turns with the frame
+
+    VINE = (SB_BH_VINE, 0, 0x8000, 0x8000, 0, 0.0, 79.0, 2.0, 66.0, 0.0, 0.0, 0.0)  # hangs from (0, 112), 66 long
+
+    def _vine_run(self, entries, script, frames=60):
+        state = ctypes.create_string_buffer(32768)
+        blob = pack_sbb2("Vines", entries, [], title_card=False)
+        self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), len(entries))
+        log, frame = [], [0]
+
+        def command(_c, g, cmd):
+            c = cmd.contents
+            log.append((frame[0], "cmd", g, c.flags, round(c.dx, 3), round(c.dy, 3), round(c.vx, 4), round(c.vy, 4)))
+
+        ops = SbHostOps(set_joint_rotation=SbHostOps._fields_[9][1](
+                            lambda _c, j, px, py, th: log.append((frame[0], "rot", j, round(px, 3), round(py, 3), th))),
+                        attacker_hit=SbHostOps._fields_[10][1](lambda _c, f, h, lag: log.append((frame[0], "atk", f, lag))),
+                        command_fighter=SbHostOps._fields_[19][1](command))
+        for f in range(1, frames + 1):
+            frame[0] = f
+            fts = script(f)
+            arr = (SbFighterSnapshot * max(1, len(fts)))(*fts)
+            self.lib.sb_step_frame(state, arr, len(fts), ctypes.byref(ops), None)
+        return log
+
+    def test_vine_physics(self):
+        """Vine Swing's vines: shield held in the air with a hand near a vine grabs it where the hand is (Fall, moved
+        so the hand is on the vine, jumps back to one); the rider is held on the swinging vine with its swing speed
+        each frame and pumps it with the stick; a jump off adds most of the swing and a boost, stick down drops with
+        the swing, a hit lets go; it can't grab again for 20 frames. Attacks push a vine, and an empty vine swings
+        back toward hanging."""
+        FALL, SHIFT, VEL, JUMPS, ADDVEL = 0x01, 0x02, 0x04, 0x10, 0x100
+        L, X = 0x40, 0x400
+        MS_JUMPF, MS_JUMPAERIALF, MS_FALL = 0x19, 0x1B, 0x1D
+        pos = {"x": 3.0, "y": 50.0}
+
+        def rider(f, motion=MS_FALL, **kw):
+            base = dict(gobj=7, x=pos["x"], y=pos["y"], mid_y=pos["y"] + 8.0, grounded=False, slot=0, motion=motion,
+                        vel_x=2.0, facing=1.0)
+            base.update(kw)
+            return SbFighterSnapshot(**base)
+
+        log = self._vine_run([self.VINE], lambda f: [rider(f, MS_JUMPF if f == 1 else MS_FALL, held=L if f == 1 else 0,
+                                                            stick_x=1.0 if f > 1 else 0.0)], frames=40)
+        cmds = [e for e in log if e[1] == "cmd"]
+        self.assertEqual(cmds[0][:6], (1, "cmd", 7, FALL | SHIFT | VEL | JUMPS, -3.0, 0.0))  # its hand to the vine
+        self.assertTrue(all(c[3] == SHIFT | VEL for c in cmds[1:]))
+        thetas = [e[5] for e in log if e[1] == "rot"]
+        self.assertGreater(thetas[5], 0.0)  # swung right by its speed and the stick
+        self.assertGreater(thetas[-1], thetas[5])
+        self.assertTrue(all(abs(t) <= math.radians(75) + 1e-6 for t in thetas))
+        # Held on the vine: its hand at the grip, 46 from the pivot, at the angle reached last frame
+        t9 = thetas[8]
+        c10 = [c for c in cmds if c[0] == 10][0]
+        self.assertAlmostEqual(pos["x"] + c10[4], 46.0 * math.sin(t9), places=2)
+        self.assertAlmostEqual(pos["y"] + c10[5], 112.0 - 46.0 * math.cos(t9) - 16.0, places=2)
+
+        # A jump off keeps most of the swing, with a boost and the double jump back; no regrab for 20 frames
+        log = self._vine_run([self.VINE], lambda f: [rider(f, MS_JUMPF if f == 1 else MS_JUMPAERIALF if f == 6 else MS_FALL,
+                                                            held=L)], frames=30)
+        off = [e for e in log if e[1] == "cmd" and e[0] == 6][0]
+        self.assertEqual(off[3], ADDVEL | JUMPS)
+        self.assertGreater(off[6], 0.0)
+        self.assertGreater(off[7], 0.5)
+        regrab = [e[0] for e in log if e[1] == "cmd" and e[3] & FALL]
+        self.assertEqual(regrab[0], 1)
+        self.assertTrue(all(f >= 26 for f in regrab[1:]))  # held L in Fall all along: not back for 20 frames
+        # Stick down drops with the swing; a hit lets go with no command
+        log = self._vine_run([self.VINE], lambda f: [rider(f, MS_JUMPF if f == 1 else MS_FALL, held=L if f == 1 else 0,
+                                                            stick_y=-1.0 if f == 4 else 0.0)], frames=5)
+        self.assertEqual([e[3] for e in log if e[1] == "cmd" and e[0] == 4], [VEL])
+        self.assertFalse([e for e in log if e[1] == "cmd" and e[0] == 5])
+        log = self._vine_run([self.VINE], lambda f: [rider(f, MS_JUMPF if f == 1 else MS_FALL, held=L if f == 1 else 0,
+                                                            damaged=f == 4)], frames=5)
+        self.assertFalse([e for e in log if e[1] == "cmd" and e[0] >= 4])
+        # Nobody grabs on the ground, without shield, or out of reach
+        for kw in (dict(grounded=True, held=L), dict(held=0), dict(x=20.0, held=L)):
+            log = self._vine_run([self.VINE], lambda f: [rider(f, MS_JUMPF, **kw)], frames=3)
+            self.assertFalse([e for e in log if e[1] == "cmd"])
+
+        # An attack pushes it the way the attacker faces, with the hit sound (no hitlag)
+        atk = SbFighterSnapshot(gobj=9, x=-10.0, y=60.0, grounded=False, slot=2, facing=-1.0, hitbox_count=1)
+        atk.hitboxes[0] = SbHitboxSnapshot(x=1.0, y=70.0, radius=3.0, damage=12.0, angle=40, kbg=60, bkb=30, index=1)
+        log = self._vine_run([self.VINE], lambda f: [atk] if f == 1 else [], frames=3)
+        self.assertEqual([e for e in log if e[1] == "atk"], [(1, "atk", 9, 0)])
+        self.assertLess([e[5] for e in log if e[1] == "rot"][0], 0.0)
+        # Drawn swung out, an empty vine swings back through hanging
+        out = (SB_BH_VINE, 0, 0x8000, 0x8000, 0, 16.5, 83.42, 2.0, 66.0, math.radians(30), 0.0, 0.0)
+        log = self._vine_run([out], lambda f: [], frames=60)
+        rots = [e for e in log if e[1] == "rot"]
+        self.assertAlmostEqual(rots[0][3], 0.0, places=1)  # its pivot: the top of the drawn vine
+        self.assertAlmostEqual(rots[0][4], 112.0, places=1)
+        self.assertLess(min(e[5] for e in rots), -math.radians(30) + 0.05)  # relative to as drawn: back past hanging
+
+    def test_vine_hostile_values_and_editor(self):
+        """Hostile vine values keep every command finite and within the host's limits, and a vine saves and loads, is
+        in the SBB2 table and round-trips through stagedoc."""
+        for v in (float("nan"), 1e30, -1e30):
+            bad = (SB_BH_VINE, 0xFF, 0x8000, 0x8000, 0xFFFF, v, v, v, v, v, v, v)
+            log = self._vine_run([bad, self.VINE], lambda f: [SbFighterSnapshot(
+                gobj=1, x=float("nan") if f & 1 else 1.0, y=60.0, mid_y=v, vel_x=v, vel_y=v, stick_x=v, stick_y=v,
+                slot=200, motion=0x19 if f < 3 else 0x1D, held=0xFFFFFFFF)], frames=30)
+            for e in log:
+                if e[1] == "cmd":
+                    self.assertTrue(all(math.isfinite(x) for x in e[4:8]))
+                    self.assertTrue(abs(e[4]) <= 1000 and abs(e[5]) <= 1000 and abs(e[6]) <= 20 and abs(e[7]) <= 20)
+                if e[1] == "rot":
+                    self.assertTrue(math.isfinite(e[5]))
+        doc = {"name": "Vines", "shapes": [
+            {"kind": "box", "solidity": "deco", "texture": "grass", "x": -16, "y": 79, "w": 2, "h": 66,
+             "behaviour": {"type": "vine"}}]}
+        path = os.path.join(self.tmp, "vines.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "vines_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["shapes"][0]["behaviour"], {"type": "vine"})
+        sbb = ctypes.create_string_buffer(4096)
+        self.assertGreater(self.lib.sb_editor_build_sbb2(ed, sbb, 4096), 0)
+        self.assertEqual(struct.unpack_from(">B", sbb.raw, 36)[0], SB_BH_VINE)
+        self.assertEqual(stagedoc.unpack(stagedoc.pack(saved))["shapes"][0]["behaviour"], {"type": "vine"})
 
     def test_rope_bridge_planks_stretch(self):
         """Each plank is stretched between its two nodes (scale = their distance over the drawn one): 1 at rest, and a
