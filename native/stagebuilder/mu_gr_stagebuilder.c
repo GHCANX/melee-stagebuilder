@@ -1379,7 +1379,7 @@ static void sb_proc(HSD_GObj* gobj) {
     if (!rc) return;
     /* A host whose code does not re-sync the mover gobj's collision each frame: the pool's lines follow its joints
      * through this call instead, as Battlefield's gobj 6 does it (grBattle_GObj6_Callback2). */
-    if (rc->sync_mover && rc->mover_gobj) Ground_801C2FE0((Ground_GObj*)rc->mover_gobj);
+    if (rc->sync_mover && rc->mover_gobj) Ground_UpdateMapColl((Ground_GObj*)rc->mover_gobj);
     if (!rc->pool_synced) sb_pool_sync(rc); /* shapes loaded from ingame_stage.json show from the first frame */
     if (!rc->play) {
         /* Stage testing has no use for the match clock, and it sits over the editor's menu: keep it hidden
@@ -1658,7 +1658,7 @@ static void sb_attach_common(int mover_map_id, int host, unsigned flags, bool al
     }
     if (rc->mover_gobj && (flags & SB_ATTACH_BIND)) {
         /* A host whose code never binds this gobj's collision links: bind them here (as Ground_JObjInline1). */
-        Ground_801C2ED0(GET_JOBJ(rc->mover_gobj), mover_map_id);
+        Ground_InitMapColl(GET_JOBJ(rc->mover_gobj), mover_map_id);
     }
     if (rc->mover_gobj) {
         /* hsdtool ends map gobj 6/3 with [box slots][triangle slots][cursor][palette][info]; the info joint's
