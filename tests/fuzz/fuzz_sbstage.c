@@ -173,7 +173,7 @@ static const char k_rich[] =
     "  {\"kind\": \"wedge\", \"solidity\": \"platform\", \"texture\": \"ice\", \"x\": 40, \"y\": 20, \"w\": 30, \"h\": 12, \"rot\": 15, \"depth\": 40, \"mirror\": true,\n"
     "   \"behaviour\": {\"type\": \"move\", \"period\": 240, \"dx\": 30, \"dy\": -12}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": -40, \"y\": 30, \"w\": 20, \"h\": 20,\n"
-    "   \"behaviour\": {\"type\": \"spin\", \"period\": 360, \"clockwise\": true}},\n"
+    "   \"behaviour\": {\"type\": \"spin\", \"period\": 360, \"clockwise\": true, \"pivot\": [-20, 300]}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"above\", \"texture\": \"wood\", \"x\": 0, \"y\": 50, \"w\": 40, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"bounce\", \"power\": 3.5}},\n"
     "  {\"kind\": \"box\", \"solidity\": \"below\", \"texture\": \"lava\", \"x\": 70, \"y\": -5, \"w\": 20, \"h\": 6,\n"

@@ -2000,6 +2000,80 @@ class NativeModuleTests(unittest.TestCase):
         self.assertTrue(any(y < -30.0 for _x, y, _v in drawn))  # its fill fell with it
         self.assertTrue(any(coll[i] for i in range(nb) if owners.get(i) == 1))  # the other one is still solid
 
+    def test_spin_about_a_shared_pivot(self):
+        """A spin's pivot loads and saves in world units (kept as the offset from the shape's centre), hostile values fall back to the centre, and the live pool turns the shape about the pivot, so
+        shapes sharing one turn as one body (Barrel Roll)."""
+        doc = {"name": "Barrel", "shapes": [
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": 0, "y": 70, "w": 120, "h": 8,
+             "behaviour": {"type": "spin", "period": 400, "pivot": [0, 160]}},
+            {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 46, "y": 164, "w": 34, "h": 3,
+             "behaviour": {"type": "spin", "period": 400, "pivot": [0, 160]}},
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": -80, "y": 0, "w": 20, "h": 20,
+             "behaviour": {"type": "spin", "period": 400, "pivot": [1e30, "x"]}},
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": 80, "y": 0, "w": 20, "h": 20,
+             "behaviour": {"type": "spin", "period": 400, "clockwise": True}},
+        ]}
+        path = os.path.join(self.tmp, "barrel.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "barrel_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        bh = [s.get("behaviour") for s in saved["shapes"]]
+        self.assertEqual(bh[0], {"type": "spin", "period": 400, "clockwise": False, "pivot": [0.0, 160.0]})
+        self.assertEqual(bh[1], {"type": "spin", "period": 400, "clockwise": False, "pivot": [0.0, 160.0]})
+        self.assertNotIn("pivot", bh[2])  # a broken pivot is the centre
+        self.assertEqual(bh[3], {"type": "spin", "period": 400, "clockwise": True})
+
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        boxes, owners = {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, w, h, r, v))),
+            SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda *a: None),
+            SbLivePoolOps._fields_[4][1](lambda *a: None),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+        )
+        live = SbPoolLive()
+
+        def sync(frame):
+            boxes.clear(); owners.clear()
+            live.frame = frame
+            nt = ctypes.c_uint16(0)
+            nb = self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+            return [b for i, b in sorted(boxes.items()) if i < nb], nb
+
+        def of(shape, slots):
+            return [b for i, b in slots if owners.get(i) == shape]
+
+        _, nb = sync(100)  # a quarter turn, counter-clockwise, about (0, 160)
+        slots = [(i, boxes[i]) for i in range(nb)]
+        floor = of(0, slots)
+        self.assertEqual(len(floor), 1)
+        x, y, _w, _h, r, _v = floor[0]
+        self.assertAlmostEqual(r, math.pi / 2, places=3)
+        self.assertAlmostEqual(x, 90.0, places=2)   # the floor, 90 below the pivot, is now its right-hand wall
+        self.assertAlmostEqual(y, 160.0, places=2)
+        plat = of(1, slots)
+        self.assertEqual(len(plat), 1)
+        self.assertAlmostEqual(plat[0][0], -4.0, places=2)
+        self.assertAlmostEqual(plat[0][1], 206.0, places=2)
+        lone = of(2, slots)  # turns in place
+        self.assertAlmostEqual(lone[0][0], -80.0, places=3)
+        self.assertAlmostEqual(lone[0][1], 0.0, places=3)
+
+        sync(400)  # a whole turn: back where it started
+        slots = [(i, boxes[i]) for i in boxes]
+        self.assertAlmostEqual(of(0, slots)[0][0], 0.0, places=3)
+        self.assertAlmostEqual(of(0, slots)[0][1], 70.0, places=3)
+
     def test_swing_and_pendulum_in_the_editor(self):
         """Swing and pendulum shapes load and save (angle, length), Y cycles to them, a pendulum is in the SBB2 table
         and a swing is not (it is an animation), and the live pool hangs both from their pivot with a rope."""

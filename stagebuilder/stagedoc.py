@@ -56,10 +56,10 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
                  +01 flags u8     bit0 spin clockwise
                  +02 period u16   frames per cycle (move, spin; 0 = 240 / 360); breakable, worn crumble: frames
                                   until it returns (0 = 240)
-                 +04 a f32        move: dx; bounce: launch speed (0 = 4.5); conveyor: speed (+ = along +x);
+                 +04 a f32        move: dx; spin: pivot x offset from the centre (0 = its centre); bounce: launch speed (0 = 4.5); conveyor: speed (+ = along +x);
                                   swing: angle either way (degrees, 0 = 45); pendulum: starting angle (degrees);
                                   crumble: frames of wear to fall (0 = the classic 90-frame crumble)
-                 +08 b f32        move: dy; swing, pendulum: length (centre to pivot; 0 = 40 / 58); crumble: wear
+                 +08 b f32        move: dy; spin: pivot y offset; swing, pendulum: length (centre to pivot; 0 = 40 / 58); crumble: wear
                                   per point of downward hit strength
   0xAB0  352   polygons[8], 44 bytes each (a shape of kind 4 "polygon" names entry (flags >> 4) & 7):
                  +00 n u8         points (3..10), +01 3 reserved
@@ -72,13 +72,15 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
   0xCA0  864   reserved (zero)
 
 JSON form (what humans edit): see examples/demo.json. A shape may carry "behaviour": {"type": "move", "dx", "dy",
-"period"} | {"type": "spin", "period", "clockwise"} | {"type": "crumble"} | {"type": "bounce", "power"} |
+"period"} | {"type": "spin", "period", "clockwise", "pivot"} | {"type": "crumble"} | {"type": "bounce", "power"} |
 {"type": "conveyor", "speed"} (examples/behaviours.json). A worn crumble {"type": "crumble", "wear", "meteor",
 "period"} falls after "wear" frames of wear (1..2000; 0 = the classic crumble): each fighter standing on it or hanging
 on its ledge wears it a frame at a time, and a downward hit on its top "meteor" frames per point of strength (0..100;
 0 = none). Past half wear it shakes and darkens; it falls without collision and returns "period" frames later
 (0 = 240) once nobody is in its space (Crumble Tiles; needs the native module). A "polygon" shape takes "points": 3..10 [x, y] in world
 units around its "x", "y" (before "rot"); w and h come from them (at most 8 polygons; edges must not cross).
+A spin turns about its centre, or about "pivot" [x, y] (world units, at most 500 from the centre either way; kept
+as the offset in a and b): shapes with the same pivot and period turn as one body (Barrel Roll).
 "breakable" behaviour: {"type": "breakable", "period"} (frames until it returns; 0 = 240). A "swing" shape
 {"type": "swing", "angle", "length", "period"} hangs from a pivot "length" units straight above its centre and swings
 "angle" degrees either way each "period" frames (defaults 45, 40, 180). A "pendulum" shape {"type": "pendulum",
@@ -133,6 +135,7 @@ BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakabl
 HANG_BEHAVIOURS = (7, 8)   # swing, pendulum: "angle" (degrees) in a, "length" in b
 MAX_HANG_LENGTH = 300.0    # gr_stagebuilder.h SB_PEND_MAX_LENGTH
 MAX_WEAR = 2000.0          # gr_stagebuilder.h SB_WEAR_MAX_FRAMES
+MAX_PIVOT_OFFSET = 500.0   # gr_stagebuilder.h SB_SPIN_PIVOT_MAX: a spin pivot's distance from the shape's centre, each axis
 MAX_METEOR = 100.0         # gr_stagebuilder.h SB_WEAR_METEOR_MAX
 OBJ_OFF, OBJ_SIZE, MAX_OBJ = 0xC10, 12, 12
 OBJ_KINDS = ["flipper", "item"]
@@ -194,8 +197,10 @@ def _rot16(deg):
     return int(round(float(deg) / 360.0 * 65536.0)) & 0xFFFF
 
 
-def _behaviour(v, what):
-    """JSON behaviour (None, a type name, or a dict) -> (type, flags, period, a, b)."""
+def _behaviour(v, what, centre=(0.0, 0.0)):
+    """JSON behaviour (None, a type name, or a dict) -> (type, flags, period, a, b).
+
+    centre is the shape's [x, y]: a spin's "pivot" (world units) is kept as its offset from there."""
     if v is None:
         return (0, 0, 0, 0.0, 0.0)
     if isinstance(v, (str, int)):
@@ -208,6 +213,11 @@ def _behaviour(v, what):
     a = b = 0.0
     if ty == 1:
         a, b = float(v.get("dx", 0)), float(v.get("dy", 0))
+    elif ty == 2 and v.get("pivot") is not None:
+        px, py = _xy(v["pivot"], what + ".pivot")
+        a, b = px - centre[0], py - centre[1]
+        if not (math.isfinite(a) and math.isfinite(b) and abs(a) <= MAX_PIVOT_OFFSET and abs(b) <= MAX_PIVOT_OFFSET):
+            raise DocError(f"{what}: pivot at most {MAX_PIVOT_OFFSET:g} units from the shape's centre either way")
     elif ty == 4:
         a = float(v.get("power", 0))
     elif ty == 5:
@@ -289,7 +299,7 @@ def normalize(doc, max_shapes=MAX_SHAPES, max_props=MAX_PROPS, max_items=MAX_ITE
             rot=_rot16(s.get("rot", 0)) if "rot16" not in s else int(s["rot16"]) & 0xFFFF,
             tint=_tint(s.get("tint", [255, 255, 255])), uvscale=int(s.get("uvscale", 0)) & 0xFF,
             depth=_depth(s.get("depth"), 5, 20, 1, 100, f"shapes[{i}].depth"), z=_zstep(s.get("z", 0), f"shapes[{i}].z"),
-            behaviour=_behaviour(s.get("behaviour"), f"shapes[{i}].behaviour"), points=pts))
+            behaviour=_behaviour(s.get("behaviour"), f"shapes[{i}].behaviour", (x, y)), points=pts))
     if sum(1 for q in shapes if q["points"]) > max_poly:
         raise DocError(f"at most {max_poly} polygons")
     out["shapes"] = shapes
@@ -456,6 +466,8 @@ def unpack(b):
                 bh["dx"], bh["dy"] = round(ba, 4), round(bb, 4)
             elif ty == 2:
                 bh["clockwise"] = bool(fl & BHF_CW)
+                if ba or bb:
+                    bh["pivot"] = [round(x + ba, 4), round(y + bb, 4)]
             elif ty == 4:
                 bh["power"] = round(ba, 4)
             elif ty == 5:
