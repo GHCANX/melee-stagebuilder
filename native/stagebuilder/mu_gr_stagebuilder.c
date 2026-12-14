@@ -957,6 +957,27 @@ static void host_command_fighter(void* ctx, void* fighter_gobj, const SbFighterC
         if (fp->self_vel.y > 0.0f) fp->self_vel.y *= k;
         fp->gr_vel *= k;
     }
+    if (f & SB_FC_TURN) {
+        float m[4];
+        for (int i = 0; i < 4; i++) {
+            m[i] = cmd->turn[i] == cmd->turn[i] ? cmd->turn[i] : 0.0f;
+            m[i] = m[i] < -1.0f ? -1.0f : m[i] > 1.0f ? 1.0f : m[i];
+        }
+        float sx = fp->self_vel.x, sy = fp->self_vel.y, kx = fp->x8c_kb_vel.x, ky = fp->x8c_kb_vel.y;
+        fp->self_vel.x = m[0] * sx + m[1] * sy;
+        fp->self_vel.y = m[2] * sx + m[3] * sy;
+        fp->x8c_kb_vel.x = m[0] * kx + m[1] * ky;
+        fp->x8c_kb_vel.y = m[2] * kx + m[3] * ky;
+    }
+    if ((f & SB_FC_REFRESH) && fp->ground_or_air == GA_Air && fp->motion_id >= ftCo_MS_FallSpecial &&
+        fp->motion_id <= ftCo_MS_FallSpecialB) {
+        /* helpless after an up-B: Fall, so it can act again; Fall's entry clamps its drift, so its own speed and
+         * knockback are put back exactly (Portal Gap's refreshUpB) */
+        Vec3 sv = fp->self_vel, kv = fp->x8c_kb_vel;
+        ftCo_Fall_Enter(fg);
+        fp->self_vel = sv;
+        fp->x8c_kb_vel = kv;
+    }
 }
 
 static const SbHostOps k_host_ops = {

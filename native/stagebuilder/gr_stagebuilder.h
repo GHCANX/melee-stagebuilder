@@ -36,6 +36,8 @@
  *     launch a fighter when they whip up, snap when strained, hang from their ends as a rope, then reel back.
  *   - Barrel cannons: catch an airborne fighter, hold it, then shoot it on a fixed arc to an apex and let go.
  *   - Loop shapes: travel a rectangle at a steady speed (Randall's path; Rope Bridge's cloud).
+ *   - Portal shapes: a fighter crossing one's mouth comes out of its pair, with its speed and knockback turned to
+ *     match (Portal Gap).
  *   - Topple shapes: pillars that hits damage until they tip over about their foot into a bridge, sweeping fighters
  *     off, then swing back up (Topple Towers).
  *   - Pendulum shapes: a rigid pendulum that attacks push around and that hits fighters once it moves fast
@@ -225,6 +227,26 @@
 #define SB_TOPPLE_SFX_LAND        0x5D
 #define SB_TOPPLE_SFX_CRACK       0x5A
 
+/* Portal, Portal Gap's portals (melee-physics-stages tools/physics_stages/portal_gap.c, PortalGap.cs). A portal's
+ * mouth is the line through its centre along its width (its own x axis, turned by its rotation); its front is its
+ * own +y side. A fighter whose feet cross the mouth from the front to the back is sent to the other portal with the
+ * same pair (param_a, 0..SB_PORTAL_MAX_PAIRS-1): it comes out behind that portal's mouth, as far along it and
+ * SB_PORTAL_PAD further past it, its own speed and knockback turned the same way (into the mouth in, out of the back
+ * of the other), along the mouth mirrored when the exit has SB_PORTAL_FLAG_MIRROR. A helpless fighter (after an up-B)
+ * comes out able to act. An exit-only portal (SB_PORTAL_FLAG_EXIT) sends nobody. Then it waits SB_PORTAL_COOLDOWN
+ * frames before any portal takes it again; both portals pulse. Fighters on a ledge, grabbing, grabbed or reviving are
+ * left alone. */
+#define SB_PORTAL_FLAG_MIRROR     1u
+#define SB_PORTAL_FLAG_EXIT       2u
+#define SB_PORTAL_MAX_PAIRS       8u
+#define SB_PORTAL_PAD             4.0f
+#define SB_PORTAL_COOLDOWN        30u
+#define SB_PORTAL_FLASH           12u     /* frames a used portal pulses, */
+#define SB_PORTAL_FLASH_SCALE     0.25f   /* growing this much wider at first */
+#define SB_PORTAL_SPIN            0.05f   /* radians a frame a round portal turns (even pairs one way, odd the other) */
+#define SB_PORTAL_SFX             0x6F
+#define SB_PORTAL_MAX_JUMP        1000.0f /* a pair further apart than this either way sends nobody (the host's limit) */
+
 /* A counter's value (SbHostOps.set_counter): 0 none; else tenths of a second ("2.0" .. "0.1") in the yellow of a worn
  * crumble, or with SB_COUNTER_WHOLE a whole number 1..99; SB_COUNTER_WHITE and SB_COUNTER_AMBER pick its colour. */
 #define SB_COUNTER_VALUE          0x03FFu
@@ -250,7 +272,8 @@ typedef enum SbBehaviourKind {
     SB_BH_CANNON    = 11,
     SB_BH_LOOP      = 12, /* drawn by the live pool along its path (a looping animation, like move) */
     SB_BH_TOPPLE    = 13,
-    SB_BH_COUNT     = 14,
+    SB_BH_PORTAL    = 14,
+    SB_BH_COUNT     = 15,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {
@@ -366,6 +389,11 @@ typedef struct SbStageState {
     SbBehaviourState behaviours[SB_MAX_BEHAVIOURS];
     SbObjectState    objects[SB_MAX_OBJECTS];
     SbBridgeState    bridges[SB_MAX_BRIDGES];
+    /* Portals: per fighter slot, where its feet were last frame (seen: valid) and the frames until a portal takes it
+     * again. */
+    float    portal_lx[SB_PEND_SLOTS], portal_ly[SB_PEND_SLOTS];
+    uint8_t  portal_seen[SB_PEND_SLOTS];
+    uint8_t  portal_cd[SB_PEND_SLOTS];
 } SbStageState;
 
 typedef struct SbHitboxSnapshot {
@@ -413,6 +441,9 @@ typedef struct SbFighterSnapshot {
 #define SB_FC_FACING  0x08u /* face facing (+1 right, -1 left) */
 #define SB_FC_JUMPS   0x10u /* jumps used at most jumps (gives back its double jump) */
 #define SB_FC_SLOW    0x20u /* its own and ground speed times scale this frame (quicksand) */
+#define SB_FC_TURN    0x40u /* its own speed and its knockback (x, y) times the matrix turn (x' = t0 x + t1 y,
+                             * y' = t2 x + t3 y; portals) */
+#define SB_FC_REFRESH 0x80u /* if helpless (FallSpecial), put it in Fall, keeping its own speed and knockback exactly */
 #define SB_PAD_A      0x0100u /* HSD_Pad bits the stages read */
 #define SB_PAD_B      0x0200u
 #define SB_PAD_X      0x0400u
@@ -428,6 +459,8 @@ typedef struct SbFighterCommand {
     float    scale;
     uint8_t  jumps;
     uint8_t  pad[3];
+    /* Appended. */
+    float    turn[4];
 } SbFighterCommand;
 
 /* One of a fighter's hurtboxes: a capsule from a to b in world units. */

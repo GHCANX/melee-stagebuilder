@@ -484,6 +484,28 @@ cliffs with a pit between them, a stone pillar on each inner edge that falls tow
 as a bridge flush with the cliff tops, and a soft platform over each cliff. One difference from the old stage: lying
 down, the pillar is a solid box, so fighters below can't jump up through it (the old fallen half was a floor only).
 
+### Portal
+
+A `portal` shape (`{"type": "portal", "pair", "mirror", "exit"}`) is one of Portal Gap's portals (melee-physics-stages
+`tools/physics_stages/portal_gap.c`, `PortalGap.cs`), run by `gr_stagebuilder.c` (`step_portals`). Its mouth is the
+line through its centre along its width, turned by its rotation, and its front is its own +y side. Each frame every
+fighter's feet are traced from where they were last frame: one that crosses a mouth from the front to the back,
+within its width, is sent to the other portal with the same `pair` (0..7). It comes out behind that portal's mouth,
+as far along it and 4 units further past it, and its own speed and knockback are turned the same way: along the
+mouth stays along the mouth (flipped when the exit has `mirror`), into the mouth comes out of the back of the other.
+A helpless fighter (after an up-B) is put in Fall with its speeds kept exactly, so it can act again. Then it waits
+30 frames before any portal takes it again; both portals pulse wider for 12 frames and a sound plays. A portal with
+`exit` sends nobody, and fighters on a ledge, grabbing, grabbed or reviving are left alone. A pair more than 1000
+units apart either way sends nobody (the host moves a fighter at most that far).
+
+The host does the move through `command_fighter`: a teleport, the new `SB_FC_TURN` (its own speed and knockback times
+a 2×2 matrix) and `SB_FC_REFRESH` (FallSpecial to Fall). A round or polygon portal turns slowly in the live pool;
+its mouth stays as drawn. `examples/portal_gap.json` is Portal Gap: a metal deck with a soft platform over each half,
+an orange portal in the left pit whose exit hangs over the middle, so a fighter who falls in drops back onto the stage
+with the same speed, and a blue portal off each side, mirrored, so a fighter launched out of one side comes out of
+the other still flying outward and can be KO'd off the far side. The portals are octagons, not circles: a round fill
+costs 28 triangle slots, an octagon 12.
+
 ### Rope bridge
 
 A `bridge` shape (`{"type": "bridge", "chain"}`) is one plank of Rope Bridge (melee-physics-stages

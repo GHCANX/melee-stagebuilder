@@ -1197,6 +1197,109 @@ static void step_topple(SbBehaviourState* bs, const SbFighterSnapshot* fighters,
         ops->set_joint_rotation(ctx, d->jobj_idx, px, py, right ? -bs->theta : bs->theta);
 }
 
+/* ---- Portals (Portal Gap: tools/physics_stages/portal_gap.c in melee-physics-stages) ---- */
+
+typedef struct SbPortalFrame {
+    float cx, cy, hw;   /* centre, half the mouth's width */
+    float tx, ty;       /* along the mouth */
+    float nx, ny;       /* out of its front */
+} SbPortalFrame;
+
+static void portal_frame(const SbBehaviourDesc* d, SbPortalFrame* f) {
+    float rot = clampf_nan(d->rot, -2.0f * SB_PI, 2.0f * SB_PI);
+    f->cx = clampf_nan(d->x, -20000.0f, 20000.0f);
+    f->cy = clampf_nan(d->y, -20000.0f, 20000.0f);
+    f->hw = clampf_nan(d->w, 1.0f, 4000.0f) * 0.5f;
+    f->tx = cosf(rot);
+    f->ty = sinf(rot);
+    f->nx = -f->ty;
+    f->ny = f->tx;
+}
+
+static int portal_pair(const SbBehaviourDesc* d) {
+    float a = clampf_nan(d->param_a, 0.0f, (float)(SB_PORTAL_MAX_PAIRS - 1u));
+    return (int)(a + 0.5f);
+}
+
+/* The portal paired with portal i: the next one round with the same pair, or -1. */
+static int portal_partner(const SbStageState* st, uint16_t n, uint16_t i) {
+    int pair = portal_pair(&st->behaviours[i].desc);
+    for (uint16_t k = 1; k < n; k++) {
+        uint16_t j = (uint16_t)((i + k) % n);
+        const SbBehaviourDesc* d = &st->behaviours[j].desc;
+        if (d->kind == SB_BH_PORTAL && portal_pair(d) == pair) return j;
+    }
+    return -1;
+}
+
+static void portal_pulse(SbBehaviourState* bs, const SbHostOps* ops, void* ctx) {
+    if (bs->timer) bs->timer--;
+    float k = 1.0f + SB_PORTAL_FLASH_SCALE * (float)bs->timer / (float)SB_PORTAL_FLASH;
+    if (bs->desc.jobj_idx != SB_NO_INDEX && ops && ops->set_joint_scale && (bs->timer || bs->hitstop)) {
+        ops->set_joint_scale(ctx, bs->desc.jobj_idx, k);
+        bs->hitstop = bs->timer ? 1u : 0u; /* sends 1 once more after the pulse */
+    }
+}
+
+static void step_portals(SbStageState* st, const SbFighterSnapshot* fighters, uint32_t fighter_count,
+                         const SbHostOps* ops, void* ctx) {
+    uint16_t n = st->behav_count > SB_MAX_BEHAVIOURS ? (uint16_t)SB_MAX_BEHAVIOURS : st->behav_count;
+    bool any = false;
+    for (uint16_t i = 0; i < n; i++) any = any || st->behaviours[i].desc.kind == SB_BH_PORTAL;
+    if (!any) return;
+    for (uint32_t f = 0; f < fighter_count; f++) {
+        const SbFighterSnapshot* ft = &fighters[f];
+        uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+        float x = clampf_nan(ft->x, -20000.0f, 20000.0f), y = clampf_nan(ft->y, -20000.0f, 20000.0f);
+        if (st->portal_cd[slot]) st->portal_cd[slot]--;
+        if (st->portal_seen[slot] && !st->portal_cd[slot] && !ft->busy && !ft->state_owns_pos) {
+            float lx = st->portal_lx[slot], ly = st->portal_ly[slot];
+            for (uint16_t i = 0; i < n; i++) {
+                SbBehaviourState* in = &st->behaviours[i];
+                if (in->desc.kind != SB_BH_PORTAL || (in->desc.flags & SB_PORTAL_FLAG_EXIT)) continue;
+                SbPortalFrame a;
+                portal_frame(&in->desc, &a);
+                float n0 = (lx - a.cx) * a.nx + (ly - a.cy) * a.ny;
+                float n1 = (x - a.cx) * a.nx + (y - a.cy) * a.ny;
+                float t1 = (x - a.cx) * a.tx + (y - a.cy) * a.ty;
+                if (!(n0 > 0.0f && n1 <= 0.0f && fabsf(t1) <= a.hw)) continue;
+                int j = portal_partner(st, n, i);
+                if (j < 0) continue;
+                SbBehaviourState* out = &st->behaviours[j];
+                SbPortalFrame b;
+                portal_frame(&out->desc, &b);
+                if (out->desc.flags & SB_PORTAL_FLAG_MIRROR) { b.tx = -b.tx; b.ty = -b.ty; }
+                float t = t1 < -b.hw ? -b.hw : t1 > b.hw ? b.hw : t1;
+                float depth = n1 - SB_PORTAL_PAD; /* behind the exit's mouth */
+                float ex = b.cx + t * b.tx + depth * b.nx, ey = b.cy + t * b.ty + depth * b.ny;
+                if (fabsf(ex - x) > SB_PORTAL_MAX_JUMP || fabsf(ey - y) > SB_PORTAL_MAX_JUMP) continue; /* too far */
+                SbFighterCommand cmd;
+                memset(&cmd, 0, sizeof(cmd));
+                cmd.flags = SB_FC_SHIFT | SB_FC_TURN | SB_FC_REFRESH;
+                cmd.dx = ex - x;
+                cmd.dy = ey - y;
+                /* along the mouth stays along the mouth, into it comes out of the other's back */
+                cmd.turn[0] = b.tx * a.tx + b.nx * a.nx;
+                cmd.turn[1] = b.tx * a.ty + b.nx * a.ny;
+                cmd.turn[2] = b.ty * a.tx + b.ny * a.nx;
+                cmd.turn[3] = b.ty * a.ty + b.ny * a.ny;
+                if (ops && ops->command_fighter) ops->command_fighter(ctx, ft->gobj, &cmd);
+                if (ops && ops->play_sound) ops->play_sound(ctx, SB_PORTAL_SFX);
+                in->timer = out->timer = SB_PORTAL_FLASH + 1u;
+                st->portal_cd[slot] = SB_PORTAL_COOLDOWN;
+                x = ex;
+                y = ey;
+                break;
+            }
+        }
+        st->portal_lx[slot] = x;
+        st->portal_ly[slot] = y;
+        st->portal_seen[slot] = 1u;
+    }
+    for (uint16_t i = 0; i < n; i++)
+        if (st->behaviours[i].desc.kind == SB_BH_PORTAL) portal_pulse(&st->behaviours[i], ops, ctx);
+}
+
 static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters, uint32_t fighter_count,
                             const SbHostOps* ops, void* ctx) {
     uint8_t stood[SB_MAX_BEHAVIOURS]; /* fighters standing on each */
@@ -1232,6 +1335,7 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
 
     /* 2. Ledges and downward hits wear worn crumbles. */
     wear_from_fighters(st, fighters, fighter_count);
+    step_portals(st, fighters, fighter_count, ops, ctx);
 
     uint32_t cams = 0; /* pendulum cameras handed out */
     /* 3. Crumble & breakable timers, shake/fall offsets, and fighter-safe regrow; pendulums. */

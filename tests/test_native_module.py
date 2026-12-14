@@ -31,6 +31,7 @@ SB_BH_SEESAW = 9
 SB_BH_BRIDGE = 10
 SB_BH_CANNON = 11
 SB_BH_TOPPLE = 13
+SB_BH_PORTAL = 14
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -126,7 +127,7 @@ class SbFighterSnapshot(ctypes.Structure):
 class SbFighterCommand(ctypes.Structure):
     _fields_ = [("flags", ctypes.c_uint32), ("dx", ctypes.c_float), ("dy", ctypes.c_float), ("vx", ctypes.c_float),
                 ("vy", ctypes.c_float), ("facing", ctypes.c_float), ("scale", ctypes.c_float), ("jumps", ctypes.c_uint8),
-                ("pad", ctypes.c_uint8 * 3)]
+                ("pad", ctypes.c_uint8 * 3), ("turn", ctypes.c_float * 4)]
 
 
 class SbHurtCapsule(ctypes.Structure):
@@ -2371,6 +2372,142 @@ class NativeModuleTests(unittest.TestCase):
         white = [i for (tri, i), rgb in tints.items() if tri and rgb == 0x01F5F5F5 and tris[i][5]]
         self.assertEqual(len(amber), 2 * 3)  # "7": three segments, no point, no leading zero
         self.assertEqual(len(white), 2 * (5 + 5))  # "25"
+
+    def _portal_run(self, entries, script, frames=60):
+        state = ctypes.create_string_buffer(32768)
+        blob = pack_sbb2("Portals", entries, [], title_card=False)
+        self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), len(entries))
+        log, frame = [], [0]
+
+        def command(_c, g, cmd):
+            c = cmd.contents
+            log.append((frame[0], "cmd", g, c.flags, round(c.dx, 3), round(c.dy, 3), tuple(round(v, 3) for v in c.turn)))
+
+        ops = SbHostOps(play_sound=SbHostOps._fields_[15][1](lambda _c, sfx: log.append((frame[0], "sound", sfx))),
+                        set_joint_scale=SbHostOps._fields_[16][1](lambda _c, j, k: log.append((frame[0], "scale", j, k))),
+                        command_fighter=SbHostOps._fields_[19][1](command))
+        for f in range(1, frames + 1):
+            frame[0] = f
+            fts = script(f)
+            arr = (SbFighterSnapshot * max(1, len(fts)))(*fts)
+            self.lib.sb_step_frame(state, arr, len(fts), ctypes.byref(ops), None)
+        return log
+
+    PORTALS = [
+        (SB_BH_PORTAL, 0, 0x8000, 0x8000, 0, -98.0, -50.0, 44.0, 44.0, 0.0, 0.0, 0.0),        # A in: the left pit
+        (SB_BH_PORTAL, 2, 0x8001, 0x8001, 0, 0.0, 100.0, 44.0, 44.0, 0.0, 0.0, 0.0),          # A out: exit only
+        (SB_BH_PORTAL, 1, 0x8002, 0x8002, 0, -105.0, 25.0, 52.0, 52.0, -math.pi / 2, 1.0, 0.0),  # B left, mirrored
+        (SB_BH_PORTAL, 1, 0x8003, 0x8003, 0, 105.0, 25.0, 52.0, 52.0, math.pi / 2, 1.0, 0.0),    # B right, mirrored
+    ]
+
+    def test_portal_physics(self):
+        """Portal Gap's portals: feet crossing a portal's mouth from its front to its back come out behind its pair's
+        mouth as far along it (4 further past), speed and knockback turned to match: the pit portal drops a fighter
+        in from above with the same speed, the side portals send one flying out of the far side still moving
+        outward (x mirrored). One sound, a pulse on both, 30 frames before another trip; an exit-only portal sends
+        nobody, and nobody busy or crossing the other way goes."""
+        FC = 0x02 | 0x40 | 0x80  # shift, turn, refresh (a helpless fighter can act again)
+        path = {1: (-90.0, -45.0), 2: (-90.0, -52.0)}
+        log = self._portal_run(self.PORTALS, lambda f: [SbFighterSnapshot(
+            gobj=1, x=path.get(f, (-90.0, -52.0 - f))[0], y=path.get(f, (-90.0, -52.0 - f))[1], slot=0)], frames=40)
+        cmds = [e for e in log if e[1] == "cmd"]
+        self.assertEqual(cmds, [(2, "cmd", 1, FC, 98.0, 146.0, (1.0, 0.0, 0.0, 1.0))])  # to (8, 94) under the exit
+        self.assertEqual([e for e in log if e[1] == "sound"], [(2, "sound", 0x6F)])
+        pulses = [e for e in log if e[1] == "scale" and e[2] == 0x8000]
+        self.assertAlmostEqual(pulses[0][3], 1.25, places=4)
+        self.assertEqual(pulses[-1][3], 1.0)
+        self.assertEqual(len([e for e in log if e[1] == "scale" and e[2] == 0x8001]), len(pulses))  # its pair too
+        self.assertFalse([e for e in log if e[1] == "scale" and e[2] in (0x8002, 0x8003)])
+
+        # Flying left out of the left side: out of the right side at the same height, still moving outward
+        log = self._portal_run(self.PORTALS, lambda f: [SbFighterSnapshot(gobj=2, x=-100.0 - 8.0 * (f - 1), y=30.0,
+                                                                           slot=3)], frames=2)
+        self.assertEqual([e for e in log if e[1] == "cmd"], [(2, "cmd", 2, FC, 220.0, 0.0, (-1.0, 0.0, 0.0, 1.0))])
+        # The cooldown: a fighter sent through can't go again for 30 frames
+        xs = {1: -100.0, 2: -108.0}
+        log = self._portal_run(self.PORTALS, lambda f: [SbFighterSnapshot(
+            gobj=2, x=xs.get(f, -100.0 if f % 2 else -108.0), y=30.0, slot=3)], frames=40)
+        self.assertEqual([e[0] for e in log if e[1] == "cmd"], [2, 32])  # 30 frames on, the next crossing
+        # Nobody goes the other way, through an exit, out of reach of the mouth, or while busy
+        for script in (lambda f: [SbFighterSnapshot(gobj=3, x=-108.0 + 8.0 * (f - 1), y=30.0, slot=0)],
+                       lambda f: [SbFighterSnapshot(gobj=3, x=0.0, y=105.0 - 10.0 * f, slot=0)],
+                       lambda f: [SbFighterSnapshot(gobj=3, x=-100.0 - 8.0 * (f - 1), y=60.0, slot=0)],
+                       lambda f: [SbFighterSnapshot(gobj=3, x=-100.0 - 8.0 * (f - 1), y=30.0, slot=0, busy=True)]):
+            self.assertFalse([e for e in self._portal_run(self.PORTALS, script, frames=3) if e[1] == "cmd"])
+
+    def test_portal_hostile_values_and_editor(self):
+        """Hostile portal values send nobody anywhere wild, a lone or too distant portal sends nobody, and a portal
+        saves and loads its pair, mirror and exit, is in the SBB2 table, round-trips through stagedoc, and a round
+        one turns in the pool."""
+        for v in (float("nan"), 1e30, -1e30):
+            bad = (SB_BH_PORTAL, 0xFF, 0x8000, 0x8000, 0xFFFF, v, v, v, v, v, v, v)
+            log = self._portal_run([bad, bad, self.PORTALS[0]], lambda f: [SbFighterSnapshot(
+                gobj=1, x=float("nan") if f & 1 else -90.0, y=-45.0 - f * 7.0, slot=200)], frames=10)
+            for e in log:
+                if e[1] == "cmd":
+                    self.assertTrue(all(math.isfinite(x) for x in e[4:6] + e[6]))
+                    self.assertTrue(abs(e[4]) <= 1000 and abs(e[5]) <= 1000)
+        lone = [self.PORTALS[0]]
+        far = [self.PORTALS[0], (SB_BH_PORTAL, 2, 0x8001, 0x8001, 0, 3000.0, 100.0, 44.0, 44.0, 0.0, 0.0, 0.0)]
+        for entries in (lone, far):
+            log = self._portal_run(entries, lambda f: [SbFighterSnapshot(gobj=1, x=-90.0, y=-45.0 - 7.0 * f, slot=0)],
+                                   frames=3)
+            self.assertFalse([e for e in log if e[1] == "cmd"])
+
+        doc = {"name": "Portals", "shapes": [
+            {"kind": "circle", "solidity": "deco", "texture": "lava", "x": -98, "y": -50, "w": 44, "h": 44,
+             "behaviour": {"type": "portal", "pair": 0}},
+            {"kind": "circle", "solidity": "deco", "texture": "lava", "x": 0, "y": 100, "w": 44, "h": 44,
+             "behaviour": {"type": "portal", "pair": 0, "exit": True}},
+            {"kind": "circle", "solidity": "deco", "texture": "water", "x": -105, "y": 25, "w": 52, "h": 52, "rot": -90,
+             "behaviour": {"type": "portal", "pair": 1, "mirror": True}},
+        ]}
+        path = os.path.join(self.tmp, "portals.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "portals_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual([s.get("behaviour") for s in saved["shapes"]],
+                         [{"type": "portal", "pair": 0}, {"type": "portal", "pair": 0, "exit": True},
+                          {"type": "portal", "pair": 1, "mirror": True}])
+        sbb = ctypes.create_string_buffer(4096)
+        self.assertGreater(self.lib.sb_editor_build_sbb2(ed, sbb, 4096), 0)
+        self.assertEqual([struct.unpack_from(">BB", sbb.raw, 36 + 36 * k) for k in range(3)],
+                         [(SB_BH_PORTAL, 0), (SB_BH_PORTAL, 2), (SB_BH_PORTAL, 1)])
+        self.assertEqual([s["behaviour"] for s in stagedoc.unpack(stagedoc.pack(saved))["shapes"]],
+                         [{"type": "portal", "pair": 0}, {"type": "portal", "pair": 0, "exit": True},
+                          {"type": "portal", "pair": 1, "mirror": True}])
+        for bad in ({"type": "portal", "pair": 8}, {"type": "portal", "pair": 1.5}, {"type": "portal", "clockwise": True}):
+            with self.assertRaises(stagedoc.DocError):
+                stagedoc.pack({"name": "x", "shapes": [dict(doc["shapes"][0], behaviour=bad)]})
+
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        rots, owners = {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda *a: None), SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda c, i, x, y, sx, sy, r, v: rots.__setitem__(i, r) if v else None),
+            SbLivePoolOps._fields_[4][1](lambda *a: None),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+        )
+        live = SbPoolLive()
+
+        def turned(frame):
+            rots.clear()
+            live.frame = frame
+            nt = ctypes.c_uint16(0)
+            self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+            return sorted(rots.values())
+
+        self.lib.sb_editor_set_active(ed, False) if hasattr(self.lib, "sb_editor_set_active") else None
+        self.assertNotEqual(turned(0), turned(10))  # its fill turns with the frame
 
     def test_rope_bridge_planks_stretch(self):
         """Each plank is stretched between its two nodes (scale = their distance over the drawn one): 1 at rest, and a

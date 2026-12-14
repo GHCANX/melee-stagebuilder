@@ -140,9 +140,12 @@ static void hop_camera(void* c, uint8_t idx, bool active, float x, float y, floa
 }
 static void hop_command(void* c, void* f, const SbFighterCommand* cmd) {
     (void)c;
-    float v[6] = { cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->facing, cmd->scale };
-    need_finite("command", 6, v);
-    if (!f || cmd->flags > 0x3Fu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
+    float v[10] = { cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->facing, cmd->scale, cmd->turn[0], cmd->turn[1], cmd->turn[2],
+                    cmd->turn[3] };
+    need_finite("command", 10, v);
+    for (int i = 0; i < 4; i++)
+        if (fabsf(cmd->turn[i]) > 1.001f) { fprintf(stderr, "turn %f\n", cmd->turn[i]); abort(); }
+    if (!f || cmd->flags > 0xFFu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
         fabsf(cmd->vy) > 50.0f || cmd->scale < 0.0f || cmd->scale > 1.0f) {
         fprintf(stderr, "command %x %f %f %f %f %f\n", cmd->flags, cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->scale);
         abort();
@@ -235,6 +238,10 @@ static const char k_rich[] =
     "   \"behaviour\": {\"type\": \"loop\", \"width\": 64, \"height\": -25, \"period\": 7}},\n"
     "  {\"kind\": \"box\", \"solidity\": \"solid\", \"texture\": \"stone\", \"x\": 6, \"y\": 4, \"w\": 12, \"h\": 60,\n"
     "   \"behaviour\": {\"type\": \"topple\", \"damage\": 3, \"falls\": \"right\", \"period\": 9}},\n"
+    "  {\"kind\": \"circle\", \"solidity\": \"deco\", \"texture\": \"lava\", \"x\": -20, \"y\": -10, \"w\": 44, \"h\": 44,\n"
+    "   \"behaviour\": {\"type\": \"portal\", \"pair\": 1}},\n"
+    "  {\"kind\": \"circle\", \"solidity\": \"deco\", \"texture\": \"water\", \"x\": 20, \"y\": 30, \"w\": 44, \"h\": 44, \"rot\": 90,\n"
+    "   \"behaviour\": {\"type\": \"portal\", \"pair\": 1, \"mirror\": true}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"

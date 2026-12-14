@@ -359,6 +359,15 @@ static void animate(const SbEdShape* s, uint32_t frame, float pend_angle, float*
         *rot += ang;
         return;
     }
+    if (s->behav_kind == SB_BH_PORTAL) {
+        /* a round or polygon portal turns as it swirls (even pairs one way, odd the other); its mouth stays put */
+        if (s->kind == 2 || s->kind == 4) {
+            int pair = (s->behav_a == s->behav_a && s->behav_a > 0.0f && s->behav_a < 100.0f) ? (int)(s->behav_a + 0.5f) : 0;
+            float a = (float)(frame % 7540u) * SB_PORTAL_SPIN; /* 7540 frames: within float precision, ~60 turns */
+            *rot += (pair & 1) ? -a : a;
+        }
+        return;
+    }
     if (s->behav_kind == SB_BH_TOPPLE) {
         /* turned about the bottom corner on the side it falls to */
         float ang = pend_angle;
