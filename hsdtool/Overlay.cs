@@ -6,14 +6,17 @@
 // (as Bake.Points), and the sb_behaviours and sb_stage_<host> roots are added.
 //
 // Root "sb_base_overlay" tells the game how: "SBBO", version, the host's map group count, the mover group, then the
-// count and indices of the replaced groups (big-endian u32 each). Only plans the join can reproduce exactly are
+// count and indices of the replaced groups (big-endian u32 each). Version 2 (backdrop hosts, Bake.HostRoles.Keep)
+// adds the count and indices of the kept groups, then the count of (group, joint) pairs and the pairs: the join
+// leaves the kept groups as they are but for those joints' meshes, strips the others as version 1 does, and takes
+// the collision links off every group it does not replace. Only plans the join can reproduce exactly are
 // accepted: white light, host music, no item rates or camera distance, no host background, no map part padding.
 using System.Text.Json;
 using HSDRaw;
 
 static class Overlay
 {
-    public const int Version = 1;
+    public const int Version = 1, BackdropVersion = 2;
 
     public static void Run(string planPath, string outPath)
     {
@@ -41,8 +44,18 @@ static class Overlay
         finally { File.Delete(synth); }
 
         var replaced = new SortedSet<int>(roles.Backgrounds) { roles.Static, roles.Movers, roles.SinglePlayerBg };
-        var info = new List<int> { 0x5342424F /* SBBO */, Version, roles.Groups, roles.Movers, replaced.Count };
+        replaced.Remove(-1); // no static layout or single-player background group on a backdrop host
+        var info = new List<int> { 0x5342424F /* SBBO */, roles.Backdrop ? BackdropVersion : Version, roles.Groups,
+                                   roles.Movers, replaced.Count };
         info.AddRange(replaced);
+        if (roles.Backdrop)
+        {
+            info.Add(roles.Keep!.Length);
+            info.AddRange(roles.Keep);
+            var strip = roles.StripJoints ?? Array.Empty<(int Group, int Joint)>();
+            info.Add(strip.Length);
+            foreach (var (g, j) in strip) { info.Add(g); info.Add(j); }
+        }
         var buf = new byte[info.Count * 4];
         for (int i = 0; i < info.Count; i++)
         {

@@ -69,6 +69,26 @@ frequencies, camera distance) come from the doc. Light tint multiplies every lig
 m-ex stages that have no code of their own take the same approach: their MxDt row names Battlefield's callbacks.
 Melee Unlocked's Source Port plays such rows natively (see below).
 
+### Backdrop hosts: Dream Land, Yoshi's Story, Fountain of Dreams
+
+In the Melee Unlocked fork's in-game editor (and its Custom stage tile), a stage can also be played on Dream Land
+(`"host": "dreamland"`, stage 28), Yoshi's Story (`"yoshistory"`, 8) or Fountain of Dreams (`"fountain"`, 2). These
+keep the host's own backdrop (Dream Land's sky, Whispy and the trees, Yoshi's Story's papercraft room and sea,
+Fountain's sky, pillars and fountain) and the hazards that need no platform (Whispy's wind, the Shy Guys), while the
+floor, the platforms and what stands on them are gone: the stage's shapes are the ground. They are drawn by the
+native module's live pool only, so they exist in the game alone: `mu_export.py` does not bake them into a file, and
+the Stage Settings' Sky row does not apply to them.
+
+The base stage for each comes from `base_plan.py` and `hsdtool base-overlay` like Battlefield's, as a version 2
+overlay (`Bake.HostRoles`): the live pool replaces map group 0 (joints and lights only on all three), the groups
+named in `Keep` stay as they are but for the joints in `StripJoints`, every other group loses its meshes, and every
+group but 0 loses its collision links, which named the host's collision groups. The roles were read from a vanilla
+NTSC 1.02 disc with `hsdtool roles <stage.dat>` (each map group's joints, meshes and their world box, textures,
+collision links) and `hsdtool roles-joints <stage.dat> <group>` (each joint's meshes, box and texture names). Both
+print numbers and symbol names only. The fork's stage code binds and re-syncs group 0's collision itself
+(`sb_attach_runtime_host`), leaves out the host's own collision joint table, and on Yoshi's Story does not create
+Randall. Pokémon Stadium is not a host yet: its transformations change its collision groups by number.
+
 ### Moving shapes
 
 Each `move` or `spin` shape becomes a joint pair under map gobj 6:
@@ -279,8 +299,8 @@ the character select works as usual, then Start goes straight into a match on th
 select (one player is enough), a time match with no clock that can be paused, and the editor open from the first frame. Going back to
 the menus ends the session.
 
-- The session stage is the host of the stage the editor saved (`ingame_stage.json`): Battlefield (31) or Final
-  Destination (32). Changing the Host row, or loading a shared stage with the other host, saves it and the HUD says
+- The session stage is the host of the stage the editor saved (`ingame_stage.json`): Battlefield (31), Final
+  Destination (32), or in the Melee Unlocked fork Dream Land (28), Yoshi's Story (8) or Fountain of Dreams (2). Changing the Host row, or loading a shared stage with the other host, saves it and the HUD says
   `Host changes when you restart the session`; the stage file cannot change under a running match. A stage installed
   in another slot wins: when `Mods/StageBuilder/session_stage.txt` names a stage other than 31 or 32 (`mu_export.py
   --install --slot` writes it, `ingame.remember_launch`), the session plays that slot.
@@ -404,7 +424,7 @@ fixed limits. Added:
 
 | Field | Meaning |
 |---|---|
-| `host` | `"battlefield"` (default) or `"finaldestination"` |
+| `host` | `"battlefield"` (default), `"finaldestination"`, or (in-game only, see *Backdrop hosts*) `"dreamland"`, `"yoshistory"`, `"fountain"` |
 | `backgrounds` | 1 to 3 of `sky`, `space`, `sunset`, `night`, `host` (Battlefield's own); replaces `background` |
 | `item_rates` | `{item name: frequency}` for `grGroundParam` (names: `stagedoc.ITEMS`) |
 | `camera_distance` | `[min, max]` camera zoom distance |

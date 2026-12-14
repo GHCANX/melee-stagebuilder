@@ -122,6 +122,10 @@ def slot_file(doc, slot=None):
 
 def export(doc, out_root, host_dat=None, iso_path=None, mex=False, native=False, slot=None):
     plan, warn = bake.plan(doc, native=native)
+    if bake.HOSTS[plan["host"]].get("backdrop"):
+        raise stagedoc.DocError(f"host {plan['host']}: a backdrop host's stages are played in the game itself (the "
+                                "Custom stage tile, or VS Mode > Stage Builder), not baked into a file. Export it as "
+                                "an .sbstage (stagebuilder/sbstage.py) or pick Battlefield or Final Destination")
     target = slot_file(doc, slot)
     if target:
         plan["map_parts"] = bake.SLOT_MAP_PARTS[os.path.splitext(target)[0]]
@@ -218,7 +222,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BOOT_SCRIPT = os.path.join(HERE, "boot_match.txt")
 BOOT_EDITOR_SCRIPT = os.path.join(HERE, "boot_match_editor.txt")
 # External stage ids that Melee Unlocked's --match and MELEE_TEST_VS_STAGE take.
-HOST_STAGE_IDS = {"battlefield": 31, "finaldestination": 32}
+HOST_STAGE_IDS = {name: h["stage"] for name, h in bake.HOSTS.items()}
 BOOT_FIGHTER = 2  # Fox
 
 

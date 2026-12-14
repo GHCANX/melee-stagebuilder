@@ -29,12 +29,50 @@ static class Bake
     // The plan layout this baker reads; stagebuilder/bake.py PLAN_FORMAT must match.
     const string PlanFormat = "mu-stage-plan/2";
 
-    internal sealed record HostRoles(int Static, int Movers, int[] Backgrounds, int SinglePlayerBg, int Groups);
-    internal static HostRoles RolesOf(string host) => Hosts[host];
+    // Static (-1: none): the static layout's group; Movers: the moving shapes' and live pool's group; Backgrounds
+    // and SinglePlayerBg (-1: none): the groups that get the Stage Builder's sky; Groups: the host's map group count.
+    // Keep (backdrop hosts): the host's own backdrop groups, kept as they are (meshes, animations) but for the
+    // joints StripJoints names (group, joint index in TreeList order), which lose their meshes (platform parts
+    // that share a group with the backdrop). Every other group but the roles' loses its meshes, and on these hosts
+    // every kept or stripped group also loses its collision links, which name the host's collision groups (gone:
+    // coll_data is the stage's own).
+    internal sealed record HostRoles(int Static, int Movers, int[] Backgrounds, int SinglePlayerBg, int Groups,
+                                     int[]? Keep = null, (int Group, int Joint)[]? StripJoints = null)
+    {
+        public bool Backdrop => Keep != null;
+    }
+    internal static HostRoles RolesOf(string host) => Hosts.TryGetValue(host, out var r) ? r
+        : throw new Exception($"unknown host {host} (one of {string.Join(", ", Hosts.Keys)})");
+    internal static IEnumerable<string> HostNames => Hosts.Keys;
     static readonly Dictionary<string, HostRoles> Hosts = new()
     {
         ["battlefield"] = new(0, 6, new[] { 1, 2, 4 }, 5, 7),
         ["finaldestination"] = new(0, 3, new[] { 1 }, 1, 10),
+        // Backdrop hosts. Map groups read with `hsdtool roles` and `roles-joints` from a vanilla NTSC 1.02 disc, and
+        // what their code does from the decomp (gr/groldpupupu.c, grstory.c, grizumi.c). Group 0 holds only joints
+        // (camera, lights) on every one: the live pool goes there (the Melee Unlocked fork binds and re-syncs its
+        // collision, sb_attach_runtime_host). The stage's floor, platforms and the parts that stand on them lose
+        // their meshes; the sky, scenery and animated backdrop stay.
+        //
+        // Dream Land (GrOp.dat): 1 Whispy's animation, 2 birds and Dedede, 3 the sky, 5 Whispy, the trees and
+        // their apples (but 1 and 12, the stage's back walls, and 2, the shade on its floor), 7 Whispy's face and
+        // the bushes (but 11, 12, 14, 15, the fences behind the floor). Gone: 4 the floor and the three platforms
+        // with the ground in front, 6 the fences in front.
+        ["dreamland"] = new(-1, 0, Array.Empty<int>(), -1, 8, new[] { 1, 2, 3, 5, 7 },
+                            new[] { (5, 1), (5, 2), (5, 12), (7, 11), (7, 12), (7, 14), (7, 15) }),
+        // Yoshi's Story (GrSt.dat): 1 the papercraft room, 3 the sea, the far islands and the sun (but 1 and 2, the
+        // platforms, 3, the trees on the stage, and 4, the stage itself). Gone: 2 Randall (the fork does not
+        // create it on a base stage). The Shy Guys still fly by (gobj 3's code).
+        ["yoshistory"] = new(-1, 0, Array.Empty<int>(), -1, 4, new[] { 1, 3 },
+                             new[] { (3, 1), (3, 2), (3, 3), (3, 4) }),
+        // Fountain of Dreams (GrIz.dat): 1 the sky, aurora, stars and woods, 2 the mirror and the fountain's top
+        // (but 1 to 3, the platforms' copies), 3 the pillars, the statues and the fountain with its streams (but
+        // 1 to 3, the platforms, 7 to 9, the stage and its pond, 14 to 34, the falls off its edge, 35, its column),
+        // 4 the fountain's spray.
+        ["fountain"] = new(-1, 0, Array.Empty<int>(), -1, 5, new[] { 1, 2, 3, 4 },
+                           new[] { (2, 1), (2, 2), (2, 3), (3, 1), (3, 2), (3, 3), (3, 7), (3, 8), (3, 9) }
+                               .Concat(Enumerable.Range(14, 22).Where(j => j != 20 && j != 28).Select(j => (3, j)))
+                               .ToArray()),
     };
 
     public static void Run(string baseDat, string planPath, string outPath)
@@ -48,7 +86,7 @@ static class Bake
                   + "stagebuilder/bake.py than hsdtool. Update both from the same commit (rebuild hsdtool) and bake again"
                 : $"not a {PlanFormat} file");
         string host = plan.GetProperty("host").GetString()!;
-        var roles = Hosts[host];
+        var roles = RolesOf(host);
         Console.WriteLine($"Baking \"{plan.GetProperty("name").GetString()}\" into {Path.GetFileName(baseDat)} ({host})...");
 
         var file = new HSDRawFile(baseDat);
@@ -59,7 +97,9 @@ static class Bake
         var gen = new POBJ_Generator { UseTriangleStrips = true, Tolerance = 0.0005f, CullMode = GenCullMode.Front };
         var bank = Textures.Bank();
 
-        Kit.ReplaceModel(mgs[roles.Static], StaticGroup(gen, bank, plan));
+        if (roles.Static >= 0) Kit.ReplaceModel(mgs[roles.Static], StaticGroup(gen, bank, plan));
+        else if (plan.GetProperty("static").GetArrayLength() != 0 || plan.GetProperty("props").GetArrayLength() != 0)
+            throw new Exception($"the {host} host has no static layout group: its stages are drawn by the live pool");
         var movers = MoverGroup(gen, bank, plan, out int moverCount, out bool hasAnim, out int[] objJoints);
         Kit.ReplaceModel(mgs[roles.Movers], movers);
         SetAnimLoops(mgs[roles.Movers], hasAnim);
@@ -67,7 +107,7 @@ static class Bake
         var bgs = plan.GetProperty("backgrounds").EnumerateArray().Select(e => e.GetString()!).ToArray();
         var bgTex = new Dictionary<string, (HSD_TOBJ tex, float tu, float tv)>();
         for (int i = 0; i < roles.Backgrounds.Length; i++) SetBackground(gen, mgs[roles.Backgrounds[i]], bgs[i % bgs.Length], bgTex);
-        SetBackground(gen, mgs[roles.SinglePlayerBg], bgs[0], bgTex);
+        if (roles.SinglePlayerBg >= 0) SetBackground(gen, mgs[roles.SinglePlayerBg], bgs[0], bgTex);
         StripLeftovers(mgs, roles);
         FlagLighting(mgs);
         mh.ModelGroups.Array = mgs;
@@ -95,12 +135,25 @@ static class Bake
     // The host's other map groups (Battlefield's 3, the background-change grid; Final Destination's effect groups)
     // keep their joints and joint animations, which the host's code creates, steps and tests, but lose their meshes
     // and material/shape animations: otherwise the retail model shows over the custom stage (a floating grid).
-    static void StripLeftovers(SBM_Map_GOBJ[] mgs, HostRoles roles)
+    internal static void StripLeftovers(SBM_Map_GOBJ[] mgs, HostRoles roles)
     {
-        var kept = new HashSet<int>(roles.Backgrounds) { roles.Static, roles.Movers, roles.SinglePlayerBg };
+        var used = new HashSet<int>(roles.Backgrounds) { roles.Static, roles.Movers, roles.SinglePlayerBg };
+        var keep = new HashSet<int>(roles.Keep ?? Array.Empty<int>());
         for (int i = 0; i < roles.Groups && i < mgs.Length; i++)
         {
-            if (kept.Contains(i) || mgs[i].RootNode == null) continue;
+            if (used.Contains(i) || mgs[i].RootNode == null) continue;
+            if (roles.Backdrop)
+            {
+                mgs[i].CollisionLinks = null;
+                mgs[i].CollisionLinkCount = 0;
+            }
+            if (keep.Contains(i))
+            {
+                var tl = mgs[i].RootNode.TreeList;
+                foreach (var (g, k) in roles.StripJoints ?? Array.Empty<(int, int)>())
+                    if (g == i && k < tl.Count) tl[k].Dobj = null;
+                continue;
+            }
             foreach (var j in mgs[i].RootNode.TreeList) j.Dobj = null;
             mgs[i].MaterialAnimations = null;
             mgs[i].ShapeAnimations = null;

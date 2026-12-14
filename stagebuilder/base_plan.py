@@ -6,7 +6,7 @@ The Melee Unlocked fork (GHCANX/melee-unlocked-stagebuilder) turns these into ov
 joins an overlay onto the stage file from the player's own disc itself, then draws every stage in the editor with
 the live pool, imported ones included: nobody runs a command and no program ships. The plans hold no game data.
 
-    python3 stagebuilder/base_plan.py OUT_DIR    writes base_battlefield.plan.json, base_finaldestination.plan.json
+    python3 stagebuilder/base_plan.py OUT_DIR    writes base_<host>.plan.json for every host (bake.HOSTS)
 """
 import json
 import os
@@ -15,7 +15,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bake  # noqa: E402
 
-HOSTS = ("battlefield", "finaldestination")
+HOSTS = tuple(bake.HOSTS)
 
 
 def base_plan(host):
