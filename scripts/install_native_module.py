@@ -9,12 +9,15 @@ the single-line `const MuGrStage mu_gr_stagebuilder = { ... };` descriptor in mu
 It also patches the checkout (each patch is skipped when already there, and the script stops with a message
 when the code it expects has moved):
   - Battlefield's and Final Destination's init (decomp gr/grbattle.c, gr/grlast.c) call sb_attach_runtime, so
-    the in-game editor attaches to stock-hosted stages;
+    the in-game editor attaches to stock-hosted stages (1.0.78 on, Melee Unlocked's own stagebuilder-native.patch
+    does that and the script leaves the decomp alone);
   - sourceport/patches/meleevs-native.patch gets the one context line 1.0.67 left behind (see MU_PATCH_FIXES);
   - the --match boot (sourceport/game/shim/mu_boot_match.c, mu_vi.c) starts the match by itself from the main
     menu, with 99 stocks, no time limit, pause allowed and each fighter in its own port.
+Melee Unlocked 1.0.78 also ships a copy of native/stagebuilder/ in sourceport/game/mexstages/stagebuilder (with
+extra code in mexstages/stagebuilder_fork/ that calls into it): native/stagebuilder/ is kept identical to that copy.
 Build with the same Melee Unlocked version as the install you run it in (the host refuses another version's
-game library). Checked against v1.0.67 (host API 44).
+game library). Checked against v1.0.78 (host API 44).
 """
 import argparse
 import os
@@ -188,9 +191,21 @@ def decomp_roots(mu_repo):
     return [r for r in roots if os.path.isfile(os.path.join(r, DECOMP_PATCHES[0][0]))]
 
 
+def hooks_bundled(mu_repo):
+    """True when Melee Unlocked's own sourceport/patches/stagebuilder-native.patch (1.0.78 on) hooks the stock
+    stages: prepare_native_sources.py then adds sb_attach_runtime itself and needs the decomp left alone."""
+    path = os.path.join(mu_repo, "sourceport", "patches", "stagebuilder-native.patch")
+    if not os.path.isfile(path):
+        return False
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return "sb_attach_runtime" in f.read()
+
+
 def patch_checkout(mu_repo):
     apply_patches(mu_repo, SHIM_PATCHES)
     apply_patches(mu_repo, MU_PATCH_FIXES)
+    if hooks_bundled(mu_repo):
+        return
     roots = decomp_roots(mu_repo)
     if not roots:
         print("note: decomp sources not found yet; the grbattle.c/grlast.c hooks are added after "
@@ -201,11 +216,12 @@ def patch_checkout(mu_repo):
 
 def build_game(mu_repo, build_dir, cpu="AVX2"):
     prep = os.path.join(mu_repo, "tools", "prepare_native_sources.py")
+    bundled = hooks_bundled(mu_repo)
     if os.path.isfile(prep):
-        for root in decomp_roots(mu_repo):  # a fresh checkout is prepared only from clean decomp sources
+        for root in ([] if bundled else decomp_roots(mu_repo)):  # a fresh checkout is prepared only from clean decomp sources
             remove_patches(root, DECOMP_PATCHES)
         subprocess.run([sys.executable, prep], cwd=mu_repo, check=True)
-    for root in decomp_roots(mu_repo):  # prepare_native_sources.py can rewrite the decomp sources
+    for root in ([] if bundled else decomp_roots(mu_repo)):  # prepare_native_sources.py can rewrite the decomp sources
         apply_patches(root, DECOMP_PATCHES)
     game_src = os.path.join(mu_repo, "sourceport", "game")
     if not os.path.isdir(game_src):

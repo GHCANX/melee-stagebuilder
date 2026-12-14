@@ -359,6 +359,13 @@ SB_API bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* 
  * sticks and the D-Pad, which are drawn as shapes alone). */
 SB_API const char* sb_glyph_name(uint8_t glyph);
 SB_API const char* sb_glyph_letter(uint8_t glyph);
+/* Text for the game's SisLib text (HSD_SisLib_803A67EC), which knows only letters, digits, space and " ' , - . :
+ * and reads any other byte as the first half of a two-byte Shift-JIS character: a lone "&", "!" or "_" (keys on the
+ * name keyboard, and any stage name) took the string's end with it and went on encoding stack garbage, which filled
+ * the match's small SisLib heap (0x4800) and stopped the game. The symbols the font has become their full-width
+ * pairs, anything else a space. Off Melee Unlocked (MU_NATIVE) the result also stays within what the retail
+ * encoder's 128-byte buffer holds, its kerning bytes counted. Writes at most cap - 1 bytes and a NUL, never half a pair; returns the length. */
+SB_API uint32_t sb_sis_text(char* out, uint32_t cap, const char* in);
 /* Single-player convenience wrapper (formats port 0). */
 SB_API int  sb_editor_hud_text(const SbEditor* ed, char* buf, uint32_t cap);
 
