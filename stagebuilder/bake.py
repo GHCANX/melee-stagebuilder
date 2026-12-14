@@ -466,6 +466,8 @@ def plan(doc, native=False):
                     meshes.insert(0, _rope_mesh(s, i, pivot))
                 else:
                     anim.update(clockwise=bool(b[1] & stagedoc.BHF_CW))
+                    # a shared pivot (offset from the centre in a, b): the joint pair turns about it instead
+                    pivot = [s["x"] + b[3], s["y"] + b[4]]
             else:
                 anim = dict(type="static")
             shape_map.append([group if group is not None else -1, -1, mover_idx])

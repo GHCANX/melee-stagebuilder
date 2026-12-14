@@ -345,6 +345,13 @@ static void animate(const SbEdShape* s, uint32_t frame, float pend_angle, float*
         *rot += ang;
         return;
     }
+    if (s->behav_kind == SB_BH_SEESAW || s->behav_kind == SB_BH_BRIDGE) {
+        /* tilted about its own centre by the angle its behaviour reached (a bridge plank also moves by its offset) */
+        float ang = pend_angle;
+        if (!(ang == ang) || ang > 2.0f || ang < -2.0f) ang = 0.0f; /* the engine keeps it within its stops */
+        *rot += ang;
+        return;
+    }
     if (s->behav_kind == SB_BH_MOVE) {
         uint32_t period = s->behav_period >= 2u ? s->behav_period : 240u;
         float t = (float)(frame % period) / (float)period;
@@ -354,7 +361,18 @@ static void animate(const SbEdShape* s, uint32_t frame, float pend_angle, float*
     } else if (s->behav_kind == SB_BH_SPIN) {
         uint32_t period = s->behav_period >= 2u ? s->behav_period : 360u;
         float turn = (float)(frame % period) / (float)period * 2.0f * 3.14159265f;
-        *rot += s->behav_cw ? -turn : turn;
+        if (s->behav_cw) turn = -turn;
+        *rot += turn;
+        /* about a shared pivot (behav_a, behav_b from the centre; 0, 0 = the centre): the centre goes round it too */
+        float ax = s->behav_a, ay = s->behav_b;
+        if (!(ax == ax) || !(ay == ay) || ax > SB_SPIN_PIVOT_MAX || ax < -SB_SPIN_PIVOT_MAX ||
+            ay > SB_SPIN_PIVOT_MAX || ay < -SB_SPIN_PIVOT_MAX) ax = ay = 0.0f;
+        if (ax != 0.0f || ay != 0.0f) {
+            float c = cosf(turn), sn = sinf(turn);
+            float px = *x + ax, py = *y + ay;
+            *x = px + (-ax) * c - (-ay) * sn;
+            *y = py + (-ax) * sn + (-ay) * c;
+        }
     }
 }
 
@@ -378,8 +396,9 @@ static void put_rope(PoolWriter* pw, const SbEdShape* s, float ox, float oy, flo
     pw->tint = tint;
 }
 
+/* ghost: drawn like a decoration (filled, no collision), as a falling worn crumble. */
 static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t frame, float pend_angle, float ox,
-                      float oy) {
+                      float oy, bool ghost) {
     float sx = s->x + ox, sy = s->y + oy, rot = s->rot_deg * SB_POOL_DEG2RAD;
     if (live) animate(s, frame, pend_angle, &sx, &sy, &rot);
     pw->z = s->z;
@@ -387,7 +406,7 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
     pw->z = s->z;
     pw->depth = s->depth > 0.0f ? s->depth : SB_ED_DEFAULT_DEPTH;
     float c = cosf(rot), sn = sinf(rot);
-    bool solid = s->solidity != SB_SOLID_DECO;
+    bool solid = s->solidity != SB_SOLID_DECO && !ghost;
     bool coll = live && solid;
     pw->ledges = solid && (s->flags & SB_SHAPE_LEDGES) != 0u;
     pw->solidity = s->solidity < SB_SOLIDITY_COUNT ? s->solidity : (uint8_t)SB_SOLID_FULL;
@@ -482,7 +501,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         pw.owner = i;
         pw.tint = (playing && live && (live->tint[i] >> 24) == 1u) ? live->tint[i] : 0u;
         put_shape(&pw, &ed->doc.shapes[i], playing, live ? live->frame : 0u, (playing && live) ? live->angle[i] : 0.0f,
-                  ox, oy);
+                  ox, oy, playing && live && ((live->ghost >> i) & 1u));
     }
     pw.owner = SB_POOL_NO_OWNER;
     pw.tint = 0u;

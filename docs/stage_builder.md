@@ -401,10 +401,80 @@ fixed limits. Added:
 | `camera_distance` | `[min, max]` camera zoom distance |
 | `items` | up to 20 item spawn points |
 
-Behaviours `move` (`dx`, `dy`, `period`), `spin` (`period`, `clockwise`) and `swing` (`angle`, `length`, `period`)
+Behaviours `move` (`dx`, `dy`, `period`), `spin` (`period`, `clockwise`, `pivot`) and `swing` (`angle`, `length`, `period`)
 are baked. `crumble`, `bounce`, `conveyor` and `breakable` are baked into the `SBB2` table with `--native`, and
-otherwise warned about. A `pendulum` (`angle`, `length`) is baked at rest; the native module hides that copy and runs
+otherwise warned about. A `pendulum` (`angle`, `length`), a `seesaw` (`tilt`) or a `bridge` (`chain`) is baked at rest; the native module hides that copy and runs
 it in the match (below).
+
+### Seesaw
+
+A `seesaw` shape (`{"type": "seesaw", "tilt"}`) is Seesaw's plank (melee-physics-stages
+`tools/physics_stages/seesaw.c`), run by `gr_stagebuilder.c` (`step_seesaw`) and drawn by the live pool, which turns
+the shape about its own centre by the angle it reached. Each frame:
+
+- every fighter standing on it (its floor is the shape) tips it by weight × distance from the centre
+  (`SB_SEESAW_WEIGHT_K`), and one that has just landed kicks it by weight × fall speed × distance;
+- an attack within reach of the plank pushes it by its strength (as the pendulum's) × the vertical part of its angle
+  × distance, once per `SB_SEESAW_ATK_CD` frames per fighter;
+- a spring pulls it toward level, it is damped and its speed limited, and it stops at `tilt` degrees either way
+  (0..80, 0 = 25) with a small bounce;
+- a fighter standing still (Wait) on it past 6° slides downhill, through the conveyor op;
+- a fighter on an end that rises faster than 1.4 units per frame is launched straight up: the stage hazard callback
+  the pendulum registered (`sb_pend_device`, the game's single slot) asks `sb_seesaw_launch` first, which gives a
+  set knockback of 40 to 110 by the end's speed, once per 60 frames.
+
+Every value from the stage file or a fighter is clamped and the state lives in the match's heap, so rollback
+restores it. `examples/seesaw.json` is Seesaw: a 180-unit plank over a pit, on a stone fulcrum. The old stage's two
+barrel cannons are not ported yet.
+
+### Rope bridge
+
+A `bridge` shape (`{"type": "bridge", "chain"}`) is one plank of Rope Bridge (melee-physics-stages
+`tools/physics_stages/rope_bridge.c`), run by `gr_stagebuilder.c` (`step_bridge`) and drawn by the live pool. All
+planks with the same `chain` (0 or 1, so two bridges per stage) make one bridge: they are sorted left to right, the
+points where neighbouring planks meet become rope nodes, and the two outer nodes are pinned. Each plank is moved and
+turned every frame to follow the two nodes at its ends. A bridge has three modes:
+
+- **intact**: the nodes are a damped string pulled back toward the shape drawn in the editor. A fighter standing on a
+  plank presses its two nodes down by weight, one that lands kicks them by fall speed, and an attack within reach
+  pushes the nearest plank. A fighter on a node that springs up faster than 1.6 units per frame is launched up with a
+  set knockback of 35 to 110 (the same hazard callback as the seesaw, `sb_seesaw_launch`). A dip of 15 units, or a
+  dip of 8 held for 30 frames, snaps the bridge: the plank under the strain is hidden and loses its collision.
+- **snapped**: the two halves fall as rope with rigid planks under gravity and hang from the cliffs; a plank tilted
+  past about 38° or hanging past vertical loses its collision until it turns back.
+- **reeling**: after 360 frames the halves are pulled back to the drawn shape over 75 frames, and the snapped plank
+  returns two fifths of the way in.
+
+Every value is clamped and the state lives in the match's heap, so rollback restores it. `examples/rope_bridge.json`
+is Rope Bridge: ten wooden planks between two cliffs, with a platform over each cliff and one above the middle. The
+old stage's moving cloud platform, its rope rails and its plank stretching are not ported.
+
+### Spin about a shared pivot
+
+A spin turns about its shape's centre, or about `"pivot": [x, y]` (world units, at most 500 from the centre on each
+axis). The pivot is kept as its offset from the centre in the behaviour's `a` and `b`, so moving the shape moves its
+pivot with it, and a stage from before has none. The baker uses it as the mover's pivot (the parent joint's
+translation), and the live pool turns the shape's centre about it along with the shape. Shapes with the same pivot
+and period turn as one body: `examples/barrel_roll.json` is Barrel Roll (melee-physics-stages
+`tools/physics_stages/barrel_roll.c`), a hollow square of four slabs with four platforms inside, turning once every
+1500 frames about (0, 100). The old stage's one-second delay and four-second ease-in are left out: the turn is a
+looping animation from frame 0, so rollback and in-between frames treat it like any other spin. Its lines are
+dynamic, so a slab re-sorts into floor, wall or ceiling as it turns, and a platform is solid only while it faces up.
+
+### Worn crumble
+
+A crumble with a `wear` time (`{"type": "crumble", "wear", "meteor", "period"}`) is Crumble Tiles' tile
+(melee-physics-stages `tools/physics_stages/crumble_tiles.c`), run by `gr_stagebuilder.c`; without one it is the
+classic crumble. Each fighter standing on it, or hanging on its ledge with its near top corner up to 20 units ahead
+(3 behind, at most 40 below the top), wears it a point a frame. A downward hit on its top (sin(angle) at most -0.5, not
+the Sakurai angle, within the hitbox's radius + 6 of the top) with strength 8 or more (damage + bkb x 0.10 + kbg x
+0.05, as the pendulum) wears it strength x `meteor`, once every 20 frames per fighter. From half wear it cracks
+(sound 0x5A, once), shakes up to 1.2 units and darkens to 45% (the pool's `set_slot_tint`, through the host's
+`set_tint`); at `wear` it falls (sound 0x56): it stops colliding but is still drawn (`set_solid`, `SbPoolLive.ghost`)
+and drops at 0.35 per frame per frame for 50 frames, then it is gone. It comes back `period` frames later (default 240)
+once no fighter is within 6 units of it. The host reads the ledge from the fighter's state (`ftCo_MS_CliffCatch` and
+the 11 ledge states after it) and facing. Not ported: the tile tumbling as it falls, its unfolding as it regrows, and
+the countdown digits under it. Its state lives in the module's match state, so rollback restores it.
 
 ### Swing and pendulum
 

@@ -88,8 +88,41 @@ static void hop_owner(void* c, uint16_t j, void* f, uint8_t port) {
     if (!(j & 0x8000u) || port >= 4u) { fprintf(stderr, "pendulum owner %x port %u\n", j, port); abort(); }
     if (s_live && (j & 0x7FFFu) < SB_ED_MAX_SHAPES) s_live->tint[j & 0x7FFFu] = 0x01000000u | port;
 }
-static const SbHostOps k_host = { .set_joint_rotation = hop_rot, .attacker_hit = hop_attacker, .shield_hit = hop_shield,
-                                  .set_owner = hop_owner };
+static int shape_of(uint16_t j) { return (j & 0x8000u) && (j & 0x7FFFu) < SB_ED_MAX_SHAPES ? (int)(j & 0x7FFFu) : -1; }
+static void hop_offset(void* c, uint16_t j, float dx, float dy) {
+    (void)c; float f[2] = { dx, dy }; need_finite("offset", 2, f);
+    int i = shape_of(j);
+    if (s_live && i >= 0) { s_live->offset[i][0] = dx; s_live->offset[i][1] = dy; }
+}
+static void hop_hidden(void* c, uint16_t j, bool h) {
+    (void)c; int i = shape_of(j);
+    if (s_live && i >= 0) { if (h) s_live->hidden |= 1ull << i; else s_live->hidden &= ~(1ull << i); }
+}
+static void hop_tint(void* c, uint16_t j, uint32_t rgb) {
+    (void)c;
+    if (rgb && (rgb >> 24) != 1u) { fprintf(stderr, "crumble tint %x\n", rgb); abort(); }
+    int i = shape_of(j);
+    if (s_live && i >= 0) s_live->tint[i] = rgb;
+}
+static void hop_solid(void* c, uint16_t g, bool s) {
+    (void)c; int i = shape_of(g);
+    if (s_live && i >= 0) { if (s) s_live->ghost &= ~(1ull << i); else s_live->ghost |= 1ull << i; }
+}
+static void hop_sound(void* c, int32_t sfx) {
+    (void)c;
+    if (sfx < 0 || sfx > 0xFFFF) { fprintf(stderr, "sound %d\n", sfx); abort(); }
+}
+static void hop_conveyor(void* c, void* f, float dx, float dy) {
+    (void)c; (void)f;
+    if (!(dx == dx) || !(dy == dy) || fabsf(dx) > 1000.0f || fabsf(dy) > 1000.0f) {
+        fprintf(stderr, "conveyor %f %f\n", dx, dy);
+        abort();
+    }
+}
+static const SbHostOps k_host = { .apply_conveyor = hop_conveyor, .set_joint_hidden = hop_hidden, .set_joint_offset = hop_offset,
+                                  .set_joint_rotation = hop_rot, .attacker_hit = hop_attacker, .shield_hit = hop_shield,
+                                  .set_owner = hop_owner, .set_tint = hop_tint, .set_solid = hop_solid,
+                                  .play_sound = hop_sound };
 
 static const SbLivePoolOps k_ops = { op_slot, op_coll, op_cursor, op_tri, op_tex, op_owner, op_depth,
                                      op_outline, op_ledges, op_oneway, op_tint };
@@ -147,7 +180,7 @@ static const char k_rich[] =
     "  {\"kind\": \"wedge\", \"solidity\": \"platform\", \"texture\": \"ice\", \"x\": 40, \"y\": 20, \"w\": 30, \"h\": 12, \"rot\": 15, \"depth\": 40, \"mirror\": true,\n"
     "   \"behaviour\": {\"type\": \"move\", \"period\": 240, \"dx\": 30, \"dy\": -12}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": -40, \"y\": 30, \"w\": 20, \"h\": 20,\n"
-    "   \"behaviour\": {\"type\": \"spin\", \"period\": 360, \"clockwise\": true}},\n"
+    "   \"behaviour\": {\"type\": \"spin\", \"period\": 360, \"clockwise\": true, \"pivot\": [-20, 300]}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"above\", \"texture\": \"wood\", \"x\": 0, \"y\": 50, \"w\": 40, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"bounce\", \"power\": 3.5}},\n"
     "  {\"kind\": \"box\", \"solidity\": \"below\", \"texture\": \"lava\", \"x\": 70, \"y\": -5, \"w\": 20, \"h\": 6,\n"
@@ -160,10 +193,20 @@ static const char k_rich[] =
     "   \"points\": [[-30, -15], [30, -15], [20, 15], [0, 5], [-20, 15]]},\n"
     "  {\"kind\": \"polygon\", \"solidity\": \"deco\", \"texture\": \"cloud\", \"x\": 0, \"y\": 80, \"w\": 10, \"h\": 10,\n"
     "   \"points\": [[0, 0], [10, 0], [0, 10]], \"behaviour\": {\"type\": \"spin\", \"period\": 2}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -20, \"y\": 10, \"w\": 11, \"h\": 3,\n"
+    "   \"behaviour\": {\"type\": \"bridge\"}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -9, \"y\": 8, \"w\": 11, \"h\": 3,\n"
+    "   \"behaviour\": {\"type\": \"bridge\"}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": 2, \"y\": 10, \"w\": 11, \"h\": 3,\n"
+    "   \"behaviour\": {\"type\": \"bridge\", \"chain\": 1}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"
-    "   \"behaviour\": {\"type\": \"pendulum\", \"angle\": 90, \"length\": 58}}\n"
+    "   \"behaviour\": {\"type\": \"pendulum\", \"angle\": 90, \"length\": 58}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"solid\", \"texture\": \"wood\", \"x\": 0, \"y\": 20, \"w\": 90, \"h\": 4,\n"
+    "   \"behaviour\": {\"type\": \"seesaw\", \"tilt\": 30}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"solid\", \"texture\": \"stone\", \"x\": 30, \"y\": 37, \"w\": 24, \"h\": 6, \"ledges\": true,\n"
+    "   \"behaviour\": {\"type\": \"crumble\", \"wear\": 12, \"meteor\": 0.5, \"period\": 20}}\n"
     " ],\n"
     " \"props\": [\n"
     "  {\"kind\": \"tree\", \"solid\": false, \"x\": -50, \"y\": 0, \"scale\": 1.5, \"rot\": 0},\n"
@@ -316,19 +359,40 @@ int main(int argc, char** argv) {
                 ft[k].port = (uint8_t)k;
                 ft[k].hitbox_count = 1;
                 ft[k].hitboxes[0] = (SbHitboxSnapshot){ 30.0f, 38.0f, 6.0f, 20.0f, 38.0f, 14.0f, k ? 361 : 45, 100, 40, 0 };
+                ft[k].floor_group = -1;
                 ft[k].shield = k == 1;
                 ft[k].shield_x = 40.0f; ft[k].shield_y = 38.0f; ft[k].shield_r = 10.0f;
             }
             SbHurtCapsule cap = { 25.0f, 30.0f, 35.0f, 46.0f, 4.0f };
             SbStageHit hit;
-            for (int f = 0; f < 40; f++) {
+            /* and the worn crumble (the last shape): stood on, hung from and hit downwards, falls and comes back;
+             * P1 stands on, lands on and leaves the seesaw before it */
+            for (int f = 0; f < 120; f++) {
                 ft[0].x = (float)(f % 7) * 10.0f - 30.0f;
+                ft[0].grounded = (f % 3) != 0;
+                ft[0].floor_group = ft[0].grounded && ed->doc.shape_count >= 2u
+                    ? (int32_t)(0x8000u | (ed->doc.shape_count - 2u)) : -1;
+                ft[0].weight = (f & 32) ? 1e30f : 100.0f;
+                ft[0].vel_y = (f & 1) ? -9.0f : (float)f;
+                ft[0].idle = (f & 4) != 0;
+                ft[0].hitboxes[0].angle = (f & 2) ? 270 : 45;
+                ft[1].grounded = (f & 8) != 0;
+                ft[1].floor_group = ft[1].grounded ? (int32_t)(0x8000u | (ed->doc.shape_count - 1u)) : -1;
+                ft[1].on_ledge = (f & 4) != 0;
+                ft[1].facing = (f & 16) ? -1.0f : 1.0f;
+                ft[1].x = ft[1].on_ledge ? 12.0f : 30.0f;
+                ft[1].y = ft[1].on_ledge ? 30.0f : 40.0f;
                 sb_step_frame(&st, ft, 2, &k_host, NULL);
                 if (sb_pendulum_contact(&st, (uint8_t)(f % 12), 3, false, f & 1 ? 1.0f : -1.0f, &cap, 1, &hit) &&
                     (hit.damage < 0 || hit.damage > 10000 || hit.angle < 0 || hit.angle >= 361 || hit.kbg < 0 ||
                      hit.kbg > 10000 || hit.wdsk < 0 || hit.wdsk > 10000)) {
                     fprintf(stderr, "iteration %ld: pendulum hit %d %d %d %d\n", i, hit.damage, hit.angle, hit.kbg,
                             hit.wdsk);
+                    abort();
+                }
+                if (sb_seesaw_launch(&st, (uint8_t)(f % 13), &hit) &&
+                    (hit.angle != 90 || hit.wdsk < 0 || hit.wdsk > 255 || hit.damage != 1)) {
+                    fprintf(stderr, "iteration %ld: seesaw launch %d %d %d\n", i, hit.damage, hit.angle, hit.wdsk);
                     abort();
                 }
             }
