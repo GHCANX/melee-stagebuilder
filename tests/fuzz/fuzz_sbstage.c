@@ -244,6 +244,8 @@ static const char k_rich[] =
     "   \"behaviour\": {\"type\": \"portal\", \"pair\": 1, \"mirror\": true}},\n"
     "  {\"kind\": \"box\", \"solidity\": \"deco\", \"texture\": \"grass\", \"x\": 12, \"y\": 60, \"w\": 2, \"h\": 66, \"rot\": 20,\n"
     "   \"behaviour\": {\"type\": \"vine\"}},\n"
+    "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"wood\", \"x\": -40, \"y\": -30, \"w\": 40, \"h\": 40,\n"
+    "   \"behaviour\": {\"type\": \"log\"}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"

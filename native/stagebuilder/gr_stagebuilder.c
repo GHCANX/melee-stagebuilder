@@ -1311,6 +1311,7 @@ typedef struct SbVineGeom {
 static void vine_geom(const SbBehaviourDesc* d, SbVineGeom* g) {
     g->rot0 = clampf_nan(d->rot, -SB_VINE_MAX_ANGLE, SB_VINE_MAX_ANGLE);
     g->len = clampf_nan(d->h, SB_VINE_MIN_LENGTH, SB_VINE_MAX_LENGTH);
+    if (g->len < SB_VINE_MIN_LENGTH) g->len = SB_VINE_MIN_LENGTH; /* not a number: 0 */
     sb_vine_pivot(clampf_nan(d->x, -20000.0f, 20000.0f), clampf_nan(d->y, -20000.0f, 20000.0f), g->len, g->rot0,
                   &g->px, &g->py);
 }
@@ -1411,6 +1412,7 @@ static void step_vines(SbStageState* st, const SbFighterSnapshot* fighters, uint
                 if (seg_dist2(hx, hy, ax, ay, bx, by, &cx, &cy) > SB_VINE_GRAB_R * SB_VINE_GRAB_R) continue;
                 float dx = cx - g->px, dy = cy - g->py, r = sqrtf(dx * dx + dy * dy);
                 if (r < rmin) r = rmin;
+                if (r < 1.0f) r = 1.0f;
                 if (r > g->len) r = g->len;
                 float w = (clampf_nan(ft->vel_x, -50.0f, 50.0f) * cs[v] + clampf_nan(ft->vel_y, -50.0f, 50.0f) * sn[v]) / r;
                 bool others = false;
@@ -1468,6 +1470,79 @@ static void step_vines(SbStageState* st, const SbFighterSnapshot* fighters, uint
         v->omega = om;
         if (ops && ops->set_joint_rotation && v->desc.jobj_idx != SB_NO_INDEX)
             ops->set_joint_rotation(ctx, v->desc.jobj_idx, geo[k].px, geo[k].py, th - geo[k].rot0);
+    }
+}
+
+/* ---- Log (Log Roll: tools/physics_stages/log_roll.c in melee-physics-stages) ----
+ * State: theta the drawn turn, omega the top surface's speed (+ right), fall_y the centre's height from where it is
+ * drawn, pending_w its vertical speed, age the swell's frame. */
+static void step_log(SbBehaviourState* bs, const SbFighterSnapshot* fighters, uint32_t fighter_count,
+                     const SbHostOps* ops, void* ctx) {
+    float cx = clampf_nan(bs->desc.x, -20000.0f, 20000.0f), cy0 = clampf_nan(bs->desc.y, -20000.0f, 20000.0f);
+    float r = clampf_nan(bs->desc.w, 2.0f, 4000.0f) * 0.5f;
+    if (r < 1.0f) r = 1.0f; /* not a number: 0 */
+    bs->fall_y = clampf_nan(bs->fall_y, -SB_LOG_MAX_DIP, SB_LOG_MAX_RISE);
+    bs->pending_w = clampf_nan(bs->pending_w, -SB_LOG_MAX_VY, SB_LOG_MAX_VY);
+    bs->omega = clampf_nan(bs->omega, -SB_LOG_MAX_W, SB_LOG_MAX_W);
+    bs->theta = clampf_nan(bs->theta, -SB_PI, SB_PI);
+    float cy = cy0 + bs->fall_y, load = 0.0f, push = 0.0f;
+    for (uint32_t i = 0; i < SB_PEND_SLOTS; i++) if (bs->hit_cd[i]) bs->hit_cd[i]--;
+
+    for (uint32_t f = 0; f < fighter_count; f++) {
+        const SbFighterSnapshot* ft = &fighters[f];
+        uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+        uint16_t bit = (uint16_t)(1u << slot);
+        float w = clampf_nan(ft->weight, 0.0f, 1000.0f);
+        bool on = ft->grounded && ft->floor_group >= 0 && (int32_t)bs->desc.group_idx == ft->floor_group &&
+                  clampf_nan(ft->y, -20000.0f, 20000.0f) > cy;
+        if (on) {
+            load += w * SB_LOG_WEIGHT_K;
+            if (bs->air_mask & bit) bs->pending_w -= SB_LOG_LAND_K * w * fabsf(clampf_nan(bs->last_vy[slot], -50.0f, 50.0f));
+            if (!ft->state_owns_pos && ops && ops->apply_conveyor) ops->apply_conveyor(ctx, ft->gobj, bs->omega, 0.0f);
+            push -= SB_LOG_RUN_K * w * clampf_nan(ft->vel_x, -50.0f, 50.0f); /* the feet push the surface back */
+        }
+        if (ft->grounded) {
+            bs->air_mask &= (uint16_t)~bit;
+        } else {
+            bs->air_mask |= bit;
+            bs->last_vy[slot] = clampf_nan(ft->vel_y, -50.0f, 50.0f);
+        }
+
+        /* Attacks that touch it: their torque about its centre changes the spin. */
+        if (bs->hit_cd[slot]) continue;
+        uint8_t nh = ft->hitbox_count > SB_MAX_HITBOXES ? (uint8_t)SB_MAX_HITBOXES : ft->hitbox_count;
+        for (uint8_t h = 0; h < nh; h++) {
+            const SbHitboxSnapshot* hb = &ft->hitboxes[h];
+            float px = clampf_nan(hb->x, -20000.0f, 20000.0f) - cx, py = clampf_nan(hb->y, -20000.0f, 20000.0f) - cy;
+            float rr = r + clampf_nan(hb->radius, 0.0f, 200.0f);
+            if (px * px + py * py > rr * rr) continue;
+            float a = (hb->angle == 361 ? SB_PEND_ANGLE_361 : clampf_nan((float)hb->angle, -360.0f, 360.0f)) * (SB_PI / 180.0f);
+            float fx = cosf(a) * (ft->facing < 0.0f ? -1.0f : 1.0f), fy = sinf(a);
+            float str = clampf_nan(hb->damage, 0.0f, 999.0f) + clampf_nan((float)hb->bkb, 0.0f, 999.0f) * SB_PEND_BKB_SCALE
+                        + clampf_nan((float)hb->kbg, 0.0f, 999.0f) * SB_PEND_KBG_SCALE;
+            /* a counter-clockwise torque turns the top surface left */
+            bs->omega -= SB_LOG_SPIN_K * str * (px * fy - py * fx) / r;
+            bs->pending_w += SB_LOG_HIT_BOB_K * str * fy;
+            if (ops && ops->attacker_hit) ops->attacker_hit(ctx, ft->gobj, hb->index, 0);
+            bs->hit_cd[slot] = SB_LOG_HIT_CD;
+            break;
+        }
+    }
+
+    bs->omega = clampf_nan((bs->omega + push) * (1.0f - SB_LOG_FRICTION), -SB_LOG_MAX_W, SB_LOG_MAX_W);
+    bs->age = (uint16_t)((bs->age + 1u) % SB_LOG_SWELL_FRAMES);
+    float rest = SB_LOG_SWELL_AMP * sinf((float)bs->age * (2.0f * SB_PI / (float)SB_LOG_SWELL_FRAMES));
+    bs->pending_w = clampf_nan((bs->pending_w + SB_LOG_SPRING * (rest - bs->fall_y) - load) * SB_LOG_DAMP,
+                               -SB_LOG_MAX_VY, SB_LOG_MAX_VY);
+    bs->fall_y += bs->pending_w;
+    if (bs->fall_y < -SB_LOG_MAX_DIP) { bs->fall_y = -SB_LOG_MAX_DIP; if (bs->pending_w < 0.0f) bs->pending_w = 0.0f; }
+    if (bs->fall_y > SB_LOG_MAX_RISE) { bs->fall_y = SB_LOG_MAX_RISE; if (bs->pending_w > 0.0f) bs->pending_w = 0.0f; }
+    bs->theta -= bs->omega / r; /* the top moving right is a clockwise turn */
+    if (bs->theta < -SB_PI) bs->theta += 2.0f * SB_PI;
+    if (bs->theta > SB_PI) bs->theta -= 2.0f * SB_PI;
+    if (bs->desc.jobj_idx != SB_NO_INDEX && ops) {
+        if (ops->set_joint_offset) ops->set_joint_offset(ctx, bs->desc.jobj_idx, 0.0f, bs->fall_y);
+        if (ops->set_joint_rotation) ops->set_joint_rotation(ctx, bs->desc.jobj_idx, cx, cy0 + bs->fall_y, bs->theta);
     }
 }
 
@@ -1530,6 +1605,10 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
         }
         if (ty == SB_BH_TOPPLE) {
             step_topple(bs, fighters, fighter_count, ops, ctx);
+            continue;
+        }
+        if (ty == SB_BH_LOG) {
+            step_log(bs, fighters, fighter_count, ops, ctx);
             continue;
         }
         if (ty != SB_BH_CRUMBLE && ty != SB_BH_BREAKABLE) continue;

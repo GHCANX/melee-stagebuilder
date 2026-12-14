@@ -53,7 +53,7 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
                before Phase 5 load unchanged):
                  +00 type u8      BEHAVIOURS: 0 none, 1 move, 2 spin, 3 crumble, 4 bounce, 5 conveyor,
                                   6 breakable, 7 swing, 8 pendulum, 9 seesaw, 10 bridge, 11 cannon, 12 loop,
-                                  13 topple, 14 portal, 15 vine
+                                  13 topple, 14 portal, 15 vine, 16 log
                  +01 flags u8     bit0 spin clockwise / topple falls right / portal mirrors, bit1 spin eases in /
                                   portal is an exit only
                  +02 period u16   frames per cycle (move, spin; 0 = 240 / 360); breakable, worn crumble: frames
@@ -121,6 +121,9 @@ A "vine" shape {"type": "vine"} hangs from the middle of its top edge, as long a
 it starts, within 75 degrees), and swings as a pendulum. A fighter holding shield in the air (or air dodging) with a
 hand near it grabs it, swings on it, pumps with the stick and lets go with the swing's speed by jumping or pressing
 down, or when hit; attacks push it (Vine Swing; needs the native module).
+A "log" shape {"type": "log"} is a floating drum (best a solid circle) that turns about its centre: its top carries
+whoever stands on it, running on it spins it the other way, it keeps its spin and slows by friction, bobs on a swell,
+dips under weight and landings, and hits change its spin by their torque (Log Roll; needs the native module).
 "breakable" behaviour: {"type": "breakable", "period"} (frames until it returns; 0 = 240). A "swing" shape
 {"type": "swing", "angle", "length", "period"} hangs from a pivot "length" units straight above its centre and swings
 "angle" degrees either way each "period" frames (defaults 45, 40, 180). A "pendulum" shape {"type": "pendulum",
@@ -172,9 +175,9 @@ LIGHTS = dict(day=[255, 255, 255], morning=[255, 236, 200], dusk=[255, 170, 125]
               cave=[150, 138, 120], ice=[185, 220, 255], toxic=[160, 240, 135], inferno=[255, 120, 90])
 FLAG_LEDGES, FLAG_MIRROR = 1, 2
 BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw", "bridge",
-              "cannon", "loop", "topple", "portal", "vine"]
+              "cannon", "loop", "topple", "portal", "vine", "log"]
 # Behaviours only the native module runs (a .sbstage using one needs it).
-NATIVE_ONLY = {"pendulum", "seesaw", "bridge", "cannon", "loop", "topple", "portal", "vine"}
+NATIVE_ONLY = {"pendulum", "seesaw", "bridge", "cannon", "loop", "topple", "portal", "vine", "log"}
 MAX_PORTAL_PAIR = 7        # gr_stagebuilder.h SB_PORTAL_MAX_PAIRS - 1
 MAX_TOPPLE_DAMAGE = 999.0  # gr_stagebuilder.h SB_TOPPLE_MAX_DAMAGE
 MAX_LOOP = 1000.0
@@ -292,9 +295,9 @@ def _behaviour(v, what, centre=(0.0, 0.0)):
         if v.get("clockwise"):
             raise DocError(f"{what}: a topple takes falls, not clockwise")
         flags = BHF_CW if falls == "right" else 0
-    elif ty == 15:
+    elif ty in (15, 16):
         if v.get("clockwise"):
-            raise DocError(f"{what}: a vine takes no clockwise")
+            raise DocError(f"{what}: a {BEHAVIOURS[ty]} takes no clockwise")
         flags = 0
     elif ty == 14:
         a = v.get("pair", 0)

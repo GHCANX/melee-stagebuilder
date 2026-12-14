@@ -40,6 +40,7 @@
  *     match (Portal Gap).
  *   - Vine shapes: hang and swing as pendulums that fighters grab by shielding in the air, ride, pump and jump off
  *     (Vine Swing).
+ *   - Log shapes: a floating drum that running on spins the other way and that carries whoever stands on it (Log Roll).
  *   - Topple shapes: pillars that hits damage until they tip over about their foot into a bridge, sweeping fighters
  *     off, then swing back up (Topple Towers).
  *   - Pendulum shapes: a rigid pendulum that attacks push around and that hits fighters once it moves fast
@@ -292,6 +293,27 @@ static inline void sb_vine_pivot(float x, float y, float h, float rot, float* px
     *py = y + 0.5f * h * cosf(rot);
 }
 
+/* Log, Log Roll's drum (melee-physics-stages tools/physics_stages/log_roll.c, LogRoll.cs): a round shape floating
+ * half-sunk that turns about its centre. Its top surface moves at a speed that carries everyone standing on it, and
+ * fighters walking or running on it push it the other way (by their ground speed times weight), so running right
+ * turns the top left and carries you back; it keeps its spin and loses it to friction. It bobs on a swell, dips under
+ * weight and landings, and hits change its spin by the torque they put about its centre and push it up or down. */
+#define SB_LOG_SPRING             0.012f  /* toward the swell */
+#define SB_LOG_DAMP               0.90f
+#define SB_LOG_WEIGHT_K           0.00035f /* a 100-weight fighter sinks it about 3 units */
+#define SB_LOG_LAND_K             0.0012f /* landing kick per weight per unit of fall speed */
+#define SB_LOG_SWELL_AMP          2.0f
+#define SB_LOG_SWELL_FRAMES       240u
+#define SB_LOG_MAX_DIP            9.0f
+#define SB_LOG_MAX_RISE           4.0f
+#define SB_LOG_MAX_VY             1.2f
+#define SB_LOG_RUN_K              0.000176f /* surface push per unit of ground speed times weight */
+#define SB_LOG_FRICTION           0.015f  /* share of its spin lost a frame */
+#define SB_LOG_MAX_W              2.56f   /* top surface speed, units a frame */
+#define SB_LOG_SPIN_K             0.035f  /* surface speed per unit of hit strength (a sideways hit on its top) */
+#define SB_LOG_HIT_BOB_K          0.04f
+#define SB_LOG_HIT_CD             20u
+
 /* A counter's value (SbHostOps.set_counter): 0 none; else tenths of a second ("2.0" .. "0.1") in the yellow of a worn
  * crumble, or with SB_COUNTER_WHOLE a whole number 1..99; SB_COUNTER_WHITE and SB_COUNTER_AMBER pick its colour. */
 #define SB_COUNTER_VALUE          0x03FFu
@@ -319,7 +341,8 @@ typedef enum SbBehaviourKind {
     SB_BH_TOPPLE    = 13,
     SB_BH_PORTAL    = 14,
     SB_BH_VINE      = 15,
-    SB_BH_COUNT     = 16,
+    SB_BH_LOG       = 16,
+    SB_BH_COUNT     = 17,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {

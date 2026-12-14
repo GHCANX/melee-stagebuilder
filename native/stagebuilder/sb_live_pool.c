@@ -368,6 +368,13 @@ static void animate(const SbEdShape* s, uint32_t frame, float pend_angle, float*
         }
         return;
     }
+    if (s->behav_kind == SB_BH_LOG) {
+        /* rolled about its own centre (its bob is its offset) */
+        float ang = pend_angle;
+        if (!(ang == ang) || ang > 3.5f || ang < -3.5f) ang = 0.0f; /* the engine keeps it within a half turn */
+        *rot += ang;
+        return;
+    }
     if (s->behav_kind == SB_BH_VINE) {
         /* swung about the middle of its top edge by the angle the engine reached */
         float ang = pend_angle;

@@ -33,6 +33,7 @@ SB_BH_CANNON = 11
 SB_BH_TOPPLE = 13
 SB_BH_PORTAL = 14
 SB_BH_VINE = 15
+SB_BH_LOG = 16
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -2635,6 +2636,98 @@ class NativeModuleTests(unittest.TestCase):
         self.assertGreater(self.lib.sb_editor_build_sbb2(ed, sbb, 4096), 0)
         self.assertEqual(struct.unpack_from(">B", sbb.raw, 36)[0], SB_BH_VINE)
         self.assertEqual(stagedoc.unpack(stagedoc.pack(saved))["shapes"][0]["behaviour"], {"type": "vine"})
+
+    LOG = (SB_BH_LOG, 0, 0x8000, 0x8000, 0, 0.0, -38.0, 112.0, 112.0, 0.0, 0.0, 0.0)  # radius 56, top at 18
+
+    def _log_run(self, script, frames=120, entries=None):
+        state = ctypes.create_string_buffer(32768)
+        blob = pack_sbb2("Log", entries or [self.LOG], [], title_card=False)
+        self.lib.sb_load_table(state, blob, len(blob))
+        log, frame = [], [0]
+        ops = SbHostOps(
+            set_joint_offset=SbHostOps._fields_[2][1](lambda _c, j, dx, dy: log.append((frame[0], "off", dx, dy))),
+            apply_conveyor=SbHostOps._fields_[4][1](lambda _c, g, dx, dy: log.append((frame[0], "carry", g, dx, dy))),
+            set_joint_rotation=SbHostOps._fields_[9][1](lambda _c, j, px, py, th: log.append((frame[0], "rot", px, py, th))),
+            attacker_hit=SbHostOps._fields_[10][1](lambda _c, g, h, lag: log.append((frame[0], "atk", g, lag))))
+        for f in range(1, frames + 1):
+            frame[0] = f
+            fts = script(f)
+            arr = (SbFighterSnapshot * max(1, len(fts)))(*fts)
+            self.lib.sb_step_frame(state, arr, len(fts), ctypes.byref(ops), None)
+        return log
+
+    def test_log_physics(self):
+        """Log Roll's drum: running right on it spins its top left and carries the runner back, it keeps its spin and
+        loses it to friction, it sinks under weight and bobs on a swell, a landing kicks it down, and a hit turns it by
+        its torque about the centre."""
+        key = 0x8000
+        runner = lambda f: SbFighterSnapshot(gobj=1, x=10.0, y=18.0, grounded=True, floor_group=key, slot=0, weight=100.0,
+                                             vel_x=1.5 if f <= 60 else 0.0)
+        log = self._log_run(lambda f: [runner(f)], frames=200)
+        carry = {e[0]: e[3] for e in log if e[1] == "carry"}
+        self.assertLess(carry[60], -0.5)  # carried left, against the run
+        self.assertTrue(all(abs(carry[f]) <= 2.56 + 1e-6 for f in carry))
+        self.assertLess(abs(carry[200]), abs(carry[60]) * 0.2)  # friction once the running stops
+        rots = [e for e in log if e[1] == "rot"]
+        self.assertGreater(rots[59][4], 0.0)  # the top moving left is a counter-clockwise turn
+        dips = [e[3] for e in log if e[1] == "off"]
+        self.assertLess(min(dips), -2.0)  # weighed down
+        self.assertTrue(all(-9.0 - 1e-6 <= d <= 4.0 + 1e-6 for d in dips))
+        self.assertAlmostEqual(rots[0][3], -38.0 + dips[0], places=4)  # turns about its bobbing centre
+
+        empty = self._log_run(lambda f: [], frames=240)
+        bob = [e[3] for e in empty if e[1] == "off"]
+        self.assertGreater(max(bob), 0.5)  # the swell lifts it
+        self.assertLess(min(bob), -0.5)
+        self.assertFalse([e for e in empty if e[1] == "carry"])
+
+        # A landing kicks it down harder than standing still
+        def lander(f):
+            air = f < 10
+            return [SbFighterSnapshot(gobj=2, x=0.0, y=30.0 if air else 18.0, grounded=not air, floor_group=-1 if air else key,
+                                      slot=1, weight=100.0, vel_y=-3.0 if air else 0.0)]
+        stand = lambda f: [SbFighterSnapshot(gobj=2, x=0.0, y=18.0, grounded=True, floor_group=key, slot=1, weight=100.0)]
+        landed = [e[3] for e in self._log_run(lander, frames=20) if e[1] == "off"]
+        stood = [e[3] for e in self._log_run(stand, frames=20) if e[1] == "off"]
+        self.assertLess(landed[12] - landed[9], stood[12] - stood[9])
+
+        # A sideways hit on its top pushes the top that way, with the hit sound and no hitlag
+        atk = SbFighterSnapshot(gobj=3, x=-10.0, y=18.0, grounded=False, slot=2, facing=1.0, hitbox_count=1)
+        atk.hitboxes[0] = SbHitboxSnapshot(x=0.0, y=18.0, radius=4.0, damage=12.0, angle=0, kbg=60, bkb=30, index=0)
+        log = self._log_run(lambda f: [atk] if f == 1 else [], frames=3)
+        self.assertEqual([e for e in log if e[1] == "atk"], [(1, "atk", 3, 0)])
+        self.assertLess([e[4] for e in log if e[1] == "rot"][0], 0.0)  # the top moving right: clockwise
+
+    def test_log_hostile_values_and_editor(self):
+        """Hostile log values stay finite and within its limits, and a log saves, loads and round-trips."""
+        for v in (float("nan"), 1e30, -1e30, 0.0):
+            bad = (SB_BH_LOG, 0xFF, 0x8000, 0x8000, 0xFFFF, v, v, v, v, v, v, v)
+            def fts(f, v=v):
+                a = SbFighterSnapshot(gobj=1, x=v, y=v, grounded=f & 1 == 1, floor_group=0x8000, slot=200, weight=v,
+                                      vel_x=v, vel_y=v, facing=v, hitbox_count=1)
+                a.hitboxes[0] = SbHitboxSnapshot(x=v, y=v, radius=v, damage=v, angle=361, kbg=999999, bkb=-5, index=9)
+                return [a]
+            for e in self._log_run(fts, frames=40, entries=[bad]):
+                if e[1] != "atk":
+                    self.assertTrue(all(math.isfinite(x) for x in e[2:] if isinstance(x, float)), e)
+                if e[1] == "carry":
+                    self.assertLessEqual(abs(e[3]), 2.56 + 1e-6)
+        doc = {"name": "Log", "shapes": [{"kind": "circle", "solidity": "solid", "texture": "wood", "x": 0, "y": -38,
+                                          "w": 112, "h": 112, "behaviour": {"type": "log"}}]}
+        path = os.path.join(self.tmp, "log.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "log_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["shapes"][0]["behaviour"], {"type": "log"})
+        sbb = ctypes.create_string_buffer(4096)
+        self.assertGreater(self.lib.sb_editor_build_sbb2(ed, sbb, 4096), 0)
+        self.assertEqual(struct.unpack_from(">B", sbb.raw, 36)[0], SB_BH_LOG)
+        self.assertEqual(stagedoc.unpack(stagedoc.pack(saved))["shapes"][0]["behaviour"], {"type": "log"})
 
     def test_rope_bridge_planks_stretch(self):
         """Each plank is stretched between its two nodes (scale = their distance over the drawn one): 1 at rest, and a

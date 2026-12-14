@@ -530,6 +530,19 @@ The snapshot carries the fighter's motion id and held buttons for this (`motion`
 cliffs over a pit with a stone island in the middle, a soft platform over each cliff, and four vines (78, 66, 66 and
 78 long) hanging from a branch at y = 112.
 
+### Log
+
+A `log` shape (`{"type": "log"}`) is Log Roll's drum (melee-physics-stages `tools/physics_stages/log_roll.c`,
+`LogRoll.cs`), run by `gr_stagebuilder.c` (`step_log`) and drawn by the live pool, which rolls it about its centre
+and moves it by its bob. Its top surface moves at a speed (at most 2.56 units a frame) that carries everyone standing
+on it (the conveyor op). A fighter standing on it pushes the surface back by its ground speed × weight × 0.000176,
+so running right turns the top left and carries you back; the spin loses 1.5% a frame to friction. It sinks under
+the weight of whoever stands on it (about 3 units for a 100-weight fighter), a landing kicks it down by weight × fall
+speed, and it bobs on a 2-unit swell every 4 seconds, from 9 units below where it is drawn to 4 above. A hit that
+touches it changes the spin by its torque about the centre (strength as the pendulum counts it) and pushes it up or
+down, with the hit sound and no hitlag. `examples/log_roll.json` is Log Roll: a 112-wide wooden drum half-sunk in water,
+with a soft platform on each side. Not ported: Great Bay's splash where fighters cross the water line.
+
 ### Rope bridge
 
 A `bridge` shape (`{"type": "bridge", "chain"}`) is one plank of Rope Bridge (melee-physics-stages
