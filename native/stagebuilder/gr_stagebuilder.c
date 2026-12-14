@@ -174,6 +174,24 @@ int sb_load_table(SbStageState* st, const uint8_t* data, uint32_t len) {
 }
 
 /* Oriented bounding box hit check against active fighter hitboxes (matches canvas_core.h struck()). */
+/* Pendulum Pit's camera: while the ball swings above its pivot less a quarter of its length, the match camera also
+ * frames a point halfway from where it rests to the ball, with its radius + 10 around it (physics.c camHighY,
+ * camBlend, camExt), so loops nudge the camera instead of leaving the screen. */
+static void pend_ball(const SbBehaviourState* bs, float* bx, float* by);
+static float pend_length(const SbBehaviourDesc* d);
+static float pend_radius(const SbBehaviourDesc* d);
+static void pend_camera(const SbBehaviourState* bs, uint32_t idx, const SbHostOps* ops, void* ctx) {
+    if (idx >= SB_MAX_CAMERAS || !ops || !ops->set_camera) return;
+    float px, py, bx, by;
+    sb_pendulum_pivot(&bs->desc, &px, &py);
+    pend_ball(bs, &bx, &by);
+    float L = pend_length(&bs->desc);
+    bool active = by > py - SB_PEND_CAM_HIGH * L;
+    float rx = px, ry = py - L; /* where it rests */
+    ops->set_camera(ctx, (uint8_t)idx, active, rx + (bx - rx) * SB_PEND_CAM_BLEND, ry + (by - ry) * SB_PEND_CAM_BLEND,
+                    pend_radius(&bs->desc) + SB_PEND_CAM_EXT);
+}
+
 static bool shape_struck(const SbBehaviourDesc* d, const SbFighterSnapshot* fighters, uint32_t fighter_count) {
     float c = cosf(d->rot), s = sinf(d->rot);
     float hw = d->w * 0.5f, hh = d->h * 0.5f;
@@ -775,7 +793,7 @@ static void wear_from_fighters(SbStageState* st, const SbFighterSnapshot* fighte
         for (uint16_t i = 0; i < st->behav_count; i++) {
             SbBehaviourState* bs = &st->behaviours[i];
             if (bs->desc.kind != SB_BH_CRUMBLE || !crumble_worn(&bs->desc) || bs->phase == SB_PHASE_FALLING ||
-                bs->phase == SB_PHASE_GONE) continue;
+                bs->phase == SB_PHASE_GONE || bs->phase == SB_PHASE_GROWING) continue;
             float cx, hw, top;
             wear_top(&bs->desc, &cx, &hw, &top);
             if (!(fy < top + SB_WEAR_STAND_TOL && fy > top - SB_WEAR_HANG_DEPTH)) continue;
@@ -789,7 +807,8 @@ static void wear_from_fighters(SbStageState* st, const SbFighterSnapshot* fighte
         if (bs->desc.kind != SB_BH_CRUMBLE || !crumble_worn(&bs->desc)) continue;
         for (uint32_t k = 0; k < SB_PEND_SLOTS; k++) if (bs->hit_cd[k]) bs->hit_cd[k]--;
         float per = clampf_nan(bs->desc.param_b, 0.0f, SB_WEAR_METEOR_MAX);
-        if (per <= 0.0f || bs->phase == SB_PHASE_FALLING || bs->phase == SB_PHASE_GONE) continue;
+        if (per <= 0.0f || bs->phase == SB_PHASE_FALLING || bs->phase == SB_PHASE_GONE || bs->phase == SB_PHASE_GROWING)
+            continue;
         float cx, hw, top;
         wear_top(&bs->desc, &cx, &hw, &top);
         for (uint32_t f = 0; f < fighter_count; f++) {
@@ -833,15 +852,44 @@ static void wear_offset(SbBehaviourState* bs, float dx, float dy, const SbHostOp
     if (bs->desc.jobj_idx != SB_NO_INDEX && ops && ops->set_joint_offset) ops->set_joint_offset(ctx, bs->desc.jobj_idx, dx, dy);
 }
 
-/* One worn crumble's frame; stood: fighters standing on it this frame (each wears it a point). */
+static void wear_set_counter(SbBehaviourState* bs, uint16_t tenths, const SbHostOps* ops, void* ctx) {
+    if (bs->counter == tenths) return;
+    bs->counter = tenths;
+    if (ops && ops->set_counter && bs->desc.jobj_idx != SB_NO_INDEX) ops->set_counter(ctx, bs->desc.jobj_idx, tenths);
+}
+
+static void wear_turn(SbBehaviourState* bs, float theta, const SbHostOps* ops, void* ctx) {
+    if (bs->desc.jobj_idx == SB_NO_INDEX || !ops || !ops->set_joint_rotation) return;
+    ops->set_joint_rotation(ctx, bs->desc.jobj_idx, clampf_nan(bs->desc.x, -20000.0f, 20000.0f),
+                            clampf_nan(bs->desc.y, -20000.0f, 20000.0f) + bs->fall_y, theta);
+}
+
+static void wear_scale(SbBehaviourState* bs, float sx, const SbHostOps* ops, void* ctx) {
+    if (bs->desc.jobj_idx != SB_NO_INDEX && ops && ops->set_joint_scale) ops->set_joint_scale(ctx, bs->desc.jobj_idx, sx);
+}
+
+/* One worn crumble's frame; stood: fighters standing on it this frame (each wears it a point). Crumble Tiles'
+ * tile: it shows the time left under it, cracks, shakes and darkens past half wear, tumbles out of view without
+ * collision, then unfolds back in once its space is clear. */
 static void step_worn_crumble(SbBehaviourState* bs, uint16_t index, uint32_t stood,
                               const SbFighterSnapshot* fighters, uint32_t fighter_count, const SbHostOps* ops, void* ctx) {
     uint16_t wmax = wear_max(&bs->desc);
     uint16_t half = (uint16_t)(wmax / 2u);
     uint16_t regrow = bs->desc.period ? bs->desc.period : SB_REGROW_FRAMES;
     if (bs->age < 0xFFFFu) bs->age++;
-    if (bs->phase > SB_PHASE_FALLING) bs->phase = SB_PHASE_IDLE;
+    if (bs->phase > SB_PHASE_GROWING) bs->phase = SB_PHASE_IDLE;
 
+    if (bs->phase == SB_PHASE_GROWING) {
+        if (++bs->timer >= SB_WEAR_GROW_FRAMES) {
+            bs->phase = SB_PHASE_IDLE;
+            bs->timer = 0;
+            wear_scale(bs, 1.0f, ops, ctx);
+        } else {
+            wear_scale(bs, SB_WEAR_GROW_MIN + (1.0f - SB_WEAR_GROW_MIN) * (float)bs->timer / (float)SB_WEAR_GROW_FRAMES,
+                       ops, ctx);
+        }
+        return; /* nothing wears it while it unfolds, as the old stage */
+    }
     if (bs->phase == SB_PHASE_IDLE || bs->phase == SB_PHASE_SHAKING) {
         wear_add(bs, stood);
         if (bs->timer >= wmax) {
@@ -849,6 +897,7 @@ static void step_worn_crumble(SbBehaviourState* bs, uint16_t index, uint32_t sto
             bs->timer = 0;
             bs->fall_y = 0.0f;
             wear_set_solid(bs, false, ops, ctx);
+            wear_set_counter(bs, 0u, ops, ctx);
             if (ops && ops->play_sound) ops->play_sound(ctx, SB_WEAR_SFX_FALL);
             return; /* it starts falling next frame, as the old stage */
         } else {
@@ -865,6 +914,9 @@ static void step_worn_crumble(SbBehaviourState* bs, uint16_t index, uint32_t sto
             float lvl = 1.0f - (1.0f - SB_WEAR_DARKEST) * ((float)bs->timer / (float)wmax);
             uint32_t c = (uint32_t)(255.0f * lvl);
             wear_set_tint(bs, bs->timer ? (0x01000000u | (c << 16) | (c << 8) | c) : 0u, ops, ctx);
+            /* the time left, in tenths of a second of one fighter standing, rounded up ("2.0" .. "0.1") */
+            uint32_t rem = (uint32_t)(wmax - bs->timer), tenths = rem < 1u ? 1u : (rem * 10u + 59u) / 60u;
+            wear_set_counter(bs, bs->timer ? (uint16_t)(tenths > 99u ? 99u : tenths) : 0u, ops, ctx); /* two digits */
             return;
         }
     }
@@ -873,6 +925,7 @@ static void step_worn_crumble(SbBehaviourState* bs, uint16_t index, uint32_t sto
         float t = (float)bs->timer;
         bs->fall_y = -0.5f * SB_WEAR_FALL_G * t * (t + 1.0f);
         wear_offset(bs, 0.0f, bs->fall_y, ops, ctx);
+        wear_turn(bs, ((index & 1u) ? SB_WEAR_FALL_SPIN : -SB_WEAR_FALL_SPIN) * t, ops, ctx);
         if (bs->timer >= SB_WEAR_FALL_FRAMES) {
             bs->phase = SB_PHASE_GONE;
             bs->timer = 0;
@@ -880,13 +933,15 @@ static void step_worn_crumble(SbBehaviourState* bs, uint16_t index, uint32_t sto
         }
         return;
     }
-    /* Gone: back after `regrow` frames, once nobody is in its space. */
+    /* Gone: back after `regrow` frames, once nobody is in its space, unfolding from a sliver. */
     if (bs->timer < regrow) { bs->timer++; return; }
     if (!shape_clear_of_fighters(&bs->desc, fighters, fighter_count)) return;
-    bs->phase = SB_PHASE_IDLE;
+    bs->phase = SB_PHASE_GROWING;
     bs->timer = 0;
     bs->fall_y = 0.0f;
     wear_offset(bs, 0.0f, 0.0f, ops, ctx);
+    wear_turn(bs, 0.0f, ops, ctx);
+    wear_scale(bs, SB_WEAR_GROW_MIN, ops, ctx);
     wear_set_tint(bs, 0u, ops, ctx);
     if (bs->desc.jobj_idx != SB_NO_INDEX && ops && ops->set_joint_hidden) ops->set_joint_hidden(ctx, bs->desc.jobj_idx, false);
     wear_set_solid(bs, true, ops, ctx);
@@ -928,6 +983,7 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
     /* 2. Ledges and downward hits wear worn crumbles. */
     wear_from_fighters(st, fighters, fighter_count);
 
+    uint32_t cams = 0; /* pendulum cameras handed out */
     /* 3. Crumble & breakable timers, shake/fall offsets, and fighter-safe regrow; pendulums. */
     for (uint16_t i = 0; i < st->behav_count; i++) {
         SbBehaviourState* bs = &st->behaviours[i];
@@ -935,6 +991,7 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
         uint8_t ty = bs->desc.kind;
         if (ty == SB_BH_PENDULUM) {
             step_pendulum(bs, fighters, fighter_count, ops, ctx);
+            pend_camera(bs, cams++, ops, ctx);
             continue;
         }
         if (ty == SB_BH_SEESAW) {

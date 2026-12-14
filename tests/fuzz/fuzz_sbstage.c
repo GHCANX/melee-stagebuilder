@@ -119,10 +119,37 @@ static void hop_conveyor(void* c, void* f, float dx, float dy) {
         abort();
     }
 }
+static void hop_scale(void* c, uint16_t j, float sx) {
+    (void)c; need_finite("scale", 1, &sx);
+    if (!(sx > 0.0f && sx <= 4.0f)) { fprintf(stderr, "scale %f\n", sx); abort(); }
+    int i = shape_of(j);
+    if (s_live && i >= 0) s_live->scale_x[i] = sx;
+}
+static void hop_counter(void* c, uint16_t j, uint16_t v) {
+    (void)c;
+    if (v > 99u) { fprintf(stderr, "counter %u\n", v); abort(); }
+    int i = shape_of(j);
+    if (s_live && i >= 0) s_live->counter[i] = v;
+}
+static void hop_camera(void* c, uint8_t idx, bool active, float x, float y, float ext) {
+    (void)c; (void)active; float v[3] = { x, y, ext }; need_finite("camera", 3, v);
+    if (idx >= SB_MAX_CAMERAS || ext < 0.0f || ext > 1000.0f) { fprintf(stderr, "camera %u %f\n", idx, ext); abort(); }
+}
+static void hop_command(void* c, void* f, const SbFighterCommand* cmd) {
+    (void)c;
+    float v[6] = { cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->facing, cmd->scale };
+    need_finite("command", 6, v);
+    if (!f || cmd->flags > 0x3Fu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
+        fabsf(cmd->vy) > 50.0f || cmd->scale < 0.0f || cmd->scale > 1.0f) {
+        fprintf(stderr, "command %x %f %f %f %f %f\n", cmd->flags, cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->scale);
+        abort();
+    }
+}
 static const SbHostOps k_host = { .apply_conveyor = hop_conveyor, .set_joint_hidden = hop_hidden, .set_joint_offset = hop_offset,
                                   .set_joint_rotation = hop_rot, .attacker_hit = hop_attacker, .shield_hit = hop_shield,
                                   .set_owner = hop_owner, .set_tint = hop_tint, .set_solid = hop_solid,
-                                  .play_sound = hop_sound };
+                                  .play_sound = hop_sound, .set_joint_scale = hop_scale, .set_counter = hop_counter,
+                                  .set_camera = hop_camera, .command_fighter = hop_command };
 
 static const SbLivePoolOps k_ops = { op_slot, op_coll, op_cursor, op_tri, op_tex, op_owner, op_depth,
                                      op_outline, op_ledges, op_oneway, op_tint };

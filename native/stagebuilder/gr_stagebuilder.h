@@ -70,6 +70,9 @@
 #define SB_WEAR_DARKEST           0.45f   /* tint at full wear */
 #define SB_WEAR_FALL_G            0.35f   /* per frame per frame, while it falls without collision */
 #define SB_WEAR_FALL_FRAMES       50u     /* then it is gone */
+#define SB_WEAR_FALL_SPIN         0.04f   /* radians per frame it tumbles while falling (every other shape the other way) */
+#define SB_WEAR_GROW_FRAMES       20u     /* back: it unfolds from its centre over this many frames, */
+#define SB_WEAR_GROW_MIN          0.1f    /* from this much of its width */
 #define SB_WEAR_HANG_DEPTH        40.0f   /* a fighter on a ledge this far below the top or less wears it, */
 #define SB_WEAR_HANG_REACH        20.0f   /* with the shape's near top corner up to this far ahead, */
 #define SB_WEAR_HANG_BACK         3.0f    /* or this far behind */
@@ -118,6 +121,10 @@
 #define SB_PEND_LAG_MUL           (1.0f / 3.0f)
 #define SB_PEND_LAG_ADD           3.0f
 #define SB_PEND_SLOTS             12u     /* port * 2 + (Nana ? 1 : 0) */
+#define SB_PEND_CAM_HIGH          (-0.25f) /* the camera follows the ball above its pivot less this times its length */
+#define SB_PEND_CAM_BLEND         0.5f    /* to the point this far from where it rests to the ball */
+#define SB_PEND_CAM_EXT           10.0f   /* framed this far beyond its radius */
+#define SB_PEND_HIT_SFX           0x20D   /* the home-run bat's smash, when it hits a fighter */
 
 /* Seesaw, Seesaw's tuning (melee-physics-stages tools/physics_stages/seesaw.c and HsdTools/PhysicsStages/Seesaw.cs).
  * The plank turns about its own centre; theta is counter-clockwise, so a fighter on the right tips it clockwise. */
@@ -201,6 +208,7 @@ typedef enum SbPhase {
     SB_PHASE_SHAKING = 1,
     SB_PHASE_GONE    = 2,
     SB_PHASE_FALLING = 3, /* worn crumble: falling without collision, still drawn */
+    SB_PHASE_GROWING = 4, /* worn crumble: back and solid, unfolding to its full width */
 } SbPhase;
 
 typedef struct SbBehaviourDesc {
@@ -244,9 +252,10 @@ typedef struct SbBehaviourState {
     uint8_t  owner;
     uint8_t  hit_cd[SB_PEND_SLOTS];  /* worn crumble too: frames until that fighter's hits wear it again */
     uint8_t  hurt_cd[SB_PEND_SLOTS];
-    /* Worn crumble: frames since the match started (its shake), and the tint last sent (0: plain). */
+    /* Worn crumble: frames since the match started (its shake), the countdown last sent (0: none, else tenths of a
+     * second of standing left) and the tint last sent (0: plain). */
     uint16_t age;
-    uint16_t pad2;
+    uint16_t counter;
     uint32_t tint;
     /* Seesaw (theta, omega and hit_cd above too): per fighter slot, the vertical speed while airborne (for the
      * landing kick), which slots are airborne (bit per slot), the set knockback of a launch waiting for the hazard
@@ -327,7 +336,41 @@ typedef struct SbFighterSnapshot {
     float    weight;      /* the fighter's weight attribute (Mario 100) */
     float    vel_y;       /* its own vertical speed (units per frame) */
     bool     idle;        /* standing still (Wait) */
+    /* Appended for the stages that move fighters (cannons, portals, vines, quicksand, gravity flip). */
+    float    vel_x;       /* its own horizontal speed (airborne), or its ground speed (grounded) */
+    float    mid_y;       /* the height of the middle of its body (world units) */
+    bool     damaged;     /* in a damage state (DamageHi1 .. DamageFlyRoll) */
+    bool     busy;        /* dead or reviving, on a ledge, grabbing or grabbed: the stage leaves it alone */
+    uint8_t  jumps_used;
+    uint8_t  jumps_max;
+    uint32_t pressed;     /* buttons pressed this frame (the game's HSD_Pad bits) */
+    float    stick_x, stick_y; /* control stick, -1..1 */
+    float    percent;
 } SbFighterSnapshot;
+
+/* What a stage does to a fighter (SbHostOps.command_fighter); flags says which fields apply, in this order. */
+#define SB_FC_FALL    0x01u /* put it in Fall (airborne, no action) */
+#define SB_FC_SHIFT   0x02u /* move it by dx, dy as a teleport (its last positions move too, so it sweeps nothing) */
+#define SB_FC_VEL     0x04u /* set its own speed to vx, vy (its ground speed to vx when grounded) and clear knockback */
+#define SB_FC_FACING  0x08u /* face facing (+1 right, -1 left) */
+#define SB_FC_JUMPS   0x10u /* jumps used at most jumps (gives back its double jump) */
+#define SB_FC_SLOW    0x20u /* its own and ground speed times scale this frame (quicksand) */
+#define SB_PAD_A      0x0100u /* HSD_Pad bits the stages read */
+#define SB_PAD_B      0x0200u
+#define SB_PAD_X      0x0400u
+#define SB_PAD_Y      0x0800u
+#define SB_PAD_L      0x0040u
+#define SB_PAD_R      0x0020u
+#define SB_PAD_Z      0x0010u
+typedef struct SbFighterCommand {
+    uint32_t flags;
+    float    dx, dy;
+    float    vx, vy;
+    float    facing;
+    float    scale;
+    uint8_t  jumps;
+    uint8_t  pad[3];
+} SbFighterCommand;
 
 /* One of a fighter's hurtboxes: a capsule from a to b in world units. */
 typedef struct SbHurtCapsule {
@@ -373,7 +416,18 @@ typedef struct SbHostOps {
     void  (*set_solid)(void* ctx, uint16_t group_idx, bool solid);
     /* A stage sound (the game's common sound ids). */
     void  (*play_sound)(void* ctx, int32_t sfx);
+    /* Appended. Worn crumble regrowing, bridge planks stretching: the shape's width times sx about its centre. */
+    void  (*set_joint_scale)(void* ctx, uint16_t jobj_idx, float sx);
+    /* Worn crumble: the countdown under the shape, 0 none, else tenths of a second (shown as "2.0" .. "0.1"). */
+    void  (*set_counter)(void* ctx, uint16_t jobj_idx, uint16_t tenths);
+    /* A camera subject the stage moves (index 0..SB_MAX_CAMERAS-1): framed around (x, y) by ext either way while
+     * active, left out of the framing otherwise. */
+    void  (*set_camera)(void* ctx, uint8_t idx, bool active, float x, float y, float ext);
+    /* Move, stop, turn or slow a fighter (SbFighterCommand). */
+    void  (*command_fighter)(void* ctx, void* fighter_gobj, const SbFighterCommand* cmd);
 } SbHostOps;
+
+#define SB_MAX_CAMERAS 4u
 
 #if defined(_WIN32)
 #define SB_API __declspec(dllexport)

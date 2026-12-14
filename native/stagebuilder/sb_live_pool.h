@@ -61,7 +61,20 @@ typedef struct SbPoolLive {
     uint32_t tint[SB_ED_MAX_SHAPES];       /* 0, or 0x01RRGGBB: a pendulum's owner colour on the shape (not its rope),
                                             * or a worn crumble's darkening */
     uint64_t ghost;                        /* bit i: shape i is drawn but collides with nothing (a worn crumble falling) */
+    /* Appended. */
+    float    scale_x[SB_ED_MAX_SHAPES];    /* 0 or 1: as drawn; else the shape's width times this about its centre (a
+                                            * worn crumble unfolding, a bridge plank stretched between its nodes) */
+    uint16_t counter[SB_ED_MAX_SHAPES];    /* 0, or a worn crumble's countdown under it in tenths of a second */
 } SbPoolLive;
+
+#define SB_POOL_COUNTER_GAP    7.5f        /* a countdown's middle sits this far below its shape (Crumble Tiles) */
+#define SB_POOL_COUNTER_H      7.0f        /* digit height, width and stroke */
+#define SB_POOL_COUNTER_W      4.0f
+#define SB_POOL_COUNTER_T      1.1f
+#define SB_POOL_COUNTER_TINT   0x01FFE66Eu /* yellow, on the white texture */
+#define SB_POOL_COUNTER_TEXTURE 10u
+#define SB_POOL_RAIL_HEIGHT    7.5f        /* a bridge plank's rope rail runs this far above its top, */
+#define SB_POOL_RAIL_T         0.8f        /* this thick, with a post of the same width at its left end */
 
 #define SB_POOL_MAX_OUTLINE_VERTS 32u
 

@@ -473,8 +473,12 @@ the Sakurai angle, within the hitbox's radius + 6 of the top) with strength 8 or
 `set_tint`); at `wear` it falls (sound 0x56): it stops colliding but is still drawn (`set_solid`, `SbPoolLive.ghost`)
 and drops at 0.35 per frame per frame for 50 frames, then it is gone. It comes back `period` frames later (default 240)
 once no fighter is within 6 units of it. The host reads the ledge from the fighter's state (`ftCo_MS_CliffCatch` and
-the 11 ledge states after it) and facing. Not ported: the tile tumbling as it falls, its unfolding as it regrows, and
-the countdown digits under it. Its state lives in the module's match state, so rollback restores it.
+the 11 ledge states after it) and facing. While it wears, the time left (tenths of a second of one fighter standing,
+"2.0" .. "0.1", at most "9.9") shows in yellow seven-segment digits 7.5 units under it (`set_counter`, drawn by the live
+pool after every shape); it tumbles 0.04 radians a frame as it falls (every other tile the other way,
+`set_joint_rotation`), and when it comes back it unfolds from a tenth of its width over 20 frames (`set_joint_scale`,
+`SbPoolLive.scale_x`), during which nothing wears it. Its state lives in the module's match state, so rollback
+restores it. Baked tiles (not edited in the game) only hide and show.
 
 ### Swing and pendulum
 
@@ -497,7 +501,10 @@ wooden rope from the pivot to the shape.
   module's match state (heap), so rollback restores it. The fighter who owns it shows on it: their costume colour
   tints the shape's pool slots (`SbPoolLive.tint`, the pool's `set_slot_tint`; the rope keeps its own), and their
   stock icon (the HUD's `Stc_scemdls` model from IfAll, jumped to their character and costume) sits on its face.
-  Not ported yet: the camera following it and the home-run bat sound. Binary `.stagedoc` files still load.
+  When it hurts a fighter the home-run bat's smash plays (sound 0x20D). While the ball swings above its pivot less a
+  quarter of its length, a camera subject of its own (`set_camera`; up to four pendulums) frames the point halfway from
+  where it rests to the ball, its radius + 10 around it, so loops nudge the camera instead of leaving the screen
+  (physics.c's camHighY, camBlend and camExt). Binary `.stagedoc` files still load.
 
 ## Verification
 
