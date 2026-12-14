@@ -26,7 +26,7 @@ INGAME = "ingame_stage.json"
 BASE = "base_stage.json"
 # The stage a Stage Builder session plays on (the fork's VS Mode > Stage Builder row): an external stage id.
 SESSION = "session_stage.txt"
-SESSION_STAGE = {"battlefield": 31, "finaldestination": 32}
+SESSION_STAGE = {"battlefield": 31, "finaldestination": 32, "dreamland": 28, "yoshistory": 8, "fountain": 2}
 # What the in-game editor places, and so what moves between the layer and the stage.
 PLACED = ("shapes", "props", "objects", "items")
 TOL = 0.011  # the in-game editor writes two decimals

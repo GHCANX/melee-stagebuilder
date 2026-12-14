@@ -130,7 +130,8 @@ typedef struct SbRuntimeCtx {
     char         import_paths[SB_IMPORT_MAX][96]; /* the Load stage page's files, as import_names lists them */
     uint32_t     save_tick;        /* frames since the in-game layer was last checked for changes, while editing */
     uint32_t     saved_hash;       /* sb_doc_hash of the layer as last written to SB_INGAME_STAGE */
-    uint8_t      run_host;         /* the host this match runs on: 0 Battlefield, 1 Final Destination */
+    uint8_t      run_host;         /* the host this match runs on (SbHost) */
+    uint8_t      sync_mover;       /* re-sync the mover gobj's collision links each frame (its host's code does not) */
     bool         host_note;        /* the "host changes next session" message has shown for this change */
     bool         play;             /* a custom stage picked on stage select (sb_play_begin): no editing, VS rules */
     HSD_DObj*    baked_dobj[SB_ED_MAX_SHAPES]; /* static shape k's DObj on map gobj 0's layout joint */
@@ -606,15 +607,8 @@ static void sb_hud_render(void* gobj) {
     }
 }
 
-static void sb_text_clean(char* out, size_t cap, const char* in) {
-    size_t n = 0;
-    for (; in && *in && n + 1 < cap; in++) {
-        char c = *in;
-        if (c == '[' || c == ']' || c == '+') c = ' '; /* SisLib control characters */
-        out[n++] = c;
-    }
-    out[n] = '\0';
-}
+/* Only what the game's text encoder reads safely (sb_sis_text: '&', '!' and '_' on the name keyboard crashed it). */
+static void sb_text_clean(char* out, size_t cap, const char* in) { sb_sis_text(out, (uint32_t)cap, in); }
 
 static bool sb_text_ensure(SbRuntimeCtx* rc) {
     if (rc->title_text) return true;
@@ -1526,6 +1520,9 @@ static void sb_export_step(SbRuntimeCtx* rc) {
 static void sb_proc(HSD_GObj* gobj) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)gobj->user_data;
     if (!rc) return;
+    /* A host whose code does not re-sync the mover gobj's collision each frame: the pool's lines follow its joints
+     * through this call instead, as Battlefield's gobj 6 does it (grBattle_GObj6_Callback2). */
+    if (rc->sync_mover && rc->mover_gobj) Ground_UpdateMapColl((Ground_GObj*)rc->mover_gobj);
     if (!rc->pool_synced) sb_pool_sync(rc); /* shapes loaded from ingame_stage.json show from the first frame */
     if (!rc->play) {
         /* Stage testing has no use for the match clock, and it sits over the editor's menu: keep it hidden
@@ -1695,7 +1692,7 @@ static void sb_proc(HSD_GObj* gobj) {
  * mu_test_vs_stage), the match is a time match with no clock, which one player can start (gm_80167BC8, mncharsel.c), and the editor opens as it starts.
  * Going back to the menus ends the session. The session stage is a stage installed in another slot when
  * SB_SESSION_STAGE names one (mu_export.py --install --slot), else the host of the stage the editor saved
- * (SB_INGAME_STAGE: Battlefield 31, Final Destination 32), so the Host row and a loaded stage take effect on the next
+ * (SB_INGAME_STAGE: its host's stage id, sb_editor_host_stage), so the Host row and a loaded stage take effect on the next
  * session; else the id in SB_SESSION_STAGE, else Battlefield. */
 #define SB_SESSION_STAGE "Mods/StageBuilder/session_stage.txt"
 #define SB_SESSION_DEFAULT_STAGE 31
@@ -1717,8 +1714,11 @@ static int sb_saved_stage_host(void) {
         while (*c == ' ' || *c == ':' || *c == '\t' || *c == '\n' || *c == '\r') c++;
         if (*c != '"') return -1;
         c++;
-        if (strncmp(c, "finaldestination\"", 17) == 0) return 32;
-        if (strncmp(c, "battlefield\"", 12) == 0) return 31;
+        for (unsigned h = 0; h < SB_HOST_COUNT; h++) {
+            const char* name = sb_editor_host_key(h);
+            const size_t n = strlen(name);
+            if (strncmp(c, name, n) == 0 && c[n] == '"') return sb_editor_host_stage(h);
+        }
         return -1;
     }
     return -1;
@@ -1733,7 +1733,8 @@ int sb_session_stage(void) {
         if (digits && n <= 1023) installed = n;
     }
     /* A stage installed in another stage's slot (mu_export.py --install --slot) is played there; otherwise the host
-     * the editor saved wins over an older 31 or 32 in the file. */
+     * the editor saved wins over an older 31 or 32 in the file. (Only mu_export.py writes the file, so 28, 8, 2 or 3
+     * there is a stage installed in that slot, not the Dream Land, Yoshi's Story, Fountain or Stadium host.) */
     if (installed >= 0 && installed != 31 && installed != 32) return installed;
     if (saved > 0) return saved;
     return installed >= 0 ? installed : SB_SESSION_DEFAULT_STAGE;
@@ -1765,7 +1766,7 @@ static void sb_apply_doc_ranges(const SbEdDoc* d) {
              (int)c[3], (int)c[2], (int)b[0], (int)b[1], (int)b[3], (int)b[2]);
 }
 
-static void sb_attach_common(int mover_map_id, bool always_attach) {
+static void sb_attach_common(int mover_map_id, int host, unsigned flags, bool always_attach) {
     HSD_Archive* archive = grDatFiles_801C6330(0)->unk0;
     const uint8_t* sbb = archive ? (const uint8_t*)HSD_ArchiveGetPublicAddress(archive, "sb_behaviours") : NULL;
     if (!always_attach && !sbb && !s_session && !s_play_path[0]) {
@@ -1805,7 +1806,8 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
     }
     bool baked_loaded = !rc->play && sb_editor_load_baked(&rc->editor, SB_BASE_STAGE) > 0;
     if (rc->play || s_session) sb_apply_doc_ranges(&rc->editor.doc);
-    rc->run_host = mover_map_id == 3 ? 1u : 0u;
+    rc->run_host = (uint8_t)((unsigned)host % SB_HOST_COUNT);
+    rc->sync_mover = (flags & SB_ATTACH_SYNC) ? 1u : 0u;
 
     /* Locate the mover map gobj (6 on Battlefield, 3 on Final Destination).
      * Ground_GetStageGObj creates stage GObjs on p_link 5 (NOT 3). */
@@ -1813,6 +1815,10 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
         if (g == ctrl || g->classifier != HSD_GOBJ_CLASS_STAGE || g->user_data_kind != 3) continue;
         Ground* gp = GET_GROUND(g);
         if (gp && gp->map_id == mover_map_id) { rc->mover_gobj = g; break; }
+    }
+    if (rc->mover_gobj && (flags & SB_ATTACH_BIND)) {
+        /* A host whose code never binds this gobj's collision links: bind them here (as Ground_JObjInline1). */
+        Ground_InitMapColl(GET_JOBJ(rc->mover_gobj), mover_map_id);
     }
     if (rc->mover_gobj) {
         /* hsdtool ends map gobj 6/3 with [box slots][triangle slots][cursor][palette][info]; the info joint's
@@ -1929,7 +1935,12 @@ static void sb_attach_common(int mover_map_id, bool always_attach) {
 }
 
 void sb_attach_runtime(int mover_map_id) {
-    sb_attach_common(mover_map_id, false);
+    /* Battlefield's mover gobj is 6, Final Destination's 3; both hosts' code binds and re-syncs its collision. */
+    sb_attach_common(mover_map_id, mover_map_id == 3 ? SB_HOST_FINAL_DESTINATION : SB_HOST_BATTLEFIELD, 0u, false);
+}
+
+void sb_attach_runtime_host(int mover_map_id, int host, unsigned flags) {
+    sb_attach_common(mover_map_id, host, flags, false);
 }
 
 static void sb_on_init(void) {
@@ -1941,7 +1952,7 @@ static void sb_on_init(void) {
     mu_gr_wind_gobj();
     Ground_801C39C0();
     Ground_801C3BB4();
-    sb_attach_common(6, true);
+    sb_attach_common(6, SB_HOST_BATTLEFIELD, 0u, true);
 }
 
 const MuGrStage mu_gr_stagebuilder = { .name = "Stage Builder", .file = "GrNBa.dat", .map_gobjs = NULL, .on_init = sb_on_init, .on_demo_init = mu_gr_demo_nop, .on_load = mu_gr_event_nop, .on_start = mu_gr_event_nop, .callback4 = mu_gr_false, .on_touch_line = mu_gr_no_touch_line, .on_check_shadow_render = mu_gr_shadow_always, .flags = MU_GR_READY };

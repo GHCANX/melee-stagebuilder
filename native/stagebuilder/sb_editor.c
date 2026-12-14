@@ -151,7 +151,9 @@ static const char* const k_behaviours[] = {
 static const char* const k_props[] = {
     "tree", "bush", "rock", "crate", "pipe", "column", "flag", "torch"
 };
-static const char* const k_hosts[] = { "battlefield", "finaldestination" };
+static const char* const k_hosts[SB_HOST_COUNT] = {
+    "battlefield", "finaldestination", "dreamland", "yoshistory", "fountain"
+};
 static const char* const k_bgs[] = { "sky", "space", "sunset", "night", "host" };
 static const char* const k_music[] = {
     "mutecity", "battlefield", "finaldestination", "fountain", "yoshistory", "corneria",
@@ -168,7 +170,7 @@ static const char* const k_items[] = {
     "poke_ball"
 };
 static const char* const k_presets[] = {
-    "Starter", "Battlefield", "Final Dest", "Yoshi's", "Stadium", "Fountain"
+    "Starter", "Battlefield", "Final Dest", "Yoshi's", "Stadium", "Fountain", "Dream Land"
 };
 
 static float snap_val(float v, bool snap) {
@@ -277,6 +279,13 @@ void sb_editor_load_preset(SbEditor* ed, uint8_t preset) {
         d->shapes[d->shape_count - 1].behav_b = -14.0f;
         d->shapes[d->shape_count - 1].behav_period = 360;
         add_preset_shape(d, 3, 2, 12, 0,   0.0f, 43.0f,  28.0f,  4.0f);
+        break;
+    case SB_PRESET_DREAM_LAND: /* Dream Land N64: a long floor and three platforms */
+        d->blast[0] = -255.0f; d->blast[1] = 255.0f; d->blast[2] = 250.0f; d->blast[3] = -123.0f;
+        add_preset_shape(d, 0, 1, 1, 1,   0.0f, -15.0f, 154.0f, 30.0f);
+        add_preset_shape(d, 3, 2, 4, 0, -43.0f,  30.0f,  38.0f,  4.0f);
+        add_preset_shape(d, 3, 2, 4, 0,  43.0f,  30.0f,  38.0f,  4.0f);
+        add_preset_shape(d, 3, 2, 4, 0,   0.0f,  51.0f,  38.0f,  4.0f);
         break;
     default: /* SB_PRESET_STARTER */
         add_preset_shape(d, 0, 1, 0, 1,   0.0f, -15.0f, 180.0f, 30.0f);
@@ -767,7 +776,7 @@ static void step_private_menu(SbEditor* ed, SbPlayerState* pl, const SbEditorInp
             ed->export_request = (uint8_t)(1u + (uint8_t)(pl - ed->players)); /* changes nothing: no undo step */
         } else if (pl->menu_page == SB_MENU_STAGE) {
             push_undo(ed);
-            if (pl->menu_row == 0) ed->doc.host = (uint8_t)((ed->doc.host + 1u) % 2u);
+            if (pl->menu_row == 0) ed->doc.host = (uint8_t)((ed->doc.host + 1u) % SB_HOST_COUNT);
             else if (pl->menu_row == 1) ed->doc.music = (uint8_t)((ed->doc.music + 1u) % 12u);
             else if (pl->menu_row == 2) ed->doc.light = (uint8_t)((ed->doc.light + 1u) % 8u);
             else if (pl->menu_row == 3) ed->doc.backgrounds[0] = (uint8_t)((ed->doc.backgrounds[0] + 1u) % 5u);
@@ -1103,7 +1112,7 @@ static int save_json_to(const SbEditor* ed, const char* path) {
     const SbEdDoc* d = &ed->doc;
     fprintf(f, "{\n");
     fprintf(f, "  \"name\": \"%s\",\n", d->name);
-    fprintf(f, "  \"host\": \"%s\",\n", k_hosts[d->host % 2u]);
+    fprintf(f, "  \"host\": \"%s\",\n", k_hosts[d->host % SB_HOST_COUNT]);
     fprintf(f, "  \"music\": \"%s\",\n", k_music[d->music % 12u]);
     fprintf(f, "  \"light\": \"%s\",\n", k_lights[d->light % 8u]);
     fprintf(f, "  \"backgrounds\": [");
@@ -1475,7 +1484,7 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
     sb_editor_init(ed, name);
     char tmp[32];
     int idx;
-    if (json_extract_str(buf, "host", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_hosts, 2)) >= 0) ed->doc.host = (uint8_t)idx;
+    if (json_extract_str(buf, "host", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_hosts, SB_HOST_COUNT)) >= 0) ed->doc.host = (uint8_t)idx;
     if (json_extract_str(buf, "music", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_music, 12)) >= 0) ed->doc.music = (uint8_t)idx;
     if (json_extract_str(buf, "light", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_lights, 8)) >= 0) ed->doc.light = (uint8_t)idx;
     bool tc = true;
@@ -1783,7 +1792,7 @@ int sb_editor_export_sbstage(const SbEditor* ed, const char* dir, char* out_path
     int mn = snprintf(meta, sizeof(meta),
                       "{\n  \"format\": \"sbstage\",\n  \"format_version\": %d,\n  \"name\": \"%s\",\n"
                       "  \"host\": \"%s\",\n  \"needs_native\": %s,\n  \"made_with\": \"in-game editor\"\n}\n",
-                      SB_SBSTAGE_FORMAT_VERSION, name, ed->doc.host % 2u ? "finaldestination" : "battlefield",
+                      SB_SBSTAGE_FORMAT_VERSION, name, k_hosts[ed->doc.host % SB_HOST_COUNT],
                       sb_needs_native(&ed->doc) ? "true" : "false");
     if (mn <= 0 || mn >= (int)sizeof(meta)) return -1;
 
@@ -2203,7 +2212,23 @@ static const char* const k_texture_names[] = {
 };
 static const char* const k_effect_names[] = { "None", "Move", "Spin", "Crumble", "Bounce", "Conveyor", "Breakable",
                                               "Swing", "Pendulum", "Seesaw", "Bridge", "Cannon", "Loop" };
-static const char* const k_host_names[] = { "Battlefield", "Final Dest" };
+static const char* const k_host_names[SB_HOST_COUNT] = {
+    "Battlefield", "Final Dest", "Dream Land", "Yoshi's Story", "Fountain"
+};
+
+const char* sb_editor_host_key(unsigned h) { return k_hosts[h % SB_HOST_COUNT]; }
+const char* sb_editor_host_label(unsigned h) { return k_host_names[h % SB_HOST_COUNT]; }
+
+static const int k_host_stages[SB_HOST_COUNT] = { 31, 32, 28, 8, 2 };
+
+int sb_editor_host_stage(unsigned h) { return k_host_stages[h % SB_HOST_COUNT]; }
+
+int sb_editor_host_of_stage(int stage) {
+    for (int h = 0; h < SB_HOST_COUNT; h++) {
+        if (k_host_stages[h] == stage) return h;
+    }
+    return -1;
+}
 static const char* const k_music_names[] = {
     "Mute City", "Battlefield", "Final Dest", "Fountain", "Yoshi's Story", "Corneria",
     "Big Blue", "Brinstar", "Peach's Castle", "Great Bay", "Temple", "Rainbow Cruise"
@@ -2221,6 +2246,60 @@ static const char* const k_glyph_letters[SB_GLYPH_COUNT] = {
 
 const char* sb_glyph_name(uint8_t glyph) { return glyph < SB_GLYPH_COUNT ? k_glyph_names[glyph] : ""; }
 const char* sb_glyph_letter(uint8_t glyph) { return glyph < SB_GLYPH_COUNT ? k_glyph_letters[glyph] : ""; }
+
+/* The symbols the game's font has as full-width Shift-JIS pairs (lbl_8040C8C0), as Melee Unlocked's sis_text. */
+static const struct { char c; uint8_t hi, lo; } k_sis_symbols[] = {
+    { '!', 0x81, 0x49 }, { '#', 0x81, 0x94 }, { '$', 0x81, 0x90 }, { '%', 0x81, 0x93 }, { '&', 0x81, 0x95 },
+    { '(', 0x81, 0x69 }, { ')', 0x81, 0x6A }, { '*', 0x81, 0x96 }, { '+', 0x81, 0x7B }, { '/', 0x81, 0x5E },
+    { ';', 0x81, 0x47 }, { '<', 0x81, 0x83 }, { '=', 0x81, 0x81 }, { '>', 0x81, 0x84 }, { '?', 0x81, 0x48 },
+    { '@', 0x81, 0x97 }, { '[', 0x81, 0x6D }, { '\\', 0x81, 0x8F }, { ']', 0x81, 0x6E }, { '^', 0x81, 0x4F },
+    { '_', 0x81, 0x51 }, { '{', 0x81, 0x6F }, { '|', 0x81, 0x62 }, { '}', 0x81, 0x70 }, { '~', 0x81, 0x60 },
+};
+/* The retail encoder's buffer is 128 bytes (less its closing byte); Melee Unlocked's native one holds 8200, so there
+ * only its 0x80-character input limit applies (cap is below it). */
+#ifdef MU_NATIVE
+#define SB_SIS_ENCODED_MAX 0x7FFFFFFFu
+#else
+#define SB_SIS_ENCODED_MAX 127u
+#endif
+
+uint32_t sb_sis_text(char* out, uint32_t cap, const char* in) {
+    uint32_t n = 0, enc = 0;
+    bool kern = false;
+    if (!out || cap == 0u) return 0;
+    if (cap > 0x80u) cap = 0x80u; /* the encoder reads at most 0x80 bytes */
+    for (; in && *in; in++) {
+        unsigned char c = (unsigned char)*in;
+        uint8_t pair[2] = { 0, 0 };
+        uint32_t len = 1, cost;
+        bool begins = c == ' ' || c == '.' || c == ':' || (c >= '0' && c <= '9');
+        bool plain = begins || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '"' || c == '\'' ||
+                     c == ',' || c == '-';
+        if (!plain) {
+            size_t i;
+            for (i = 0; i < sizeof(k_sis_symbols) / sizeof(k_sis_symbols[0]); i++)
+                if ((unsigned char)k_sis_symbols[i].c == c) break;
+            if (i < sizeof(k_sis_symbols) / sizeof(k_sis_symbols[0])) {
+                pair[0] = k_sis_symbols[i].hi;
+                pair[1] = k_sis_symbols[i].lo;
+                len = 2;
+            } else {
+                c = ' '; /* control bytes, other bytes and anything past ASCII */
+                begins = true;
+            }
+        }
+        /* What HSD_SisLib_803A67EC writes for it: a space, '.', ':' or a digit starts kerning (5 bytes) unless it
+         * is on; anything else ends it (1 byte); then the glyph's 2 bytes. One more byte closes open kerning. */
+        cost = (begins ? (kern ? 0u : 5u) : 1u) + 2u;
+        if (n + len + 1u > cap || enc + cost + (begins ? 1u : 0u) > SB_SIS_ENCODED_MAX) break;
+        if (len == 2u) { out[n++] = (char)pair[0]; out[n++] = (char)pair[1]; }
+        else out[n++] = (char)c;
+        enc += cost;
+        kern = begins;
+    }
+    out[n] = '\0';
+    return n;
+}
 
 static void hud_put(SbHud* h, int row, int col, uint8_t g0, uint8_t g1, uint8_t g2, uint8_t combo, const char* fmt, ...) {
     if (row < 0 || row >= SB_HUD_ROWS || col < 0 || col >= SB_HUD_COLS) return;
@@ -2252,7 +2331,7 @@ bool sb_editor_hud_layout(const SbEditor* ed, uint8_t local_port, SbHud* h) {
         else if (strlen(ed->doc.name) <= 16u) snprintf(shown_name, sizeof(shown_name), "%s", ed->doc.name);
         else snprintf(shown_name, sizeof(shown_name), "%.16s..", ed->doc.name);
         const char* vals[SB_STAGE_ROWS] = {
-            k_host_names[ed->doc.host % 2u], k_music_names[ed->doc.music % 12u],
+            k_host_names[ed->doc.host % SB_HOST_COUNT], k_music_names[ed->doc.music % 12u],
             k_light_names[ed->doc.light % 8u], k_bg_names[ed->doc.backgrounds[0] % 5u],
             ed->doc.title_card ? "On" : "Off", shown_name,
             sb_editor_export_named(ed) ? "named file" : "dated file"
