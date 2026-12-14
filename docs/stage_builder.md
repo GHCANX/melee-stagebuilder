@@ -458,8 +458,19 @@ turned every frame to follow the two nodes at its ends. A bridge has three modes
   returns two fifths of the way in.
 
 Every value is clamped and the state lives in the match's heap, so rollback restores it. `examples/rope_bridge.json`
-is Rope Bridge: ten wooden planks between two cliffs, with a platform over each cliff and one above the middle. The
-old stage's moving cloud platform, its rope rails and its plank stretching are not ported.
+is Rope Bridge: ten wooden planks between two cliffs, with a platform over each cliff and one above the middle, a stone
+anchor post on each cliff edge, and a cloud platform riding Randall's loop in the gap below (a `loop` shape). Each
+plank is stretched between its two nodes (`set_joint_scale`, as the old planks' joint scale) and carries a rope rail
+7.5 above its top with a post at its left end, drawn by the live pool. Not ported: the puff the old stage showed when
+a plank snaps (Yoshi's Island 64's own effect); the snap sound plays instead.
+
+### Loop
+
+A `loop` shape (`{"type": "loop", "width", "height", "period"}`) travels a rectangle from where it is drawn, as Randall
+does: along its top edge by `width` (+ left first, - right first), down by `height`, back along the bottom and up,
+once every `period` frames (0: at 0.5 units a frame). It is a pure function of the match frame
+(`sb_loop_offset`), drawn and collided by the live pool, so rollback needs nothing; a baked loop stays put (the baker
+says so).
 
 ### Spin about a shared pivot
 

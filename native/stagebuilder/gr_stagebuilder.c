@@ -803,6 +803,11 @@ static void step_bridge(SbStageState* st, SbBridgeState* b, const SbFighterSnaps
         if (ops->set_joint_offset) ops->set_joint_offset(ctx, ps->desc.jobj_idx, ox, oy);
         if (ops->set_joint_rotation)
             ops->set_joint_rotation(ctx, ps->desc.jobj_idx, (b->x[k] + b->x[k + 1]) * 0.5f, (b->y[k] + b->y[k + 1]) * 0.5f, ang);
+        if (ops->set_joint_scale) { /* stretched between its nodes, as the old planks' joint scale */
+            float len = sqrtf(ddx * ddx + ddy * ddy), rlen = sqrtf(rdx * rdx + rdy * rdy);
+            float sc = rlen > 0.01f ? len / rlen : 1.0f;
+            ops->set_joint_scale(ctx, ps->desc.jobj_idx, clampf_nan(sc, 0.25f, 4.0f));
+        }
     }
 }
 

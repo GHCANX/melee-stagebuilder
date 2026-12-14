@@ -35,6 +35,7 @@
  *   - Rope bridge planks: the planks of a chain sag and bounce as a damped string under weight, landings and hits,
  *     launch a fighter when they whip up, snap when strained, hang from their ends as a rope, then reel back.
  *   - Barrel cannons: catch an airborne fighter, hold it, then shoot it on a fixed arc to an apex and let go.
+ *   - Loop shapes: travel a rectangle at a steady speed (Randall's path; Rope Bridge's cloud).
  *   - Pendulum shapes: a rigid pendulum that attacks push around and that hits fighters once it moves fast
  *     enough (Pendulum Pit's physics: tools/tetherball_physics/physics.c in melee-physics-stages).
  */
@@ -211,7 +212,8 @@ typedef enum SbBehaviourKind {
     SB_BH_SEESAW    = 9,
     SB_BH_BRIDGE    = 10,
     SB_BH_CANNON    = 11,
-    SB_BH_COUNT     = 12,
+    SB_BH_LOOP      = 12, /* drawn by the live pool along its path (a looping animation, like move) */
+    SB_BH_COUNT     = 13,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {
@@ -495,6 +497,31 @@ static inline float sb_spin_turn(uint16_t period, uint8_t flags, uint32_t frame)
     }
     float turn = ph / (float)(2u * p) * 2.0f * 3.14159265f;
     return (flags & SB_SPIN_FLAG_CW) ? -turn : turn;
+}
+
+/* A loop shape's offset from where it is drawn at a frame: Randall's path (Rope Bridge's cloud). It travels a
+ * rectangle once every period frames (0 or 1: at SB_LOOP_DEFAULT_SPEED units a frame): along its top edge by a
+ * (+ left, - right), down by b, back along the bottom, then up. */
+#define SB_LOOP_DEFAULT_SPEED 0.5f
+#define SB_LOOP_MAX_SIZE      1000.0f
+static inline void sb_loop_offset(float a, float b, uint16_t period, uint32_t frame, float* dx, float* dy) {
+    *dx = *dy = 0.0f;
+    if (!(a == a) || !(b == b)) return;
+    float w = a < 0.0f ? -a : a, h = b < 0.0f ? -b : b, sx = a < 0.0f ? 1.0f : -1.0f, sy = b < 0.0f ? 1.0f : -1.0f;
+    if (w > SB_LOOP_MAX_SIZE) w = SB_LOOP_MAX_SIZE;
+    if (h > SB_LOOP_MAX_SIZE) h = SB_LOOP_MAX_SIZE;
+    float per = 2.0f * (w + h);
+    if (per < 0.01f) return;
+    uint32_t p = period >= 2u ? period : (uint32_t)(per / SB_LOOP_DEFAULT_SPEED + 0.5f);
+    if (p < 2u) p = 2u;
+    float d = (float)(frame % p) / (float)p * per;
+    if (d < w) { *dx = sx * d; return; }
+    d -= w;
+    if (d < h) { *dx = sx * w; *dy = sy * d; return; }
+    d -= h;
+    if (d < w) { *dx = sx * (w - d); *dy = sy * h; return; }
+    d -= w;
+    *dy = sy * (h - (d < h ? d : h));
 }
 
 /* Pendulum hurt test, for the host's per-fighter stage hazard callback: whether a pendulum moving fast enough

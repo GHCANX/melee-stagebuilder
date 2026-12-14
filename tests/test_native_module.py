@@ -2114,6 +2114,84 @@ class NativeModuleTests(unittest.TestCase):
             stagedoc.pack({"name": "x", "shapes": [dict(doc["shapes"][0], behaviour={"type": "cannon", "apex": [0, 0],
                                                                                       "hold": 500})]})
 
+    def test_rope_bridge_planks_stretch(self):
+        """Each plank is stretched between its two nodes (scale = their distance over the drawn one): 1 at rest, and a
+        weighted dip pulls the planks next to it longer."""
+        events = []
+        ops = self._bridge_ops(events)
+        ops.set_joint_scale = SbHostOps._fields_[16][1](lambda _c, j, sx: events.append(("scale", j, sx)))
+        state = self._bridge()
+        empty = SbFighterSnapshot(gobj=9, x=0.0, y=300.0, grounded=False, slot=10, port=5)
+        self._step(state, [empty], ops)
+        sc = {e[1]: e[2] for e in events if e[0] == "scale"}
+        self.assertEqual(len(sc), 10)
+        self.assertTrue(all(abs(v - 1.0) < 1e-4 for v in sc.values()))
+        stand = SbFighterSnapshot(gobj=1, x=0.0, y=-10.0, grounded=True, floor_group=0x8005, slot=0, port=0, weight=100.0)
+        events.clear()
+        for _ in range(40):
+            self._step(state, [stand], ops)
+        sc = {e[1]: e[2] for e in events if e[0] == "scale"}
+        self.assertGreater(max(sc.values()), 1.0001)
+        self.assertTrue(all(0.25 <= v <= 4.0 for v in sc.values()))
+
+    def test_loop_travels_randalls_path(self):
+        """A loop shape travels a rectangle from where it is drawn (along the top by width, + left first, down by
+        height, back and up) once a period (0: at 0.5 units a frame); it saves, loads, packs and is never in the SBB2
+        table (the live pool moves it)."""
+        doc = {"name": "Cloud", "shapes": [
+            {"kind": "slab", "solidity": "platform", "texture": "cloud", "x": 32, "y": -51.5, "w": 24, "h": 3,
+             "behaviour": {"type": "loop", "width": 64, "height": 25, "period": 356}},
+            {"kind": "slab", "solidity": "platform", "texture": "cloud", "x": 0, "y": 0, "w": 24, "h": 3,
+             "behaviour": {"type": "loop", "width": -10, "height": 10}},
+        ]}
+        path = os.path.join(self.tmp, "cloud.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "cloud_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["shapes"][0]["behaviour"], {"type": "loop", "period": 356, "width": 64.0, "height": 25.0})
+        self.assertEqual(saved["shapes"][1]["behaviour"], {"type": "loop", "width": -10.0, "height": 10.0})
+        sbb = ctypes.create_string_buffer(4096)
+        self.assertEqual(self.lib.sb_editor_build_sbb2(ed, sbb, 4096), 36)  # header only
+        self.assertEqual(stagedoc.unpack(stagedoc.pack(saved))["shapes"][0]["behaviour"],
+                         {"type": "loop", "period": 356, "width": 64.0, "height": 25.0})
+
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        boxes, owners = {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, w, h, r, v))),
+            SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda *a: None),
+            SbLivePoolOps._fields_[4][1](lambda *a: None),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+        )
+        live = SbPoolLive()
+
+        def at(frame, shape=0):
+            boxes.clear(); owners.clear()
+            live.frame = frame
+            nt = ctypes.c_uint16(0)
+            nb = self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+            b = [boxes[i] for i in range(nb) if owners.get(i) == shape][0]
+            return round(b[0], 2), round(b[1], 2)
+
+        self.assertEqual(at(0), (32.0, -51.5))
+        self.assertEqual(at(64), (0.0, -51.5))       # half the top edge at 0.5 a frame: 356 frames for 178 units
+        self.assertEqual(at(128), (-32.0, -51.5))    # the top left corner
+        self.assertEqual(at(153), (-32.0, -64.0))    # halfway down the left
+        self.assertEqual(at(178 + 64), (0.0, -76.5))  # along the bottom, going right
+        self.assertEqual(at(356 - 25), (32.0, -64.0))  # up the right side
+        self.assertEqual(at(356), (32.0, -51.5))
+        self.assertEqual(at(20, 1), (10.0, 0.0))     # width -10: right first, at 0.5 a frame (40 frames a loop)
+
     def test_rope_bridge_in_the_editor(self):
         """Bridge planks load and save their chain, are in the SBB2 table, and the live pool moves each one by its
         offset and turns it about its centre."""

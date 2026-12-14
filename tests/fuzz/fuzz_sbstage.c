@@ -228,6 +228,8 @@ static const char k_rich[] =
     "   \"behaviour\": {\"type\": \"bridge\", \"chain\": 1}},\n"
     "  {\"kind\": \"box\", \"solidity\": \"deco\", \"texture\": \"wood\", \"x\": 30, \"y\": 40, \"w\": 22, \"h\": 26,\n"
     "   \"behaviour\": {\"type\": \"cannon\", \"apex\": [-25, 65], \"hold\": 3, \"flight\": 9}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"cloud\", \"x\": 32, \"y\": -51, \"w\": 24, \"h\": 3,\n"
+    "   \"behaviour\": {\"type\": \"loop\", \"width\": 64, \"height\": -25, \"period\": 7}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"

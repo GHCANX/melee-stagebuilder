@@ -359,6 +359,13 @@ static void animate(const SbEdShape* s, uint32_t frame, float pend_angle, float*
         *rot += ang;
         return;
     }
+    if (s->behav_kind == SB_BH_LOOP) {
+        float dx, dy;
+        sb_loop_offset(s->behav_a, s->behav_b, s->behav_period, frame, &dx, &dy);
+        *x += dx;
+        *y += dy;
+        return;
+    }
     if (s->behav_kind == SB_BH_MOVE) {
         uint32_t period = s->behav_period >= 2u ? s->behav_period : 240u;
         float t = (float)(frame % period) / (float)period;
@@ -437,6 +444,10 @@ static const uint8_t k_seg7[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x
 static void put_counter(PoolWriter* pw, float cx, float cy, uint16_t tenths) {
     if (tenths == 0u || pw->tri_cap == 0u) return;
     if (tenths > 99u) tenths = 99u;
+    uint32_t rects = 1u; /* the point, and every lit segment: drawn whole or not at all */
+    for (uint16_t v = tenths, d = 0; d < 2u; d++, v /= 10u)
+        for (int k = 0; k < 7; k++) rects += (k_seg7[v % 10u] >> k) & 1u;
+    if ((uint32_t)pw->tri_used + 2u * rects > pw->tri_cap) return;
     float h = SB_POOL_COUNTER_H, w = SB_POOL_COUNTER_W, t = SB_POOL_COUNTER_T, gap = 2.0f * t;
     float x0[2] = { cx - gap * 0.5f - w, cx + gap * 0.5f };
     uint8_t digit[2] = { (uint8_t)(tenths / 10u), (uint8_t)(tenths % 10u) };
@@ -507,7 +518,7 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
             put_ledge_stubs(pw, wb, 4u);
         }
         return;
-    } else { /* decoration box or slab: filled, no collision */
+    } else { /* decoration box or slab: filled, no collision (a rectangle: two triangle slots) */
         float hw = s->w * 0.5f, hh = s->h * 0.5f;
         local[0][0] = -hw; local[0][1] = -hh;
         local[1][0] = -hw; local[1][1] = hh;
@@ -520,7 +531,8 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
         world[i][0] = sx + local[i][0] * c - local[i][1] * sn;
         world[i][1] = sy + local[i][0] * sn + local[i][1] * c;
     }
-    put_fill(pw, world, n);
+    if (n == 4u && s->kind != 4u && s->kind != 1u && s->kind != 2u) put_rect(pw, world);
+    else put_fill(pw, world, n);
     if (!(solid && pw->tri_cap > 0u && put_outline_loop(pw, world, n)) && (solid || pw->tri_cap == 0u))
         put_outline_bars(pw, world, n, coll);
     if (coll && pw->solidity == SB_SOLID_BELOW && pw->ledges) put_ledge_stubs(pw, world, n);

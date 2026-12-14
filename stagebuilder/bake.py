@@ -397,6 +397,8 @@ def plan(doc, native=False):
             warn.append(f"shapes[{i}]: behaviour '{bty}' needs stage code, which Melee Unlocked's Source Port does not "
                         f"run; baked as a static shape (pass --native to bake for the native Stage Builder module)")
             bty = "none"
+        if bty == "loop":
+            warn.append(f"shapes[{i}]: a loop moves only in Melee Unlocked's live pool; baked, it stays put")
         outline = world_outline(s)
         solid = s["solidity"]                  # 0 deco, 1 solid, 2 platform, 3 from above, 4 from below, 5 top and bottom
         mat = TEX_MATERIAL[s["texture"]]
