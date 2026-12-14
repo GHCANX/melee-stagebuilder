@@ -345,7 +345,8 @@ static void animate(const SbEdShape* s, uint32_t frame, float pend_angle, float*
         *rot += ang;
         return;
     }
-    if (s->behav_kind == SB_BH_SEESAW) { /* tilted about its own centre by the angle its behaviour reached */
+    if (s->behav_kind == SB_BH_SEESAW || s->behav_kind == SB_BH_BRIDGE) {
+        /* tilted about its own centre by the angle its behaviour reached (a bridge plank also moves by its offset) */
         float ang = pend_angle;
         if (!(ang == ang) || ang > 2.0f || ang < -2.0f) ang = 0.0f; /* the engine keeps it within its stops */
         *rot += ang;

@@ -403,7 +403,7 @@ fixed limits. Added:
 
 Behaviours `move` (`dx`, `dy`, `period`), `spin` (`period`, `clockwise`, `pivot`) and `swing` (`angle`, `length`, `period`)
 are baked. `crumble`, `bounce`, `conveyor` and `breakable` are baked into the `SBB2` table with `--native`, and
-otherwise warned about. A `pendulum` (`angle`, `length`) or a `seesaw` (`tilt`) is baked at rest; the native module hides that copy and runs
+otherwise warned about. A `pendulum` (`angle`, `length`), a `seesaw` (`tilt`) or a `bridge` (`chain`) is baked at rest; the native module hides that copy and runs
 it in the match (below).
 
 ### Seesaw
@@ -426,6 +426,28 @@ the shape about its own centre by the angle it reached. Each frame:
 Every value from the stage file or a fighter is clamped and the state lives in the match's heap, so rollback
 restores it. `examples/seesaw.json` is Seesaw: a 180-unit plank over a pit, on a stone fulcrum. The old stage's two
 barrel cannons are not ported yet.
+
+### Rope bridge
+
+A `bridge` shape (`{"type": "bridge", "chain"}`) is one plank of Rope Bridge (melee-physics-stages
+`tools/physics_stages/rope_bridge.c`), run by `gr_stagebuilder.c` (`step_bridge`) and drawn by the live pool. All
+planks with the same `chain` (0 or 1, so two bridges per stage) make one bridge: they are sorted left to right, the
+points where neighbouring planks meet become rope nodes, and the two outer nodes are pinned. Each plank is moved and
+turned every frame to follow the two nodes at its ends. A bridge has three modes:
+
+- **intact**: the nodes are a damped string pulled back toward the shape drawn in the editor. A fighter standing on a
+  plank presses its two nodes down by weight, one that lands kicks them by fall speed, and an attack within reach
+  pushes the nearest plank. A fighter on a node that springs up faster than 1.6 units per frame is launched up with a
+  set knockback of 35 to 110 (the same hazard callback as the seesaw, `sb_seesaw_launch`). A dip of 15 units, or a
+  dip of 8 held for 30 frames, snaps the bridge: the plank under the strain is hidden and loses its collision.
+- **snapped**: the two halves fall as rope with rigid planks under gravity and hang from the cliffs; a plank tilted
+  past about 38° or hanging past vertical loses its collision until it turns back.
+- **reeling**: after 360 frames the halves are pulled back to the drawn shape over 75 frames, and the snapped plank
+  returns two fifths of the way in.
+
+Every value is clamped and the state lives in the match's heap, so rollback restores it. `examples/rope_bridge.json`
+is Rope Bridge: ten wooden planks between two cliffs, with a platform over each cliff and one above the middle. The
+old stage's moving cloud platform, its rope rails and its plank stretching are not ported.
 
 ### Spin about a shared pivot
 
