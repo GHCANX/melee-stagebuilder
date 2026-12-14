@@ -351,7 +351,8 @@ static void animate(const SbEdShape* s, uint32_t frame, float pend_angle, float*
         *rot += ang;
         return;
     }
-    if (s->behav_kind == SB_BH_SEESAW || s->behav_kind == SB_BH_BRIDGE || s->behav_kind == SB_BH_CRUMBLE) {
+    if (s->behav_kind == SB_BH_SEESAW || s->behav_kind == SB_BH_BRIDGE || s->behav_kind == SB_BH_CRUMBLE ||
+        s->behav_kind == SB_BH_SAND) {
         /* tilted about its own centre by the angle its behaviour reached (a bridge plank also moves by its offset,
          * a worn crumble tumbles as it falls) */
         float ang = pend_angle;

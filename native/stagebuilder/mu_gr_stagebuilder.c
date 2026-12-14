@@ -23,6 +23,8 @@
 #include <melee/ft/ft_081B.h>
 #include <melee/ft/ftdevice.h>
 #include <melee/ft/ftlib.h>
+#include <melee/ft/ftparts.h>
+#include <melee/ft/kinds/ftCommon/ftCo_Bury.h>
 #include <melee/ft/kinds/ftCommon/ftCo_Fall.h>
 #include <melee/gr/ground.h>
 #include <melee/gr/grdatfiles.h>
@@ -949,6 +951,8 @@ static void host_command_fighter(void* ctx, void* fighter_gobj, const SbFighterC
         fp->xF0_ground_kb_vel = 0.0f;
     }
     if (f & SB_FC_FACING) fp->facing_dir = cmd->facing < 0.0f ? -1.0f : 1.0f;
+    /* the model's turn is TopN's rotation Y, facing x pi/2 (as every motion change sets it); a bury faces the camera */
+    if (f & SB_FC_MODEL_FACING) ftPartSetRotY(fp, 0, fp->facing_dir * (3.14159265f / 2.0f));
     if ((f & SB_FC_JUMPS) && fp->x1968_jumpsUsed > cmd->jumps) fp->x1968_jumpsUsed = cmd->jumps;
     if (f & SB_FC_SLOW) {
         float k = cmd->scale == cmd->scale ? cmd->scale : 1.0f;
@@ -969,6 +973,9 @@ static void host_command_fighter(void* ctx, void* fighter_gobj, const SbFighterC
         fp->x8c_kb_vel.x = m[0] * kx + m[1] * ky;
         fp->x8c_kb_vel.y = m[2] * kx + m[3] * ky;
     }
+    if ((f & SB_FC_BURY) && fp->ground_or_air == GA_Ground && fp->motion_id != ftCo_MS_Bury &&
+        fp->motion_id != ftCo_MS_BuryWait)
+        ftCo_800C0D0C(fg); /* the pitfall entry: Bury, then BuryWait until it mashes out */
     if (f & SB_FC_ADDVEL) {
         float vx = cmd->vx == cmd->vx ? cmd->vx : 0.0f, vy = cmd->vy == cmd->vy ? cmd->vy : 0.0f;
         fp->self_vel.x += vx < -20.0f ? -20.0f : vx > 20.0f ? 20.0f : vx;

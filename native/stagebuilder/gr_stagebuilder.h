@@ -41,6 +41,7 @@
  *   - Vine shapes: hang and swing as pendulums that fighters grab by shielding in the air, ride, pump and jump off
  *     (Vine Swing).
  *   - Log shapes: a floating drum that running on spins the other way and that carries whoever stands on it (Log Roll).
+ *   - Sand shapes: a quicksand pit whose segments sink under weight, slow fighters, trap and bury them (Quicksand Pit).
  *   - Topple shapes: pillars that hits damage until they tip over about their foot into a bridge, sweeping fighters
  *     off, then swing back up (Topple Towers).
  *   - Pendulum shapes: a rigid pendulum that attacks push around and that hits fighters once it moves fast
@@ -314,6 +315,44 @@ static inline void sb_vine_pivot(float x, float y, float h, float rot, float* px
 #define SB_LOG_HIT_BOB_K          0.04f
 #define SB_LOG_HIT_CD             20u
 
+/* Sand, Quicksand Pit's sand (melee-physics-stages tools/physics_stages/quicksand_pit.c, QuicksandPit.cs). The sand
+ * shapes of one pit (param_a, 0 or 1; at most SB_SAND_MAX_SEGS) are its segments, left to right, drawn level; their
+ * ends are nodes, the outer two pinned. Fighters standing on the sand press its nodes down by weight (slower than
+ * gravity), are slowed more the deeper it is and lose part of a jump taken from it. After SB_SAND_TRAP_FRAMES on it
+ * standing, walking or landing, a fighter is stuck: held where it stands, jumps squashed to a hop, for
+ * SB_SAND_STUCK_FRAMES, each jump attempt cutting SB_SAND_MASH_CUT; a hit, a grab or getting clear frees it, then it
+ * is immune for SB_SAND_IMMUNE_FRAMES. Knocked down on the sand it is buried (the game's Bury states) until it mashes
+ * out, keeping its facing. Nodes nobody stands near rise back, smoothed into bowls. */
+#define SB_MAX_SANDS              2u
+#define SB_SAND_MAX_SEGS          16u
+#define SB_SAND_SINK_K            0.0056f /* node sink per weight per frame, */
+#define SB_SAND_MAX_SINK_V        0.70f   /* at most this a frame */
+#define SB_SAND_MAX_DEPTH         16.0f
+#define SB_SAND_RECOVER_V         (16.0f / 480.0f)
+#define SB_SAND_SMOOTH            0.08f
+#define SB_SAND_SLOW_BASE         0.86f   /* ground speed kept a frame on level sand, */
+#define SB_SAND_SLOW_DEPTH        0.16f   /* less this at full depth */
+#define SB_SAND_JUMP_LOSS         0.45f   /* share of a jump lost at full depth */
+#define SB_SAND_TRAP_FRAMES       75u
+#define SB_SAND_IMMUNE_FRAMES     240u
+#define SB_SAND_DRAIN             2u      /* the trap count drains this fast off the sand */
+#define SB_SAND_STUCK_HOP_V       0.9f    /* fastest rise while stuck */
+#define SB_SAND_HOP_TOL           10.0f   /* this far above the sand frees it */
+#define SB_SAND_STUCK_FRAMES      120u
+#define SB_SAND_MASH_CUT          20u
+#define SB_MS_WAIT                0x0Eu   /* Wait .. KneeBend: standing, walking, dashing, running */
+#define SB_MS_KNEE_BEND           0x18u
+#define SB_MS_JUMP_B              0x1Au
+#define SB_MS_SQUAT               0x27u   /* Squat .. Landing */
+#define SB_MS_LANDING             0x2Au
+#define SB_MS_DOWN_BOUND_U        0xB7u   /* DownBoundU, DownWaitU, DownDamageU */
+#define SB_MS_DOWN_DAMAGE_U       0xB9u
+#define SB_MS_DOWN_BOUND_D        0xBFu   /* DownBoundD, DownWaitD, DownDamageD */
+#define SB_MS_DOWN_DAMAGE_D       0xC1u
+#define SB_MS_BURY                0x126u  /* Bury, BuryWait, BuryJump */
+#define SB_MS_BURY_WAIT           0x127u
+#define SB_MS_BURY_JUMP           0x128u
+
 /* A counter's value (SbHostOps.set_counter): 0 none; else tenths of a second ("2.0" .. "0.1") in the yellow of a worn
  * crumble, or with SB_COUNTER_WHOLE a whole number 1..99; SB_COUNTER_WHITE and SB_COUNTER_AMBER pick its colour. */
 #define SB_COUNTER_VALUE          0x03FFu
@@ -342,7 +381,8 @@ typedef enum SbBehaviourKind {
     SB_BH_PORTAL    = 14,
     SB_BH_VINE      = 15,
     SB_BH_LOG       = 16,
-    SB_BH_COUNT     = 17,
+    SB_BH_SAND      = 17,
+    SB_BH_COUNT     = 18,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {
@@ -442,6 +482,21 @@ typedef struct SbBridgeState {
     uint8_t  pad2[2];
 } SbBridgeState;
 
+/* A quicksand pit: its segments (behaviour indices, left to right), its nodes' rest positions and depths below them,
+ * and per fighter slot the frames on the sand, of immunity and stuck, whether it was on the sand last frame, how deep
+ * it was there, where a stuck fighter is held, and its bury state (0, 1 in Bury or BuryWait, 2 in BuryJump) and the
+ * facing saved as it was buried. */
+typedef struct SbSandState {
+    uint8_t  n;
+    uint8_t  pad[3];
+    uint8_t  member[SB_SAND_MAX_SEGS];
+    float    rx[SB_SAND_MAX_SEGS + 1], ry[SB_SAND_MAX_SEGS + 1], d[SB_SAND_MAX_SEGS + 1];
+    uint16_t trap[SB_PEND_SLOTS], immune[SB_PEND_SLOTS], stuck[SB_PEND_SLOTS];
+    uint8_t  on_sand[SB_PEND_SLOTS], buried[SB_PEND_SLOTS];
+    int8_t   face[SB_PEND_SLOTS];
+    float    last_frac[SB_PEND_SLOTS], pin_x[SB_PEND_SLOTS];
+} SbSandState;
+
 typedef struct SbObjectState {
     SbObjectDesc desc;
     void*    live_gobj;  /* spawned flipper or item HSD_GObj* (NULL if waiting to respawn) */
@@ -470,6 +525,7 @@ typedef struct SbStageState {
     uint8_t  vine_atk_cd[SB_PEND_SLOTS];
     float    vine_r[SB_PEND_SLOTS];
     float    vine_hand[SB_PEND_SLOTS];
+    SbSandState sands[SB_MAX_SANDS];
 } SbStageState;
 
 typedef struct SbHitboxSnapshot {
@@ -524,6 +580,8 @@ typedef struct SbFighterSnapshot {
                              * y' = t2 x + t3 y; portals) */
 #define SB_FC_REFRESH 0x80u /* if helpless (FallSpecial), put it in Fall, keeping its own speed and knockback exactly */
 #define SB_FC_ADDVEL  0x100u /* add vx, vy to its own speed (after the rest; a jump off a vine) */
+#define SB_FC_BURY    0x200u /* bury it (the game's pitfall entry; grounded only) */
+#define SB_FC_MODEL_FACING 0x400u /* turn its model to its facing (after FACING; out of a bury, which faces the camera) */
 #define SB_PAD_A      0x0100u /* HSD_Pad bits the stages read */
 #define SB_PAD_B      0x0200u
 #define SB_PAD_X      0x0400u

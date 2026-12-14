@@ -145,7 +145,7 @@ static void hop_command(void* c, void* f, const SbFighterCommand* cmd) {
     need_finite("command", 10, v);
     for (int i = 0; i < 4; i++)
         if (fabsf(cmd->turn[i]) > 1.001f) { fprintf(stderr, "turn %f\n", cmd->turn[i]); abort(); }
-    if (!f || cmd->flags > 0x1FFu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
+    if (!f || cmd->flags > 0x7FFu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
         fabsf(cmd->vy) > 50.0f || cmd->scale < 0.0f || cmd->scale > 1.0f) {
         fprintf(stderr, "command %x %f %f %f %f %f\n", cmd->flags, cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->scale);
         abort();
@@ -246,6 +246,10 @@ static const char k_rich[] =
     "   \"behaviour\": {\"type\": \"vine\"}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"wood\", \"x\": -40, \"y\": -30, \"w\": 40, \"h\": 40,\n"
     "   \"behaviour\": {\"type\": \"log\"}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"above\", \"texture\": \"sand\", \"x\": 50, \"y\": -20, \"w\": 8, \"h\": 3,\n"
+    "   \"behaviour\": {\"type\": \"sand\"}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"above\", \"texture\": \"sand\", \"x\": 58, \"y\": -20, \"w\": 8, \"h\": 3,\n"
+    "   \"behaviour\": {\"type\": \"sand\"}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"

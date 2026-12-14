@@ -101,6 +101,39 @@ static void build_bridges(SbStageState* st) {
     }
 }
 
+static void build_sands(SbStageState* st) {
+    uint16_t n = st->behav_count > SB_MAX_BEHAVIOURS ? (uint16_t)SB_MAX_BEHAVIOURS : st->behav_count;
+    for (uint32_t c = 0; c < SB_MAX_SANDS; c++) {
+        SbSandState* q = &st->sands[c];
+        memset(q, 0, sizeof(*q));
+        for (uint16_t i = 0; i < n && q->n < SB_SAND_MAX_SEGS; i++) {
+            const SbBehaviourDesc* d = &st->behaviours[i].desc;
+            if (d->kind != SB_BH_SAND) continue;
+            if ((uint32_t)(clampf_nan(d->param_a, 0.0f, (float)(SB_MAX_SANDS - 1u)) + 0.5f) != c) continue;
+            float x = clampf_nan(d->x, -20000.0f, 20000.0f);
+            uint8_t k = q->n;
+            while (k > 0 && clampf_nan(st->behaviours[q->member[k - 1]].desc.x, -20000.0f, 20000.0f) > x) {
+                q->member[k] = q->member[k - 1];
+                k--;
+            }
+            q->member[k] = (uint8_t)i;
+            q->n++;
+        }
+        if (q->n == 0) continue;
+        for (uint8_t k = 0; k < q->n; k++) { /* drawn level: its ends at its centre's height */
+            const SbBehaviourDesc* d = &st->behaviours[q->member[k]].desc;
+            float x = clampf_nan(d->x, -20000.0f, 20000.0f), y = clampf_nan(d->y, -20000.0f, 20000.0f);
+            float hw = clampf_nan(d->w, 1.0f, 4000.0f) * 0.5f;
+            if (k == 0) { q->rx[0] = x - hw; q->ry[0] = y; }
+            else { q->rx[k] = (q->rx[k] + x - hw) * 0.5f; q->ry[k] = (q->ry[k] + y) * 0.5f; }
+            q->rx[k + 1] = x + hw;
+            q->ry[k + 1] = y;
+        }
+        for (uint8_t k = 0; k < q->n; k++) if (q->rx[k + 1] < q->rx[k] + 0.5f) q->rx[k + 1] = q->rx[k] + 0.5f;
+        for (uint32_t s = 0; s < SB_PEND_SLOTS; s++) q->face[s] = 1;
+    }
+}
+
 int sb_load_table(SbStageState* st, const uint8_t* data, uint32_t len) {
     memset(st, 0, sizeof(*st));
     if (!data || len < SB_BEHAV_HEADER_SIZE) {
@@ -172,6 +205,7 @@ int sb_load_table(SbStageState* st, const uint8_t* data, uint32_t len) {
         os->timer          = 0;
     }
     build_bridges(st);
+    build_sands(st);
     return (int)(keep_bh + keep_ob);
 }
 
@@ -1546,6 +1580,174 @@ static void step_log(SbBehaviourState* bs, const SbFighterSnapshot* fighters, ui
     }
 }
 
+/* ---- Quicksand (Quicksand Pit: tools/physics_stages/quicksand_pit.c in melee-physics-stages) ---- */
+
+static void sand_command(const SbHostOps* ops, void* ctx, void* gobj, uint32_t flags, float dx, float scale,
+                         float facing) {
+    if (!ops || !ops->command_fighter) return;
+    SbFighterCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.flags = flags;
+    cmd.dx = clampf_nan(dx, -1000.0f, 1000.0f);
+    cmd.scale = clampf_nan(scale, 0.0f, 1.0f);
+    cmd.facing = facing < 0.0f ? -1.0f : 1.0f;
+    ops->command_fighter(ctx, gobj, &cmd);
+}
+
+static bool sand_trappable(uint32_t m) {
+    return (m >= SB_MS_WAIT && m <= SB_MS_KNEE_BEND) || (m >= SB_MS_SQUAT && m <= SB_MS_LANDING);
+}
+
+static void step_sand(SbStageState* st, SbSandState* q, const SbFighterSnapshot* fighters, uint32_t fighter_count,
+                      const SbHostOps* ops, void* ctx) {
+    uint8_t n = q->n > SB_SAND_MAX_SEGS ? (uint8_t)SB_SAND_MAX_SEGS : q->n;
+    float press[SB_SAND_MAX_SEGS + 1];
+    uint8_t occ[SB_SAND_MAX_SEGS + 1];
+    memset(press, 0, sizeof(press));
+    memset(occ, 0, sizeof(occ));
+    for (uint8_t i = 0; i <= n; i++) q->d[i] = clampf_nan(q->d[i], 0.0f, SB_SAND_MAX_DEPTH);
+
+    for (uint32_t f = 0; f < fighter_count; f++) {
+        const SbFighterSnapshot* ft = &fighters[f];
+        uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+        uint32_t m = ft->motion;
+        float x = clampf_nan(ft->x, -20000.0f, 20000.0f), y = clampf_nan(ft->y, -20000.0f, 20000.0f);
+        bool in_pit = x > q->rx[0] && x < q->rx[n];
+        bool held = ft->busy && !ft->on_ledge; /* grabbing or grabbed (or reviving) */
+        int j = 0;
+        float u = 0.0f, depth = 0.0f, surf = 0.0f;
+        bool on_seg = false;
+        if (in_pit) {
+            while (j < n - 1 && x >= q->rx[j + 1]) j++;
+            float span = q->rx[j + 1] - q->rx[j];
+            u = span > 0.01f ? (x - q->rx[j]) / span : 0.0f;
+            u = clampf_nan(u, 0.0f, 1.0f);
+            depth = q->d[j] + (q->d[j + 1] - q->d[j]) * u;
+            const SbBehaviourDesc* sd = &st->behaviours[q->member[j]].desc;
+            surf = q->ry[j] + (q->ry[j + 1] - q->ry[j]) * u + clampf_nan(sd->h, 0.0f, 4000.0f) * 0.5f - depth;
+            for (uint8_t k = 0; k < n && !on_seg; k++)
+                on_seg = ft->floor_group >= 0 && (int32_t)st->behaviours[q->member[k]].desc.group_idx == ft->floor_group;
+        }
+        bool on = ft->grounded && in_pit && on_seg;
+        float facing = ft->facing < 0.0f ? -1.0f : 1.0f;
+
+        /* Buried (knocked down on the sand): the game's Bury states do the work; its facing is put back after. */
+        if (q->buried[slot]) {
+            uint8_t b = (m == SB_MS_BURY || m == SB_MS_BURY_WAIT) ? 1u : (m == SB_MS_BURY_JUMP ? 2u : 0u);
+            if (b != q->buried[slot]) {
+                sand_command(ops, ctx, ft->gobj, SB_FC_FACING | SB_FC_MODEL_FACING, 0.0f, 1.0f, (float)q->face[slot]);
+                q->buried[slot] = b;
+            }
+            q->immune[slot] = SB_SAND_IMMUNE_FRAMES; /* counts down once it is out */
+            q->trap[slot] = 0u;
+            q->stuck[slot] = 0u;
+            if (b == 1u) {
+                if (in_pit) occ[j] = occ[j + 1] = 1u; /* the sand under it holds still */
+                q->on_sand[slot] = 0u;
+                continue;
+            }
+        } else if (on && !q->immune[slot] && !held &&
+                   ((m >= SB_MS_DOWN_BOUND_U && m <= SB_MS_DOWN_DAMAGE_U) || (m >= SB_MS_DOWN_BOUND_D && m <= SB_MS_DOWN_DAMAGE_D))) {
+            q->face[slot] = (int8_t)(facing < 0.0f ? -1 : 1);
+            q->stuck[slot] = 0u;
+            q->trap[slot] = 0u;
+            q->buried[slot] = 1u;
+            sand_command(ops, ctx, ft->gobj, SB_FC_BURY, 0.0f, 1.0f, facing);
+            occ[j] = occ[j + 1] = 1u;
+            q->on_sand[slot] = 0u;
+            continue;
+        }
+
+        /* Stuck: held where it stands, its rise capped to a hop. */
+        if (q->stuck[slot]) {
+            bool freed = !in_pit || y - surf > SB_SAND_HOP_TOL || held || ft->damaged;
+            int left = q->stuck[slot];
+            if (!freed) {
+                float dx = clampf_nan(q->pin_x[slot], -20000.0f, 20000.0f) - x;
+                float vy = clampf_nan(ft->vel_y, -50.0f, 50.0f);
+                if (ft->grounded) {
+                    sand_command(ops, ctx, ft->gobj, SB_FC_SHIFT | SB_FC_SLOW, dx, 0.0f, facing);
+                } else {
+                    sand_command(ops, ctx, ft->gobj, SB_FC_SHIFT | (vy > SB_SAND_STUCK_HOP_V ? SB_FC_SLOW : 0u), dx,
+                                 vy > SB_SAND_STUCK_HOP_V ? SB_SAND_STUCK_HOP_V / vy : 1.0f, facing);
+                    if (q->on_sand[slot]) left -= (int)SB_SAND_MASH_CUT; /* a jump attempt: struggle free sooner */
+                }
+                left--;
+            }
+            if (freed || left <= 0) {
+                left = 0;
+                q->immune[slot] = SB_SAND_IMMUNE_FRAMES;
+                q->trap[slot] = 0u;
+            }
+            q->stuck[slot] = (uint16_t)left;
+        } else if (q->immune[slot]) {
+            q->immune[slot]--;
+        }
+        bool stuck = q->stuck[slot] != 0u;
+
+        if (on) {
+            float frac = depth / SB_SAND_MAX_DEPTH;
+            occ[j] = occ[j + 1] = 1u;
+            float p = SB_SAND_SINK_K * clampf_nan(ft->weight, 0.0f, 1000.0f);
+            press[j] += p * (1.0f - u);
+            press[j + 1] += p * u;
+            if (!stuck) {
+                sand_command(ops, ctx, ft->gobj, SB_FC_SLOW, 0.0f, SB_SAND_SLOW_BASE - SB_SAND_SLOW_DEPTH * frac, facing);
+                if (!q->immune[slot]) {
+                    if (q->trap[slot] < 0xFFFFu) q->trap[slot]++;
+                    if (q->trap[slot] >= SB_SAND_TRAP_FRAMES && sand_trappable(m) && !held) {
+                        q->stuck[slot] = SB_SAND_STUCK_FRAMES;
+                        q->pin_x[slot] = x;
+                        q->trap[slot] = 0u;
+                    }
+                }
+            }
+            q->last_frac[slot] = frac;
+            q->on_sand[slot] = 1u;
+        } else {
+            /* the first airborne frame of a jump off the sand: part of it is lost */
+            if (!stuck && q->on_sand[slot] && !ft->grounded && (m == SB_MS_JUMP_F || m == SB_MS_JUMP_B) && ft->vel_y > 0.0f)
+                sand_command(ops, ctx, ft->gobj, SB_FC_SLOW, 0.0f,
+                             1.0f - SB_SAND_JUMP_LOSS * clampf_nan(q->last_frac[slot], 0.0f, 1.0f), facing);
+            q->on_sand[slot] = 0u;
+            q->trap[slot] = (uint16_t)(q->trap[slot] > SB_SAND_DRAIN ? q->trap[slot] - SB_SAND_DRAIN : 0u);
+        }
+    }
+
+    /* The sand: sinks under weight, rises back where nobody stands, smoothed into bowls. */
+    for (uint8_t i = 1; i < n; i++) {
+        float dd = press[i] > SB_SAND_MAX_SINK_V ? SB_SAND_MAX_SINK_V : press[i];
+        q->d[i] += dd;
+        if (!occ[i]) q->d[i] -= SB_SAND_RECOVER_V;
+        q->d[i] = clampf_nan(q->d[i], 0.0f, SB_SAND_MAX_DEPTH);
+    }
+    float prev = q->d[0];
+    for (uint8_t i = 1; i < n; i++) {
+        float cur = q->d[i];
+        q->d[i] = cur + SB_SAND_SMOOTH * ((prev + q->d[i + 1]) * 0.5f - cur);
+        prev = cur;
+    }
+    q->d[0] = q->d[n] = 0.0f;
+
+    /* Each segment follows its two nodes (a rope bridge plank's way: offset, turn and stretch). */
+    for (uint8_t k = 0; k < n; k++) {
+        const SbBehaviourDesc* sd = &st->behaviours[q->member[k]].desc;
+        if (sd->jobj_idx == SB_NO_INDEX || !ops) continue;
+        float rdx = q->rx[k + 1] - q->rx[k], rdy = q->ry[k + 1] - q->ry[k];
+        float ddx = rdx, ddy = rdy - q->d[k + 1] + q->d[k];
+        float ang = atan2f(ddy, ddx) - atan2f(rdy, rdx);
+        if (!(ang == ang)) ang = 0.0f;
+        float oy = -(q->d[k] + q->d[k + 1]) * 0.5f;
+        if (ops->set_joint_offset) ops->set_joint_offset(ctx, sd->jobj_idx, 0.0f, oy);
+        if (ops->set_joint_rotation)
+            ops->set_joint_rotation(ctx, sd->jobj_idx, (q->rx[k] + q->rx[k + 1]) * 0.5f, (q->ry[k] + q->ry[k + 1]) * 0.5f + oy, ang);
+        if (ops->set_joint_scale) {
+            float len = sqrtf(ddx * ddx + ddy * ddy), rlen = sqrtf(rdx * rdx + rdy * rdy);
+            ops->set_joint_scale(ctx, sd->jobj_idx, clampf_nan(rlen > 0.01f ? len / rlen : 1.0f, 0.25f, 4.0f));
+        }
+    }
+}
+
 static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters, uint32_t fighter_count,
                             const SbHostOps* ops, void* ctx) {
     uint8_t stood[SB_MAX_BEHAVIOURS]; /* fighters standing on each */
@@ -1583,6 +1785,8 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
     wear_from_fighters(st, fighters, fighter_count);
     step_portals(st, fighters, fighter_count, ops, ctx);
     step_vines(st, fighters, fighter_count, ops, ctx);
+    for (uint32_t c = 0; c < SB_MAX_SANDS; c++)
+        if (st->sands[c].n) step_sand(st, &st->sands[c], fighters, fighter_count, ops, ctx);
 
     uint32_t cams = 0; /* pendulum cameras handed out */
     /* 3. Crumble & breakable timers, shake/fall offsets, and fighter-safe regrow; pendulums. */

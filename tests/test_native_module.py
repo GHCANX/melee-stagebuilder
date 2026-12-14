@@ -34,6 +34,7 @@ SB_BH_TOPPLE = 13
 SB_BH_PORTAL = 14
 SB_BH_VINE = 15
 SB_BH_LOG = 16
+SB_BH_SAND = 17
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -2728,6 +2729,109 @@ class NativeModuleTests(unittest.TestCase):
         self.assertGreater(self.lib.sb_editor_build_sbb2(ed, sbb, 4096), 0)
         self.assertEqual(struct.unpack_from(">B", sbb.raw, 36)[0], SB_BH_LOG)
         self.assertEqual(stagedoc.unpack(stagedoc.pack(saved))["shapes"][0]["behaviour"], {"type": "log"})
+
+    SAND = [(SB_BH_SAND, 0, 0x8000 + k, 0x8000 + k, 0, -41.25 + 7.5 * k, -1.5, 7.5, 3.0, 0.0, 0.0, 0.0) for k in range(12)]
+
+    def _sand_run(self, script, frames=60, entries=None):
+        state = ctypes.create_string_buffer(65536)
+        self._sand_y = {}  # each segment's sink, so a scripted fighter can stand on it
+        blob = pack_sbb2("Sand", entries or self.SAND, [], title_card=False)
+        self.lib.sb_load_table(state, blob, len(blob))
+        log, frame = [], [0]
+
+        def command(_c, g, cmd):
+            c = cmd.contents
+            log.append((frame[0], "cmd", g, c.flags, round(c.dx, 3), round(c.scale, 4), c.facing))
+
+        ops = SbHostOps(
+            set_joint_offset=SbHostOps._fields_[2][1](lambda _c, j, dx, dy: (log.append((frame[0], "off", j, dx, dy)),
+                                                                             self._sand_y.__setitem__(j, dy))),
+            set_joint_rotation=SbHostOps._fields_[9][1](lambda _c, j, px, py, th: log.append((frame[0], "rot", j, th))),
+            set_joint_scale=SbHostOps._fields_[16][1](lambda _c, j, k: log.append((frame[0], "scale", j, k))),
+            command_fighter=SbHostOps._fields_[19][1](command))
+        for f in range(1, frames + 1):
+            frame[0] = f
+            fts = script(f)
+            arr = (SbFighterSnapshot * max(1, len(fts)))(*fts)
+            self.lib.sb_step_frame(state, arr, len(fts), ctypes.byref(ops), None)
+        return log
+
+    def test_sand_physics(self):
+        """Quicksand Pit's sand: standing on it sinks it under weight into a bowl and slows the fighter more the
+        deeper it is; after 75 frames standing there it is stuck (held where it stands, no ground speed) for 120 frames
+        or until hit, then immune; a jump off it loses part of it; knocked down on it, it is buried, and its facing is
+        put back when it comes out. Where nobody stands the sand rises back level."""
+        SHIFT, SLOW, FACING, BURY, MODEL = 0x02, 0x20, 0x08, 0x200, 0x400
+        WAIT, JUMPF, DOWNBOUNDU, BURYWAIT, BURYJUMP = 0x0E, 0x19, 0xB7, 0x127, 0x128
+        stand = lambda f, **kw: SbFighterSnapshot(**dict(dict(gobj=1, x=1.0 + (0.4 if f % 2 else 0.0), y=self._sand_y.get(0x8006, 0.0),
+                                                               grounded=True,
+                                                               floor_group=0x8006, slot=0, weight=100.0, motion=WAIT,
+                                                               facing=-1.0), **kw))
+        log = self._sand_run(lambda f: [stand(f)], frames=400)
+        slows = {e[0]: e[5] for e in log if e[1] == "cmd" and e[3] == SLOW}
+        self.assertAlmostEqual(slows[1], 0.86, places=3)
+        self.assertLess(slows[60], slows[1])  # deeper, slower
+        stuck = [e for e in log if e[1] == "cmd" and e[3] == SHIFT | SLOW]
+        self.assertEqual(stuck[0][0], 76)  # 75 frames, then stuck
+        self.assertEqual(stuck[0][5], 0.0)  # no ground speed
+        self.assertEqual((stuck[0][4], stuck[1][4]), (0.4, 0.0))  # held where it was caught (frame 75 at x 1.4)
+        self.assertEqual(len(stuck), 120)
+        self.assertFalse([e for e in log if e[1] == "cmd" and e[3] & SHIFT and e[0] > 196])  # then immune for 240
+        offs = [e for e in log if e[1] == "off" and e[2] == 0x8006 and e[0] == 60][0]
+        self.assertLess(offs[4], -3.0)  # sunk under it
+        edge = [e for e in log if e[1] == "off" and e[2] == 0x8000 and e[0] == 60][0]
+        self.assertGreater(edge[4], offs[4])  # a bowl: the ends pinned
+
+        # A hit frees it at once
+        log = self._sand_run(lambda f: [stand(f, damaged=f >= 90)], frames=100)
+        self.assertEqual(max(e[0] for e in log if e[1] == "cmd" and e[3] == SHIFT | SLOW), 89)
+        # A jump off the sand loses part of it
+        hop = lambda f: [stand(f) if f < 30 else stand(f, grounded=False, floor_group=-1, y=3.0, motion=JUMPF, vel_y=3.0)]
+        jump = [e for e in self._sand_run(hop, frames=30) if e[1] == "cmd" and e[0] == 30]
+        self.assertEqual(jump[0][3], SLOW)
+        self.assertTrue(0.55 < jump[0][5] < 1.0)
+        # Knocked down on it: buried, then its facing (left) put back on the way out
+        motions = {1: DOWNBOUNDU, 2: 0x126, 3: BURYWAIT, 4: BURYWAIT, 5: BURYJUMP, 6: JUMPF}
+        log = self._sand_run(lambda f: [stand(f, motion=motions.get(f, JUMPF), facing=-1.0 if f == 1 else 1.0,
+                                              grounded=f < 6)], frames=7)
+        cmds = [(e[0], e[3], e[6]) for e in log if e[1] == "cmd" and e[3] != SLOW]
+        self.assertEqual(cmds, [(1, BURY, -1.0), (5, FACING | MODEL, -1.0), (6, FACING | MODEL, -1.0)])
+        # Off the sand it rises back
+        log = self._sand_run(lambda f: [stand(f) if f < 60 else stand(f, x=200.0, floor_group=-1)], frames=700)
+        back = [e for e in log if e[1] == "off" and e[2] == 0x8006 and e[0] == 700][0]
+        self.assertAlmostEqual(back[4], 0.0, places=3)
+
+    def test_sand_hostile_values_and_editor(self):
+        """Hostile sand values keep every command finite and in range, and sand saves, loads and round-trips."""
+        for v in (float("nan"), 1e30, -1e30):
+            bad = [(SB_BH_SAND, 0xFF, 0x8000 + k, 0x8000 + k, 0xFFFF, v if k % 2 else 0.0, v, v, v, v, v, v)
+                   for k in range(20)]
+            log = self._sand_run(lambda f: [SbFighterSnapshot(gobj=1, x=v if f % 3 else 0.0, y=v, grounded=True,
+                                                              floor_group=0x8001, slot=200, weight=v, vel_y=v, motion=f * 7,
+                                                              facing=v)], frames=150, entries=bad)
+            for e in log:
+                if e[1] == "cmd":
+                    self.assertTrue(math.isfinite(e[4]) and abs(e[4]) <= 1000 and 0.0 <= e[5] <= 1.0)
+                elif e[1] in ("off", "rot", "scale"):
+                    self.assertTrue(all(math.isfinite(x) for x in e[3:]))
+        doc = {"name": "Sand", "shapes": [{"kind": "slab", "solidity": "above", "texture": "sand", "x": -3.75 + 7.5 * k,
+                                           "y": -1.5, "w": 7.5, "h": 3, "behaviour": {"type": "sand", "pit": k // 2}}
+                                          for k in range(4)]}
+        path = os.path.join(self.tmp, "sand.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "sand_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual([s["behaviour"] for s in saved["shapes"]],
+                         [{"type": "sand"}, {"type": "sand"}, {"type": "sand", "pit": 1}, {"type": "sand", "pit": 1}])
+        self.assertEqual([s["behaviour"] for s in stagedoc.unpack(stagedoc.pack(saved))["shapes"]],
+                         [{"type": "sand"}, {"type": "sand"}, {"type": "sand", "pit": 1}, {"type": "sand", "pit": 1}])
+        with self.assertRaises(stagedoc.DocError):
+            stagedoc.pack({"name": "x", "shapes": [dict(doc["shapes"][0], behaviour={"type": "sand", "pit": 2})]})
 
     def test_rope_bridge_planks_stretch(self):
         """Each plank is stretched between its two nodes (scale = their distance over the drawn one): 1 at rest, and a

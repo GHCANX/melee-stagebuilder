@@ -543,6 +543,26 @@ touches it changes the spin by its torque about the centre (strength as the pend
 down, with the hit sound and no hitlag. `examples/log_roll.json` is Log Roll: a 112-wide wooden drum half-sunk in water,
 with a soft platform on each side. Not ported: Great Bay's splash where fighters cross the water line.
 
+### Sand
+
+A `sand` shape (`{"type": "sand", "pit"}`) is one segment of Quicksand Pit's sand (melee-physics-stages
+`tools/physics_stages/quicksand_pit.c`, `QuicksandPit.cs`), run by `gr_stagebuilder.c` (`step_sand`) and drawn by the
+live pool. All segments with the same `pit` (0 or 1, so two pits per stage) make one pit: they are sorted left to
+right and the points where neighbouring segments meet become nodes (at most 16 segments a pit), with the two outer
+nodes pinned level. A fighter standing on the sand presses the two nodes under it down by weight × 0.0056 a frame (at
+most 0.7), to 16 units deep; nodes nobody stands on rise back at full depth over 8 seconds, and every node is pulled
+8% a frame toward its neighbours, so the sand sinks into a bowl. Each segment is moved, turned and stretched to follow
+its two nodes, as a rope bridge plank does.
+
+On the sand a fighter keeps 86% of its ground speed a frame, down to 70% at full depth, and a jump off it loses up to
+45% of its height. After 75 frames on the sand (counting down twice as fast off it) a fighter standing, walking,
+crouching or landing is stuck: held where it was caught with no ground speed, and its rise capped to a hop (0.9 a
+frame), for 120 frames; each jump attempt cuts 20 off that, and a hit, a grab or rising 10 units above the sand frees
+it at once. It is then immune for 240 frames. A fighter knocked down on the sand is buried (the game's own pitfall
+states, so it mashes out as from Pitfall), and its facing, which the Bury states turn, is put back when it comes out.
+`examples/quicksand_pit.json` is Quicksand Pit: twelve sand segments in a stone block, with a soft metal platform
+over each side.
+
 ### Rope bridge
 
 A `bridge` shape (`{"type": "bridge", "chain"}`) is one plank of Rope Bridge (melee-physics-stages
