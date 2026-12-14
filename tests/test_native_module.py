@@ -26,6 +26,7 @@ SB_BH_CONVEYOR = 5
 SB_BH_BREAKABLE = 6
 SB_BH_SWING = 7
 SB_BH_PENDULUM = 8
+SB_BH_SEESAW = 9
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -102,6 +103,9 @@ class SbFighterSnapshot(ctypes.Structure):
         ("shield_r", ctypes.c_float),
         ("on_ledge", ctypes.c_bool),
         ("facing", ctypes.c_float),
+        ("weight", ctypes.c_float),
+        ("vel_y", ctypes.c_float),
+        ("idle", ctypes.c_bool),
     ]
 
 
@@ -208,6 +212,8 @@ class NativeModuleTests(unittest.TestCase):
         cls.lib.sb_pendulum_contact.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_bool, ctypes.c_float,
                                                 ctypes.POINTER(SbHurtCapsule), ctypes.c_uint32, ctypes.POINTER(SbStageHit)]
         cls.lib.sb_pendulum_contact.restype = ctypes.c_bool
+        cls.lib.sb_seesaw_launch.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.POINTER(SbStageHit)]
+        cls.lib.sb_seesaw_launch.restype = ctypes.c_bool
         cls.lib.sb_title_alpha.argtypes = [ctypes.c_uint32]
         cls.lib.sb_title_alpha.restype = ctypes.c_uint8
 
@@ -1695,6 +1701,175 @@ class NativeModuleTests(unittest.TestCase):
             events.clear()
             self.lib.sb_step_frame(state, ctypes.byref(idle), 1, ctypes.byref(ops), None)
         self.assertLess(events[-1][4], before)  # swinging back
+
+    def _seesaw(self, tilt=0.0):
+        state = ctypes.create_string_buffer(16384)
+        blob = pack_sbb2("Seesaw", [(SB_BH_SEESAW, 0, 0x8000, 0x8000, 0, 0.0, 0.0, 180.0, 6.0, 0.0, tilt, 0.0)], [],
+                         title_card=False)
+        self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), 1)
+        return state
+
+    def _seesaw_ops(self, events):
+        ops = self._pend_ops(events)
+        ops.apply_conveyor = SbHostOps._fields_[4][1](lambda _c, f, dx, dy: events.append(("slide", f, dx, dy)))
+        return ops
+
+    def _step(self, state, fighters, ops):
+        arr = (SbFighterSnapshot * len(fighters))(*fighters)
+        self.lib.sb_step_frame(state, arr, len(fighters), ctypes.byref(ops), None)
+
+    def test_seesaw_physics(self):
+        """A seesaw (Seesaw's physics): a fighter's weight tips it toward their side up to its stops, a still fighter
+        slides downhill, a landing kicks it, a fighter on an end that rises fast is launched straight up once, and
+        attacks push it along the vertical part of their angle."""
+        key = 0x8000
+        events = []
+        ops = self._seesaw_ops(events)
+        state = self._seesaw()
+        heavy = SbFighterSnapshot(gobj=1, x=80.0, y=3.0, grounded=True, floor_group=key, slot=0, port=0, weight=100.0)
+        thetas = []
+        for _ in range(240):
+            events.clear()
+            self._step(state, [heavy], ops)
+            rot = [e for e in events if e[0] == "rot"]
+            self.assertEqual(rot[-1][:4], ("rot", key, 0.0, 0.0))  # about its own centre
+            thetas.append(rot[-1][4])
+        self.assertLess(thetas[0], 0.0)  # clockwise: the right end goes down
+        self.assertLess(min(thetas), math.radians(-24.9))
+        self.assertGreaterEqual(min(thetas), math.radians(-25.0) - 1e-6)  # the stop
+        # Off the plank it springs back toward level
+        away = SbFighterSnapshot(gobj=1, x=0.0, y=200.0, grounded=False, slot=0, port=0, weight=100.0)
+        for _ in range(600):
+            events.clear()
+            self._step(state, [away], ops)
+        self.assertGreater([e for e in events if e[0] == "rot"][-1][4], thetas[-1])
+
+        # Standing still on the slope: slides downhill along the plank
+        state = self._seesaw()
+        still = SbFighterSnapshot(gobj=2, x=80.0, y=3.0, grounded=True, floor_group=key, slot=0, port=0, weight=100.0,
+                                  idle=True)
+        for _ in range(120):
+            events.clear()
+            self._step(state, [still], ops)
+        slides = [e for e in events if e[0] == "slide"]
+        self.assertEqual(len(slides), 1)
+        self.assertGreater(slides[0][2], 0.0)  # right end low: to the right
+        self.assertLess(slides[0][3], 0.0)     # and down
+
+        # A heavy landing on the right end flings the left end up: the fighter there is launched straight up, once
+        state = self._seesaw()
+        rider = SbFighterSnapshot(gobj=3, x=-80.0, y=3.0, grounded=True, floor_group=key, slot=2, port=1, weight=80.0)
+        lander = SbFighterSnapshot(gobj=4, x=80.0, y=12.0, grounded=False, slot=4, port=2, weight=120.0, vel_y=-6.0)
+        hit = SbStageHit()
+        self._step(state, [rider, lander], ops)
+        self.assertFalse(self.lib.sb_seesaw_launch(state, 2, ctypes.byref(hit)))
+        lander.grounded, lander.floor_group, lander.y, lander.vel_y = True, key, 3.0, 0.0
+        launched = False
+        for _ in range(5):
+            self._step(state, [rider, lander], ops)
+            if self.lib.sb_seesaw_launch(state, 2, ctypes.byref(hit)):
+                launched = True
+                break
+        self.assertTrue(launched)
+        self.assertEqual((hit.damage, hit.angle, hit.kbg), (1, 90, 100))
+        self.assertTrue(40 <= hit.wdsk <= 110, hit.wdsk)
+        self.assertFalse(self.lib.sb_seesaw_launch(state, 2, ctypes.byref(hit)))  # once
+        self.assertFalse(self.lib.sb_seesaw_launch(state, 4, ctypes.byref(hit)))  # not the lander
+
+        # A downward hit on the left half pushes the left end down (counter-clockwise)
+        state = self._seesaw()
+        atk = SbFighterSnapshot(gobj=5, x=-60.0, y=20.0, grounded=False, slot=0, port=0, weight=100.0, hitbox_count=1)
+        atk.hitboxes[0] = SbHitboxSnapshot(x=-60.0, y=6.0, radius=5.0, prev_x=-60.0, prev_y=10.0, damage=14.0,
+                                           angle=270, kbg=80, bkb=20, index=0)
+        events.clear()
+        self._step(state, [atk], ops)
+        self.assertGreater([e for e in events if e[0] == "rot"][-1][4], 0.0)
+
+        # Its stops follow "tilt"
+        state = self._seesaw(tilt=10.0)
+        for _ in range(240):
+            events.clear()
+            self._step(state, [heavy], ops)
+        self.assertAlmostEqual([e for e in events if e[0] == "rot"][-1][4], math.radians(-10.0), places=4)
+
+    def test_seesaw_hostile_values(self):
+        """A shared stage's seesaw numbers and hostile fighter values never make it leave its stops or blow up."""
+        for a, w in ((float("nan"), float("nan")), (1e30, 1e30), (-1e9, -5.0), (float("inf"), 0.0)):
+            state = ctypes.create_string_buffer(16384)
+            blob = pack_sbb2("X", [(SB_BH_SEESAW, 0xFF, 0x8000, 0x8000, 0xFFFF, float("nan"), 1e38, w, w, 1e30, a, a)],
+                             [], title_card=False)
+            self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), 1)
+            events = []
+            ops = self._seesaw_ops(events)
+            ft = SbFighterSnapshot(gobj=1, x=float("nan"), y=1e30, grounded=True, floor_group=0x8000, slot=200,
+                                   port=200, hitbox_count=200, weight=float("inf"), vel_y=float("nan"), idle=True)
+            for h in range(4):
+                ft.hitboxes[h] = SbHitboxSnapshot(x=0.0, y=0.0, radius=float("inf"), prev_x=float("nan"),
+                                                  prev_y=0.0, damage=1e30, angle=-99999, kbg=2**31 - 1, bkb=-5, index=9)
+            for i in range(200):
+                ft.grounded = bool(i % 2)
+                self._step(state, [ft], ops)
+            rots = [e for e in events if e[0] == "rot"]
+            self.assertTrue(rots)
+            for e in rots:
+                self.assertTrue(math.isfinite(e[2]) and math.isfinite(e[3]) and abs(e[4]) <= math.radians(80) + 1e-6, e)
+            for e in events:
+                if e[0] == "slide":
+                    self.assertTrue(math.isfinite(e[2]) and math.isfinite(e[3]), e)
+            hit = SbStageHit()
+            self.lib.sb_seesaw_launch(state, 255, ctypes.byref(hit))
+
+    def test_seesaw_in_the_editor(self):
+        """A seesaw loads and saves its tilt, is in the SBB2 table, needs the native module, and the live pool turns
+        it about its centre by the angle the engine reached."""
+        doc = {"name": "Tilt", "shapes": [
+            {"kind": "slab", "solidity": "solid", "texture": "wood", "x": 0, "y": 0, "w": 180, "h": 6,
+             "behaviour": {"type": "seesaw", "tilt": 20}},
+            {"kind": "slab", "solidity": "solid", "texture": "wood", "x": 0, "y": 60, "w": 40, "h": 6,
+             "behaviour": {"type": "seesaw"}},
+        ]}
+        path = os.path.join(self.tmp, "tilt.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "tilt_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual([s.get("behaviour") for s in saved["shapes"]],
+                         [{"type": "seesaw", "tilt": 20.0}, {"type": "seesaw"}])
+        bake.plan(saved, native=True)  # the baker reads what the game writes
+        sbb = ctypes.create_string_buffer(4096)
+        self.assertGreater(self.lib.sb_editor_build_sbb2(ed, sbb, 4096), 0)
+        self.assertEqual(struct.unpack_from(">H", sbb.raw, 6)[0], 2)
+        kind, _fl, grp, jobj = struct.unpack_from(">BBHH", sbb.raw, 36)
+        self.assertEqual((kind, grp, jobj), (SB_BH_SEESAW, 0x8000, 0x8000))
+
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        boxes, owners = {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, w, h, r, v))),
+            SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda *a: None),
+            SbLivePoolOps._fields_[4][1](lambda *a: None),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+        )
+        live = SbPoolLive()
+        live.angle[0] = -0.3
+        live.angle[1] = float("nan")
+        live.frame = 10
+        nt = ctypes.c_uint16(0)
+        nb = self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+        plank = [boxes[i] for i in range(nb) if owners.get(i) == 0]
+        self.assertTrue(plank)
+        self.assertTrue(all(abs(b[4] - -0.3) < 1e-4 and abs(b[0]) < 1e-3 and abs(b[1]) < 1e-3 for b in plank), plank)
+        other = [boxes[i] for i in range(nb) if owners.get(i) == 1]
+        self.assertTrue(other and all(abs(b[4]) < 1e-6 for b in other))  # a broken angle is level
 
     def test_pendulum_hostile_values(self):
         """A shared stage's pendulum numbers are clamped: no NaN or huge value makes it leave one turn or blow up."""

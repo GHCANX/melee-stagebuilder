@@ -145,7 +145,7 @@ static const char* const k_textures[] = {
     "sand", "checker", "white", "water", "tile", "grate", "cloud", "space"
 };
 static const char* const k_behaviours[] = {
-    "none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum"
+    "none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw"
 };
 static const char* const k_props[] = {
     "tree", "bush", "rock", "crate", "pipe", "column", "flag", "torch"
@@ -1013,7 +1013,7 @@ static void put_bef32(uint8_t* p, float f) { uint32_t b = 0; memcpy(&b, &f, 4); 
 
 /* Behaviours the native module runs from the SBB2 table (move, spin and swing are animations). */
 static bool sb_native_behaviour(uint8_t k) {
-    return (k >= SB_BH_CRUMBLE && k <= SB_BH_BREAKABLE) || k == SB_BH_PENDULUM;
+    return (k >= SB_BH_CRUMBLE && k <= SB_BH_BREAKABLE) || k == SB_BH_PENDULUM || k == SB_BH_SEESAW;
 }
 
 int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
@@ -1161,6 +1161,7 @@ static int save_json_to(const SbEditor* ed, const char* path) {
                 fprintf(f, ", \"wear\": %.0f, \"meteor\": %.2f", s->behav_a, s->behav_b);
             else if (s->behav_kind == SB_BH_SWING || s->behav_kind == SB_BH_PENDULUM)
                 fprintf(f, ", \"angle\": %.2f, \"length\": %.2f", s->behav_a, s->behav_b);
+            else if (s->behav_kind == SB_BH_SEESAW && s->behav_a != 0.0f) fprintf(f, ", \"tilt\": %.2f", s->behav_a);
             fprintf(f, "}");
         }
         fprintf(f, "}%s\n", (i + 1u < d->shape_count) ? "," : "");
@@ -1351,6 +1352,12 @@ static bool parse_shape(const char* item, SbEdShape* s) {
             json_extract_num(bh, "length", &s->behav_b);
             s->behav_a = sb_clampf(s->behav_a, -180.0f, 180.0f);
             s->behav_b = sb_clampf(s->behav_b, 0.0f, SB_PEND_MAX_LENGTH);
+        }
+        else if (s->behav_kind == SB_BH_SEESAW) {
+            /* tilt: the stops, degrees either way (0: the default 25; stagedoc.normalize) */
+            json_extract_num(bh, "tilt", &s->behav_a);
+            if (!(s->behav_a == s->behav_a)) s->behav_a = 0.0f;
+            s->behav_a = sb_clampf(s->behav_a, 0.0f, SB_SEESAW_MAX_TILT);
         }
         s->behav_a = sb_clampf(s->behav_a, -SB_LOAD_BEHAV_MAX, SB_LOAD_BEHAV_MAX);
         s->behav_b = sb_clampf(s->behav_b, -SB_LOAD_BEHAV_MAX, SB_LOAD_BEHAV_MAX);
@@ -1947,7 +1954,7 @@ bool sb_editor_shape_pristine(const SbEditor* ed, uint16_t i) {
     const SbEdShape* s = &ed->doc.shapes[i];
     if (!s->baked || s->baked > ed->baked_count || !ed->baked_ok[s->baked - 1u]) return false;
     /* a pendulum moves by what happens in the match: the live pool always draws it, never the baked copy */
-    if (s->behav_kind == SB_BH_PENDULUM) return false;
+    if (s->behav_kind == SB_BH_PENDULUM || s->behav_kind == SB_BH_SEESAW) return false;
     /* nor a worn crumble: it darkens and falls without collision, which only the pool can draw */
     if (s->behav_kind == SB_BH_CRUMBLE && s->behav_a >= 1.0f) return false;
     /* the first shape carrying this tag is the baked one; a copy (pasted, mirrored) is a new shape */
@@ -2130,7 +2137,7 @@ static const char* const k_texture_names[] = {
     "Sand", "Checker", "White", "Water", "Tile", "Grate", "Cloud", "Space"
 };
 static const char* const k_effect_names[] = { "None", "Move", "Spin", "Crumble", "Bounce", "Conveyor", "Breakable",
-                                              "Swing", "Pendulum" };
+                                              "Swing", "Pendulum", "Seesaw" };
 static const char* const k_host_names[] = { "Battlefield", "Final Dest" };
 static const char* const k_music_names[] = {
     "Mute City", "Battlefield", "Final Dest", "Fountain", "Yoshi's Story", "Corneria",

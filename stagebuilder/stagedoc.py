@@ -52,12 +52,13 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
   0x870  576   behaviours[48] (Phase 5; one per shape slot, 12 bytes each; all zero = none, so docs from
                before Phase 5 load unchanged):
                  +00 type u8      BEHAVIOURS: 0 none, 1 move, 2 spin, 3 crumble, 4 bounce, 5 conveyor,
-                                  6 breakable, 7 swing, 8 pendulum
+                                  6 breakable, 7 swing, 8 pendulum, 9 seesaw
                  +01 flags u8     bit0 spin clockwise
                  +02 period u16   frames per cycle (move, spin; 0 = 240 / 360); breakable, worn crumble: frames
                                   until it returns (0 = 240)
                  +04 a f32        move: dx; spin: pivot x offset from the centre (0 = its centre); bounce: launch speed (0 = 4.5); conveyor: speed (+ = along +x);
                                   swing: angle either way (degrees, 0 = 45); pendulum: starting angle (degrees);
+                                  seesaw: the stops, degrees either way (0 = 25);
                                   crumble: frames of wear to fall (0 = the classic 90-frame crumble)
                  +08 b f32        move: dy; spin: pivot y offset; swing, pendulum: length (centre to pivot; 0 = 40 / 58); crumble: wear
                                   per point of downward hit strength
@@ -81,6 +82,9 @@ on its ledge wears it a frame at a time, and a downward hit on its top "meteor" 
 units around its "x", "y" (before "rot"); w and h come from them (at most 8 polygons; edges must not cross).
 A spin turns about its centre, or about "pivot" [x, y] (world units, at most 500 from the centre either way; kept
 as the offset in a and b): shapes with the same pivot and period turn as one body (Barrel Roll).
+A "seesaw" shape {"type": "seesaw", "tilt"} is a plank on a pivot at its centre: fighters' weight, landings and attacks
+tilt it up to "tilt" degrees either way (0..80; 0 = 25), a spring brings it back toward level, still fighters slide
+downhill and one on an end that rises fast is launched straight up (Seesaw's physics; needs the native module).
 "breakable" behaviour: {"type": "breakable", "period"} (frames until it returns; 0 = 240). A "swing" shape
 {"type": "swing", "angle", "length", "period"} hangs from a pivot "length" units straight above its centre and swings
 "angle" degrees either way each "period" frames (defaults 45, 40, 180). A "pendulum" shape {"type": "pendulum",
@@ -131,11 +135,12 @@ MUSIC = ["mutecity", "battlefield", "finaldestination", "fountain", "yoshistory"
 LIGHTS = dict(day=[255, 255, 255], morning=[255, 236, 200], dusk=[255, 170, 125], night=[100, 118, 190],
               cave=[150, 138, 120], ice=[185, 220, 255], toxic=[160, 240, 135], inferno=[255, 120, 90])
 FLAG_LEDGES, FLAG_MIRROR = 1, 2
-BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum"]
+BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw"]
 HANG_BEHAVIOURS = (7, 8)   # swing, pendulum: "angle" (degrees) in a, "length" in b
 MAX_HANG_LENGTH = 300.0    # gr_stagebuilder.h SB_PEND_MAX_LENGTH
 MAX_WEAR = 2000.0          # gr_stagebuilder.h SB_WEAR_MAX_FRAMES
 MAX_PIVOT_OFFSET = 500.0   # gr_stagebuilder.h SB_SPIN_PIVOT_MAX: a spin pivot's distance from the shape's centre, each axis
+MAX_TILT = 80.0            # gr_stagebuilder.h SB_SEESAW_MAX_TILT
 MAX_METEOR = 100.0         # gr_stagebuilder.h SB_WEAR_METEOR_MAX
 OBJ_OFF, OBJ_SIZE, MAX_OBJ = 0xC10, 12, 12
 OBJ_KINDS = ["flipper", "item"]
@@ -230,6 +235,10 @@ def _behaviour(v, what, centre=(0.0, 0.0)):
             raise DocError(f"{what}: meteor 0..{MAX_METEOR:g} wear per point of hit strength")
         if a == 0.0 and b != 0.0:
             raise DocError(f"{what}: meteor needs a wear time")
+    elif ty == 9:
+        a = float(v.get("tilt", 0))
+        if not (math.isfinite(a) and 0.0 <= a <= MAX_TILT):
+            raise DocError(f"{what}: tilt 0..{MAX_TILT:g} degrees (0 = 25)")
     elif ty in HANG_BEHAVIOURS:
         a, b = float(v.get("angle", 0)), float(v.get("length", 0))
         if not (math.isfinite(a) and -180.0 <= a <= 180.0):
@@ -476,6 +485,8 @@ def unpack(b):
                 bh["wear"], bh["meteor"] = round(ba), round(bb, 4)
             elif ty in HANG_BEHAVIOURS:
                 bh["angle"], bh["length"] = round(ba, 4), round(bb, 4)
+            elif ty == 9 and ba:
+                bh["tilt"] = round(ba, 4)
             s["behaviour"] = bh
         d["shapes"].append(s)
     for i in range(nprop):
