@@ -359,9 +359,7 @@ static void animate(const SbEdShape* s, uint32_t frame, float pend_angle, float*
         *x += s->behav_a * k;
         *y += s->behav_b * k;
     } else if (s->behav_kind == SB_BH_SPIN) {
-        uint32_t period = s->behav_period >= 2u ? s->behav_period : 360u;
-        float turn = (float)(frame % period) / (float)period * 2.0f * 3.14159265f;
-        if (s->behav_cw) turn = -turn;
+        float turn = sb_spin_turn(s->behav_period, s->behav_cw, frame);
         *rot += turn;
         /* about a shared pivot (behav_a, behav_b from the centre; 0, 0 = the centre): the centre goes round it too */
         float ax = s->behav_a, ay = s->behav_b;

@@ -92,6 +92,12 @@
 #define SB_PEND_MAX_LENGTH        300.0f
 /* A spin's pivot: its offset from the shape's centre (param_a x, param_b y; 0, 0 = the centre), each axis at most. */
 #define SB_SPIN_PIVOT_MAX         500.0f
+/* A spin's flags (SbEdShape.behav_cw, the SBB2 / stagedoc flags byte): bit0 clockwise, bit1 ease in as Barrel Roll does
+ * (still for SB_SPIN_EASE_DELAY frames, then speeding up at a constant rate for SB_SPIN_EASE_RAMP frames). */
+#define SB_SPIN_FLAG_CW           1u
+#define SB_SPIN_FLAG_EASE         2u
+#define SB_SPIN_EASE_DELAY        60u
+#define SB_SPIN_EASE_RAMP         240u
 #define SB_PEND_GRAVITY           0.12f   /* gOverL * L */
 #define SB_PEND_DAMP              0.998f  /* angular speed kept per frame */
 #define SB_PEND_IMPULSE           0.43125f /* tangential speed per unit of hit strength */
@@ -398,6 +404,27 @@ static inline float sb_swing_angle(float a, uint16_t period, uint32_t frame) {
     uint32_t p = period >= 2u ? period : SB_DEFAULT_SWING_PERIOD;
     float t = (float)(frame % p) / (float)p;
     return a * (3.14159265f / 180.0f) * sinf(t * 2.0f * 3.14159265f);
+}
+
+/* A spin's turn (radians, counter-clockwise; clockwise when flags has SB_SPIN_FLAG_CW) at a frame: once per period
+ * (0 or 1: 360 frames). With SB_SPIN_FLAG_EASE it waits SB_SPIN_EASE_DELAY frames, then speeds up evenly over
+ * SB_SPIN_EASE_RAMP frames to its full speed (Barrel Roll, melee-physics-stages tools/physics_stages/barrel_roll.c). */
+static inline float sb_spin_turn(uint16_t period, uint8_t flags, uint32_t frame) {
+    uint32_t p = period >= 2u ? period : 360u;
+    float ph; /* half frames of full-speed turning, within one turn (2p half frames) */
+    if (flags & SB_SPIN_FLAG_EASE) {
+        if (frame <= SB_SPIN_EASE_DELAY) {
+            ph = 0.0f;
+        } else {
+            uint32_t f = frame - SB_SPIN_EASE_DELAY;
+            if (f < SB_SPIN_EASE_RAMP) ph = (float)f * (float)f / (float)SB_SPIN_EASE_RAMP;
+            else ph = (float)((2u * f - SB_SPIN_EASE_RAMP) % (2u * p));
+        }
+    } else {
+        ph = (float)(2u * (frame % p));
+    }
+    float turn = ph / (float)(2u * p) * 2.0f * 3.14159265f;
+    return (flags & SB_SPIN_FLAG_CW) ? -turn : turn;
 }
 
 /* Pendulum hurt test, for the host's per-fighter stage hazard callback: whether a pendulum moving fast enough

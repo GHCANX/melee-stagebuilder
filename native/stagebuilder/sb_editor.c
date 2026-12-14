@@ -1151,7 +1151,8 @@ static int save_json_to(const SbEditor* ed, const char* path) {
             if (s->behav_period) fprintf(f, ", \"period\": %u", s->behav_period);
             if (s->behav_kind == SB_BH_MOVE) fprintf(f, ", \"dx\": %.2f, \"dy\": %.2f", s->behav_a, s->behav_b);
             else if (s->behav_kind == SB_BH_SPIN) {
-                fprintf(f, ", \"clockwise\": %s", s->behav_cw ? "true" : "false");
+                fprintf(f, ", \"clockwise\": %s", (s->behav_cw & SB_SPIN_FLAG_CW) ? "true" : "false");
+                if (s->behav_cw & SB_SPIN_FLAG_EASE) fprintf(f, ", \"ease\": true");
                 if (s->behav_a != 0.0f || s->behav_b != 0.0f) /* a shared pivot, in world units (stagedoc) */
                     fprintf(f, ", \"pivot\": [%.2f, %.2f]", s->x + s->behav_a, s->y + s->behav_b);
             }
@@ -1314,7 +1315,8 @@ static bool parse_shape(const char* item, SbEdShape* s) {
         if (json_extract_num(bh, "period", &fv)) s->behav_period = (uint16_t)sb_clampf(fv, 0.0f, SB_LOAD_PERIOD_MAX);
         if (s->behav_kind == SB_BH_MOVE) { json_extract_num(bh, "dx", &s->behav_a); json_extract_num(bh, "dy", &s->behav_b); }
         else if (s->behav_kind == SB_BH_SPIN) {
-            if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? 1u : 0u;
+            if (json_extract_bool(bh, "clockwise", &bval)) s->behav_cw = bval ? SB_SPIN_FLAG_CW : 0u;
+            if (json_extract_bool(bh, "ease", &bval) && bval) s->behav_cw |= SB_SPIN_FLAG_EASE;
             /* pivot: [x, y] in world units, kept as the offset from the shape's centre (stagedoc.normalize) */
             const char* pv = strstr(bh, "\"pivot\"");
             const char* lb = pv ? strchr(pv, '[') : NULL;

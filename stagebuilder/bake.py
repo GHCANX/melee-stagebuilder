@@ -466,6 +466,9 @@ def plan(doc, native=False):
                     meshes.insert(0, _rope_mesh(s, i, pivot))
                 else:
                     anim.update(clockwise=bool(b[1] & stagedoc.BHF_CW))
+                    if b[1] & stagedoc.BHF_EASE:
+                        warn.append(f"shapes[{i}]: a spin's ease-in plays only in Melee Unlocked's live pool; "
+                                        "baked, it turns at full speed from the start")
                     # a shared pivot (offset from the centre in a, b): the joint pair turns about it instead
                     pivot = [s["x"] + b[3], s["y"] + b[4]]
             else:

@@ -73,7 +73,7 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
   0xCA0  864   reserved (zero)
 
 JSON form (what humans edit): see examples/demo.json. A shape may carry "behaviour": {"type": "move", "dx", "dy",
-"period"} | {"type": "spin", "period", "clockwise", "pivot"} | {"type": "crumble"} | {"type": "bounce", "power"} |
+"period"} | {"type": "spin", "period", "clockwise", "pivot", "ease"} | {"type": "crumble"} | {"type": "bounce", "power"} |
 {"type": "conveyor", "speed"} (examples/behaviours.json). A worn crumble {"type": "crumble", "wear", "meteor",
 "period"} falls after "wear" frames of wear (1..2000; 0 = the classic crumble): each fighter standing on it or hanging
 on its ledge wears it a frame at a time, and a downward hit on its top "meteor" frames per point of strength (0..100;
@@ -81,7 +81,9 @@ on its ledge wears it a frame at a time, and a downward hit on its top "meteor" 
 (0 = 240) once nobody is in its space (Crumble Tiles; needs the native module). A "polygon" shape takes "points": 3..10 [x, y] in world
 units around its "x", "y" (before "rot"); w and h come from them (at most 8 polygons; edges must not cross).
 A spin turns about its centre, or about "pivot" [x, y] (world units, at most 500 from the centre either way; kept
-as the offset in a and b): shapes with the same pivot and period turn as one body (Barrel Roll).
+as the offset in a and b): shapes with the same pivot and period turn as one body (Barrel Roll). "ease": true makes it
+wait 60 frames, then speed up evenly over 240 frames to full speed, as Barrel Roll (flags bit1; Melee Unlocked's live
+pool only: a baked spin turns at full speed from the start).
 A "seesaw" shape {"type": "seesaw", "tilt"} is a plank on a pivot at its centre: fighters' weight, landings and attacks
 tilt it up to "tilt" degrees either way (0..80; 0 = 25), a spring brings it back toward level, still fighters slide
 downhill and one on an end that rises fast is launched straight up (Seesaw's physics; needs the native module).
@@ -156,6 +158,7 @@ ITEMS = ["capsule", "crate", "barrel", "egg", "party_ball", "barrel_cannon", "bo
          "poison_mushroom", "hammer", "warp_star", "screw_attack", "bunny_hood", "metal_box", "cloaking_device",
          "poke_ball"]
 BHF_CW = 1
+BHF_EASE = 2   # spin: wait 60 frames, then speed up evenly over 240 (Barrel Roll)
 
 # Field offsets of the binary layout (the console edition's engine/canvas_doc.h mirrored them).
 OFFSETS = dict(name=0x006, background=0x01E, music=0x01F, tint=0x020, blast=0x024, camera=0x034,
@@ -220,6 +223,8 @@ def _behaviour(v, what, centre=(0.0, 0.0)):
     if not 0 <= period <= 65535:
         raise DocError(f"{what}: period 0..65535 frames")
     flags = BHF_CW if v.get("clockwise") else 0
+    if ty == 2 and v.get("ease"):
+        flags |= BHF_EASE
     a = b = 0.0
     if ty == 1:
         a, b = float(v.get("dx", 0)), float(v.get("dy", 0))
@@ -484,6 +489,8 @@ def unpack(b):
                 bh["dx"], bh["dy"] = round(ba, 4), round(bb, 4)
             elif ty == 2:
                 bh["clockwise"] = bool(fl & BHF_CW)
+                if fl & BHF_EASE:
+                    bh["ease"] = True
                 if ba or bb:
                     bh["pivot"] = [round(x + ba, 4), round(y + bb, 4)]
             elif ty == 4:

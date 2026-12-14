@@ -2417,6 +2417,59 @@ class NativeModuleTests(unittest.TestCase):
         self.assertAlmostEqual(of(0, slots)[0][0], 0.0, places=3)
         self.assertAlmostEqual(of(0, slots)[0][1], 70.0, places=3)
 
+    def test_spin_eases_in(self):
+        """"ease" saves and loads, and an eased spin stays still for 60 frames, speeds up evenly over 240 (as Barrel
+        Roll), then turns at its full speed, a quarter turn per quarter period."""
+        doc = {"name": "Ease", "shapes": [
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": 0, "y": 0, "w": 100, "h": 8,
+             "behaviour": {"type": "spin", "period": 400, "ease": True}},
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": 0, "y": 80, "w": 100, "h": 8,
+             "behaviour": {"type": "spin", "period": 400, "ease": True, "clockwise": True}},
+        ]}
+        path = os.path.join(self.tmp, "ease.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "ease_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["shapes"][0]["behaviour"], {"type": "spin", "period": 400, "clockwise": False, "ease": True})
+        self.assertEqual(saved["shapes"][1]["behaviour"], {"type": "spin", "period": 400, "clockwise": True, "ease": True})
+
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        boxes, owners = {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, w, h, r, v))),
+            SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda *a: None),
+            SbLivePoolOps._fields_[4][1](lambda *a: None),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+        )
+        live = SbPoolLive()
+
+        def rot(frame, shape=0):
+            boxes.clear(); owners.clear()
+            live.frame = frame
+            nt = ctypes.c_uint16(0)
+            nb = self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+            r = [boxes[i][4] for i in range(nb) if owners.get(i) == shape]
+            self.assertEqual(len(r), 1)
+            return math.remainder(r[0], 2 * math.pi)
+
+        self.assertAlmostEqual(rot(0), 0.0, places=5)
+        self.assertAlmostEqual(rot(60), 0.0, places=5)          # still while it waits
+        turn = lambda half_frames: math.remainder(half_frames / 800.0 * 2 * math.pi, 2 * math.pi)
+        self.assertAlmostEqual(rot(180), turn(120 * 120 / 240), places=4)   # halfway through the ramp
+        self.assertAlmostEqual(rot(300), turn(240), places=4)   # the ramp done: half the angle full speed gives
+        self.assertAlmostEqual(rot(400), turn(2 * 340 - 240), places=4)     # then full speed
+        self.assertAlmostEqual(rot(400, 1), -turn(2 * 340 - 240), places=4)  # clockwise
+
     def test_swing_and_pendulum_in_the_editor(self):
         """Swing and pendulum shapes load and save (angle, length), Y cycles to them, a pendulum is in the SBB2 table
         and a swing is not (it is an animation), and the live pool hangs both from their pivot with a rope."""
