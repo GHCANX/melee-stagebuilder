@@ -52,15 +52,16 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
   0x870  576   behaviours[48] (Phase 5; one per shape slot, 12 bytes each; all zero = none, so docs from
                before Phase 5 load unchanged):
                  +00 type u8      BEHAVIOURS: 0 none, 1 move, 2 spin, 3 crumble, 4 bounce, 5 conveyor,
-                                  6 breakable, 7 swing, 8 pendulum, 9 seesaw, 10 bridge
-                 +01 flags u8     bit0 spin clockwise
+                                  6 breakable, 7 swing, 8 pendulum, 9 seesaw, 10 bridge, 11 cannon
+                 +01 flags u8     bit0 spin clockwise, bit1 spin eases in
                  +02 period u16   frames per cycle (move, spin; 0 = 240 / 360); breakable, worn crumble: frames
-                                  until it returns (0 = 240)
+                                  until it returns (0 = 240); cannon: hold | flight << 8 (frames, 0 = 20 / 40)
                  +04 a f32        move: dx; spin: pivot x offset from the centre (0 = its centre); bounce: launch speed (0 = 4.5); conveyor: speed (+ = along +x);
                                   swing: angle either way (degrees, 0 = 45); pendulum: starting angle (degrees);
                                   seesaw: the stops, degrees either way (0 = 25); bridge: chain (0, 1);
+                                  cannon: apex x offset from the centre;
                                   crumble: frames of wear to fall (0 = the classic 90-frame crumble)
-                 +08 b f32        move: dy; spin: pivot y offset; swing, pendulum: length (centre to pivot; 0 = 40 / 58); crumble: wear
+                 +08 b f32        move: dy; spin: pivot y offset; cannon: apex y offset; swing, pendulum: length (centre to pivot; 0 = 40 / 58); crumble: wear
                                   per point of downward hit strength
   0xAB0  352   polygons[8], 44 bytes each (a shape of kind 4 "polygon" names entry (flags >> 4) & 7):
                  +00 n u8         points (3..10), +01 3 reserved
@@ -92,6 +93,11 @@ to right, drawn at rest: where one plank's right end meets the next one's left e
 are pinned. Weight, landings and hits bounce it as a damped string, it launches a fighter when it whips up under them,
 a plank strained too long snaps it, the halves hang from their ends as a rope for 6 s and are reeled back in (Rope
 Bridge's physics; needs the native module).
+A "cannon" shape {"type": "cannon", "apex": [x, y], "hold", "flight"} is a barrel: an airborne fighter whose middle
+comes within its half size + 5 of its centre is caught, held 6 below it for "hold" frames, then shot on a fixed arc
+(the same for every character) to "apex" (world units, at most 2000 from the centre) in "flight" frames (1..120; 0 = 20
+and 40), where it is let go with its double jump back; a hit, a grab or a ledge ends the ride (Seesaw's barrels;
+needs the native module).
 "breakable" behaviour: {"type": "breakable", "period"} (frames until it returns; 0 = 240). A "swing" shape
 {"type": "swing", "angle", "length", "period"} hangs from a pivot "length" units straight above its centre and swings
 "angle" degrees either way each "period" frames (defaults 45, 40, 180). A "pendulum" shape {"type": "pendulum",
@@ -142,7 +148,11 @@ MUSIC = ["mutecity", "battlefield", "finaldestination", "fountain", "yoshistory"
 LIGHTS = dict(day=[255, 255, 255], morning=[255, 236, 200], dusk=[255, 170, 125], night=[100, 118, 190],
               cave=[150, 138, 120], ice=[185, 220, 255], toxic=[160, 240, 135], inferno=[255, 120, 90])
 FLAG_LEDGES, FLAG_MIRROR = 1, 2
-BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw", "bridge"]
+BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw", "bridge",
+              "cannon"]
+# Behaviours only the native module runs (a .sbstage using one needs it).
+NATIVE_ONLY = {"pendulum", "seesaw", "bridge", "cannon"}
+MAX_CANNON_FRAMES = 120
 HANG_BEHAVIOURS = (7, 8)   # swing, pendulum: "angle" (degrees) in a, "length" in b
 MAX_HANG_LENGTH = 300.0    # gr_stagebuilder.h SB_PEND_MAX_LENGTH
 MAX_WEAR = 2000.0          # gr_stagebuilder.h SB_WEAR_MAX_FRAMES
@@ -245,6 +255,18 @@ def _behaviour(v, what, centre=(0.0, 0.0)):
             raise DocError(f"{what}: meteor 0..{MAX_METEOR:g} wear per point of hit strength")
         if a == 0.0 and b != 0.0:
             raise DocError(f"{what}: meteor needs a wear time")
+    elif ty == 11:
+        if v.get("apex") is None:
+            raise DocError(f"{what}: a cannon needs an apex [x, y]")
+        px, py = _xy(v["apex"], what + ".apex")
+        a, b = px - centre[0], py - centre[1]
+        hold, flight = v.get("hold", 0), v.get("flight", 0)
+        for name, n in (("hold", hold), ("flight", flight)):
+            if not (isinstance(n, (int, float)) and n == int(n) and 0 <= n <= MAX_CANNON_FRAMES):
+                raise DocError(f"{what}: {name} 0..{MAX_CANNON_FRAMES} whole frames (0 = default)")
+        if period:
+            raise DocError(f"{what}: a cannon takes hold and flight, not period")
+        period = int(hold) | int(flight) << 8
     elif ty == 10:
         a = float(v.get("chain", 0))
         if a not in (0.0, 1.0):
@@ -505,6 +527,13 @@ def unpack(b):
                 bh["tilt"] = round(ba, 4)
             elif ty == 10 and ba:
                 bh["chain"] = int(round(ba))
+            elif ty == 11:
+                bh.pop("period", None)
+                bh["apex"] = [round(x + ba, 4), round(y + bb, 4)]
+                if per & 0xFF:
+                    bh["hold"] = per & 0xFF
+                if per >> 8:
+                    bh["flight"] = per >> 8
             s["behaviour"] = bh
         d["shapes"].append(s)
     for i in range(nprop):

@@ -28,6 +28,7 @@ SB_BH_SWING = 7
 SB_BH_PENDULUM = 8
 SB_BH_SEESAW = 9
 SB_BH_BRIDGE = 10
+SB_BH_CANNON = 11
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -1986,6 +1987,132 @@ class NativeModuleTests(unittest.TestCase):
         events.clear()
         self._step(state, [empty], ops)
         self.assertTrue(all(abs(dx) < 1e-3 and abs(dy) < 1e-3 for dx, dy in offs().values()), offs())
+
+    def _cannon_run(self, entries, script):
+        """Steps a cannon table; script(frame) gives the fighter snapshots; returns the commands and sounds per frame."""
+        state = ctypes.create_string_buffer(16384)
+        blob = pack_sbb2("Seesaw", entries, [], title_card=False)
+        self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), len(entries))
+        log = []
+        frame = [0]
+
+        def command(_c, g, cmd):
+            c = cmd.contents
+            log.append((frame[0], g, c.flags, round(c.dx, 3), round(c.dy, 3), round(c.vx, 3), round(c.vy, 3),
+                        c.facing, c.jumps))
+
+        ops = SbHostOps(play_sound=SbHostOps._fields_[15][1](lambda _c, sfx: log.append((frame[0], "sound", sfx))),
+                        command_fighter=SbHostOps._fields_[19][1](command))
+        for f in range(1, 400):
+            frame[0] = f
+            fts = script(f)
+            if fts is None:
+                break
+            arr = (SbFighterSnapshot * len(fts))(*fts)
+            self.lib.sb_step_frame(state, arr, len(fts), ctypes.byref(ops), None)
+        return log
+
+    def test_barrel_cannon_physics(self):
+        """Seesaw's barrel cannon: an airborne fighter whose middle comes near it is caught (Fall), held 6 below its
+        centre for `hold` frames with no speed, shot (one sound) on a fixed arc that reaches the apex after `flight`
+        frames, then let go drifting toward the apex side with its double jump back; it can't be caught again for 60
+        frames. Grounded or busy fighters aren't caught, and a hit ends a ride."""
+        FC_FALL, FC_SHIFT, FC_VEL, FC_FACING, FC_JUMPS = 1, 2, 4, 8, 16
+        cannon = (SB_BH_CANNON, 0, 0xFFFF, 0xFFFF, 20 | 40 << 8, -165.0, -75.0, 22.0, 26.0, 0.0, 140.0, 140.0)
+        pos = {"x": -165.0, "y": -80.0}
+
+        def fighter(**kw):
+            base = dict(gobj=7, x=pos["x"], y=pos["y"], mid_y=pos["y"] + 8.0, grounded=False, floor_group=-1, slot=0,
+                        port=0, facing=1.0)
+            base.update(kw)
+            return SbFighterSnapshot(**base)
+
+        def follow(f):
+            return [fighter()]
+
+        log = self._cannon_run([cannon], follow)
+        cmds = [e for e in log if e[1] == 7]
+        first = cmds[0]
+        self.assertEqual(first[0], 1)
+        self.assertEqual(first[2] & (FC_FALL | FC_SHIFT | FC_VEL | FC_FACING), FC_FALL | FC_SHIFT | FC_VEL | FC_FACING)
+        self.assertEqual((first[3], first[4]), (0.0, -1.0))  # to 6 below the centre (its feet were at -80)
+        self.assertEqual((first[5], first[6]), (0.0, 0.0))
+        self.assertEqual([e for e in log if e[1] == "sound" and e[0] <= 60], [(21, "sound", 0x5B)])  # after 20 held
+        # the arc: from (-165, -81), apex (-25, 65) 40 frames later
+        sx, sy, tx, ty, F = -165.0, -81.0, -25.0, 65.0, 40.0
+        vx0, g = (tx - sx) / F, 2 * (ty - sy) / F ** 2
+        vy0 = g * F
+        for c in cmds:
+            x, y = -165.0 + c[3], -80.0 + c[4]  # where it is sent (the snapshot stays put)
+            n = c[0]
+            k = max(0, n - 20)
+            self.assertAlmostEqual(x, sx + vx0 * k, places=2)
+            self.assertAlmostEqual(y, sy + vy0 * k - 0.5 * g * k * k, places=2)
+            if n == 60:
+                break
+        last = [c for c in cmds if c[0] == 60][0]
+        self.assertTrue(last[2] & FC_JUMPS)
+        self.assertEqual(last[8], 1)
+        self.assertEqual((last[5], last[6]), (0.6, 0.0))  # let go, drifting right (toward the apex)
+        self.assertAlmostEqual(x, tx, places=2)
+        self.assertAlmostEqual(y, ty, places=2)
+        self.assertFalse([c for c in cmds if 60 < c[0] < 120])  # not caught again for 60 frames (it never moved)
+        self.assertTrue([c for c in cmds if c[0] == 120])
+
+        log = self._cannon_run([cannon], lambda f: [fighter(grounded=True)] if f < 5 else None)
+        self.assertFalse(log)  # grounded: not caught
+        log = self._cannon_run([cannon], lambda f: [fighter(busy=True)] if f < 5 else None)
+        self.assertFalse(log)  # on a ledge, grabbed, reviving: not caught
+        log = self._cannon_run([cannon], lambda f: [fighter(damaged=f >= 10)] if f < 30 else None)
+        self.assertEqual(max(e[0] for e in log), 9)  # hit: the ride ends
+        far = self._cannon_run([cannon], lambda f: [fighter(x=-120.0)] if f < 5 else None)
+        self.assertFalse(far)  # out of reach (its half size 13 + 5)
+
+    def test_barrel_cannon_hostile_values_and_editor(self):
+        """Hostile cannon values stay finite and in range, two cannons never hold one fighter, and a cannon saves and
+        loads its apex (world units), hold and flight, is in the SBB2 table, and round-trips through stagedoc."""
+        for a, b, per in ((float("nan"), 1e38, 0xFFFF), (-1e30, float("inf"), 0), (0.0, -500.0, 1)):
+            cannon = (SB_BH_CANNON, 0xFF, 0x8000, 0x8000, per, float("nan"), 1e38, 1e30, -5.0, 0.0, a, b)
+            log = self._cannon_run([cannon, cannon], lambda f: [SbFighterSnapshot(
+                gobj=1, x=float("nan") if f & 1 else 0.0, y=1e38, mid_y=0.0, slot=200, port=9)] if f < 200 else None)
+            for e in log:
+                if e[1] == 1:
+                    self.assertTrue(all(math.isfinite(v) for v in e[3:8]))
+        two = [(SB_BH_CANNON, 0, 0xFFFF, 0xFFFF, 0, 0.0, 0.0, 20.0, 20.0, 0.0, 0.0, 100.0)] * 2
+        log = self._cannon_run(two, lambda f: [SbFighterSnapshot(gobj=3, x=0.0, y=-2.0, mid_y=0.0, slot=1)]
+                               if f < 3 else None)
+        self.assertEqual(len([e for e in log if e[0] == 1 and e[1] == 3]), 1)
+
+        doc = {"name": "Barrels", "shapes": [
+            {"kind": "box", "solidity": "deco", "texture": "wood", "x": -165, "y": -75, "w": 22, "h": 26,
+             "behaviour": {"type": "cannon", "apex": [-25, 65], "hold": 20, "flight": 40}},
+            {"kind": "box", "solidity": "deco", "texture": "wood", "x": 165, "y": -75, "w": 22, "h": 26,
+             "behaviour": {"type": "cannon", "apex": [25, 65]}},
+        ]}
+        path = os.path.join(self.tmp, "barrels.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "barrels_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual([s.get("behaviour") for s in saved["shapes"]],
+                         [{"type": "cannon", "apex": [-25.0, 65.0], "hold": 20, "flight": 40},
+                          {"type": "cannon", "apex": [25.0, 65.0]}])
+        sbb = ctypes.create_string_buffer(4096)
+        self.assertGreater(self.lib.sb_editor_build_sbb2(ed, sbb, 4096), 0)
+        self.assertEqual(struct.unpack_from(">H", sbb.raw, 6)[0], 2)
+        kind, per = struct.unpack_from(">BxxxxxH", sbb.raw, 36)
+        self.assertEqual((kind, per), (SB_BH_CANNON, 20 | 40 << 8))
+        self.assertEqual(stagedoc.unpack(stagedoc.pack(saved))["shapes"][0]["behaviour"],
+                         {"type": "cannon", "apex": [-25.0, 65.0], "hold": 20, "flight": 40})
+        with self.assertRaises(stagedoc.DocError):
+            stagedoc.pack({"name": "x", "shapes": [dict(doc["shapes"][0], behaviour={"type": "cannon"})]})
+        with self.assertRaises(stagedoc.DocError):
+            stagedoc.pack({"name": "x", "shapes": [dict(doc["shapes"][0], behaviour={"type": "cannon", "apex": [0, 0],
+                                                                                      "hold": 500})]})
 
     def test_rope_bridge_in_the_editor(self):
         """Bridge planks load and save their chain, are in the SBB2 table, and the live pool moves each one by its

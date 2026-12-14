@@ -424,8 +424,20 @@ the shape about its own centre by the angle it reached. Each frame:
   set knockback of 40 to 110 by the end's speed, once per 60 frames.
 
 Every value from the stage file or a fighter is clamped and the state lives in the match's heap, so rollback
-restores it. `examples/seesaw.json` is Seesaw: a 180-unit plank over a pit, on a stone fulcrum. The old stage's two
-barrel cannons are not ported yet.
+restores it. `examples/seesaw.json` is Seesaw: a 180-unit plank over a pit, on a stone fulcrum, with a barrel cannon
+low in each corner aimed up at the plank.
+
+### Barrel cannon
+
+A `cannon` shape (`{"type": "cannon", "apex": [x, y], "hold", "flight"}`) is one of Seesaw's barrels (seesaw.c,
+Seesaw.cs), run by `gr_stagebuilder.c` (`step_cannon`). An airborne fighter (not on a ledge, grabbing, grabbed or
+reviving) whose middle (`mid_y`) comes within the shape's half size + 5 of its centre is caught: put in Fall and held
+6 units below the centre with no speed for `hold` frames (default 20), then shot (sound 0x5B) along a fixed arc, the
+same for every character, that tops out at `apex` after `flight` frames (default 40). There it is let go drifting 0.6
+units a frame toward the apex side, with its double jump given back, and can't be caught again for 60 frames. A hit,
+a grab or a ledge ends the ride. The host moves the fighter through `command_fighter` (Fall, a teleport that moves
+its last positions too, its speed, its facing and its jumps). The ride lives in the match state, so rollback restores
+it; two cannons never hold the same fighter.
 
 ### Rope bridge
 

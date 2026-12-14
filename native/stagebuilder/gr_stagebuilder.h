@@ -34,6 +34,7 @@
  *     spring back to level and stops; it slides still fighters downhill and launches one on a fast rising end.
  *   - Rope bridge planks: the planks of a chain sag and bounce as a damped string under weight, landings and hits,
  *     launch a fighter when they whip up, snap when strained, hang from their ends as a rope, then reel back.
+ *   - Barrel cannons: catch an airborne fighter, hold it, then shoot it on a fixed arc to an apex and let go.
  *   - Pendulum shapes: a rigid pendulum that attacks push around and that hits fighters once it moves fast
  *     enough (Pendulum Pit's physics: tools/tetherball_physics/physics.c in melee-physics-stages).
  */
@@ -180,6 +181,20 @@
 #define SB_BRIDGE_ATK2_K          0.04f   /* and the swing a hit gives it */
 #define SB_BRIDGE_SNAP_SFX        0x56    /* the crumble's falling sound */
 
+/* Barrel cannon, Seesaw's barrels (seesaw.c, Seesaw.cs): an airborne fighter whose middle comes within the shape's
+ * half size + SB_CANNON_CATCH of its centre is caught, held SB_CANNON_PIN below it for `hold` frames, then shot on a
+ * fixed arc (the same for every character) to the apex (param_a, param_b: offset from the centre) in `flight` frames
+ * (period: hold | flight << 8; 0: 20 and 40), where it is let go drifting on with its double jump back. A hit, a grab
+ * or a ledge ends the ride. */
+#define SB_CANNON_CATCH           5.0f
+#define SB_CANNON_PIN             6.0f
+#define SB_CANNON_DEFAULT_HOLD    20u
+#define SB_CANNON_DEFAULT_FLIGHT  40u
+#define SB_CANNON_MAX_FRAMES      120u    /* hold and flight each at most */
+#define SB_CANNON_RELEASE_VX      0.6f
+#define SB_CANNON_RECATCH         60u
+#define SB_CANNON_SHOT_SFX        0x5B
+
 #define SB_HDR_FLAG_TITLE_CARD 0x0001u
 #define SB_NO_INDEX            0xFFFFu
 
@@ -195,7 +210,8 @@ typedef enum SbBehaviourKind {
     SB_BH_PENDULUM  = 8,
     SB_BH_SEESAW    = 9,
     SB_BH_BRIDGE    = 10,
-    SB_BH_COUNT     = 11,
+    SB_BH_CANNON    = 11,
+    SB_BH_COUNT     = 12,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {

@@ -174,6 +174,81 @@ int sb_load_table(SbStageState* st, const uint8_t* data, uint32_t len) {
 }
 
 /* Oriented bounding box hit check against active fighter hitboxes (matches canvas_core.h struck()). */
+/* A barrel cannon's ride timing: hold and flight frames (period: hold | flight << 8; 0: the defaults). */
+static void cannon_frames(const SbBehaviourDesc* d, uint32_t* hold, uint32_t* flight) {
+    uint32_t h = d->period & 0xFFu, f = (uint32_t)d->period >> 8;
+    *hold = h ? (h > SB_CANNON_MAX_FRAMES ? SB_CANNON_MAX_FRAMES : h) : SB_CANNON_DEFAULT_HOLD;
+    *flight = f ? (f > SB_CANNON_MAX_FRAMES ? SB_CANNON_MAX_FRAMES : f) : SB_CANNON_DEFAULT_FLIGHT;
+}
+
+static bool cannon_riding_other(const SbStageState* st, uint16_t self, uint8_t slot) {
+    for (uint16_t i = 0; i < st->behav_count; i++)
+        if (i != self && st->behaviours[i].desc.kind == SB_BH_CANNON && ((st->behaviours[i].air_mask >> slot) & 1u))
+            return true;
+    return false;
+}
+
+/* One barrel cannon's frame (Seesaw's barrels). Per fighter slot: air_mask riding, hurt_cd frames into the ride,
+ * launch_cd frames until it can be caught again. */
+static void step_cannon(SbStageState* st, uint16_t index, const SbFighterSnapshot* fighters, uint32_t fighter_count,
+                        const SbHostOps* ops, void* ctx) {
+    SbBehaviourState* bs = &st->behaviours[index];
+    const SbBehaviourDesc* d = &bs->desc;
+    float cx = clampf_nan(d->x, -20000.0f, 20000.0f), cy = clampf_nan(d->y, -20000.0f, 20000.0f);
+    float w = clampf_nan(d->w, 0.0f, 400.0f), h = clampf_nan(d->h, 0.0f, 400.0f);
+    float r = (w > h ? w : h) * 0.5f + SB_CANNON_CATCH;
+    uint32_t hold, flight;
+    cannon_frames(d, &hold, &flight);
+    float sx = cx, sy = cy - SB_CANNON_PIN;
+    float tx = cx + clampf_nan(d->param_a, -2000.0f, 2000.0f), ty = cy + clampf_nan(d->param_b, -2000.0f, 2000.0f);
+    if (ty < sy + 1.0f) ty = sy + 1.0f; /* the apex is above where it is held */
+    float F = (float)flight;
+    float vx0 = (tx - sx) / F, g = 2.0f * (ty - sy) / (F * F), vy0 = g * F;
+    float dir = vx0 < 0.0f ? -1.0f : 1.0f;
+    for (uint32_t k = 0; k < SB_PEND_SLOTS; k++) if (bs->launch_cd[k]) bs->launch_cd[k]--;
+    for (uint32_t f = 0; f < fighter_count; f++) {
+        const SbFighterSnapshot* ft = &fighters[f];
+        uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+        bool riding = (bs->air_mask >> slot) & 1u;
+        SbFighterCommand cmd;
+        memset(&cmd, 0, sizeof(cmd));
+        if (!riding) {
+            if (bs->launch_cd[slot] || ft->grounded || ft->busy || ft->state_owns_pos || !ft->gobj ||
+                cannon_riding_other(st, index, slot)) continue;
+            float dx = clampf_nan(ft->x, -20000.0f, 20000.0f) - cx, dy = clampf_nan(ft->mid_y, -20000.0f, 20000.0f) - cy;
+            if (dx * dx + dy * dy >= r * r) continue;
+            bs->air_mask |= (uint16_t)(1u << slot); /* caught */
+            bs->hurt_cd[slot] = 0;
+        } else if (ft->busy || ft->damaged || ft->state_owns_pos || !ft->gobj) {
+            bs->air_mask &= (uint16_t)~(1u << slot); /* hit, grabbed or on a ledge: the ride ends here */
+            bs->launch_cd[slot] = SB_CANNON_RECATCH;
+            continue;
+        }
+        uint32_t n = (uint32_t)bs->hurt_cd[slot] + 1u;
+        bs->hurt_cd[slot] = (uint8_t)(n > 255u ? 255u : n);
+        float k = n > hold ? (float)(n - hold) : 0.0f;
+        float px = sx + vx0 * k, py = sy + vy0 * k - 0.5f * g * k * k;
+        float vx = n > hold ? vx0 : 0.0f, vy = n > hold ? vy0 - g * k : 0.0f;
+        if (n == hold + 1u && ops && ops->play_sound) ops->play_sound(ctx, SB_CANNON_SHOT_SFX);
+        cmd.flags = SB_FC_FALL | SB_FC_SHIFT | SB_FC_VEL | SB_FC_FACING; /* no acting inside the barrel */
+        cmd.dx = clampf_nan(px - clampf_nan(ft->x, -20000.0f, 20000.0f), -1000.0f, 1000.0f);
+        cmd.dy = clampf_nan(py - clampf_nan(ft->y, -20000.0f, 20000.0f), -1000.0f, 1000.0f);
+        cmd.facing = dir;
+        if (n >= hold + flight) { /* the top of the arc: let go, drifting on, double jump back */
+            vx = dir * SB_CANNON_RELEASE_VX;
+            vy = 0.0f;
+            cmd.flags |= SB_FC_JUMPS;
+            cmd.jumps = 1u;
+            bs->air_mask &= (uint16_t)~(1u << slot);
+            bs->launch_cd[slot] = SB_CANNON_RECATCH;
+        }
+        cmd.vx = clampf_nan(vx, -20.0f, 20.0f);
+        cmd.vy = clampf_nan(vy, -20.0f, 20.0f);
+        cmd.scale = 1.0f;
+        if (ops && ops->command_fighter) ops->command_fighter(ctx, ft->gobj, &cmd);
+    }
+}
+
 /* Pendulum Pit's camera: while the ball swings above its pivot less a quarter of its length, the match camera also
  * frames a point halfway from where it rests to the ball, with its radius + 10 around it (physics.c camHighY,
  * camBlend, camExt), so loops nudge the camera instead of leaving the screen. */
@@ -996,6 +1071,10 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
         }
         if (ty == SB_BH_SEESAW) {
             step_seesaw(bs, fighters, fighter_count, ops, ctx);
+            continue;
+        }
+        if (ty == SB_BH_CANNON) {
+            step_cannon(st, i, fighters, fighter_count, ops, ctx);
             continue;
         }
         if (ty != SB_BH_CRUMBLE && ty != SB_BH_BREAKABLE) continue;

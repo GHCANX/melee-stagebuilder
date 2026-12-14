@@ -226,6 +226,8 @@ static const char k_rich[] =
     "   \"behaviour\": {\"type\": \"bridge\"}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": 2, \"y\": 10, \"w\": 11, \"h\": 3,\n"
     "   \"behaviour\": {\"type\": \"bridge\", \"chain\": 1}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"deco\", \"texture\": \"wood\", \"x\": 30, \"y\": 40, \"w\": 22, \"h\": 26,\n"
+    "   \"behaviour\": {\"type\": \"cannon\", \"apex\": [-25, 65], \"hold\": 3, \"flight\": 9}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"
@@ -409,6 +411,10 @@ int main(int argc, char** argv) {
                 ft[1].facing = (f & 16) ? -1.0f : 1.0f;
                 ft[1].x = ft[1].on_ledge ? 12.0f : 30.0f;
                 ft[1].y = ft[1].on_ledge ? 30.0f : 40.0f;
+                ft[1].mid_y = (f & 64) ? 1e30f : ft[1].y + 8.0f; /* in the cannon's reach, or hostile */
+                ft[1].busy = (f % 17) == 0;
+                ft[1].damaged = (f % 23) == 0;
+                ft[0].mid_y = ft[0].y;
                 sb_step_frame(&st, ft, 2, &k_host, NULL);
                 if (sb_pendulum_contact(&st, (uint8_t)(f % 12), 3, false, f & 1 ? 1.0f : -1.0f, &cap, 1, &hit) &&
                     (hit.damage < 0 || hit.damage > 10000 || hit.angle < 0 || hit.angle >= 361 || hit.kbg < 0 ||

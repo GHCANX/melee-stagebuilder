@@ -13,6 +13,10 @@
   "shapes": [
     {"kind": "slab", "solidity": "solid", "texture": "wood", "x": 0, "y": -3, "w": 180, "h": 6, "ledges": true, "behaviour": {"type": "seesaw", "tilt": 25}},
     {"kind": "polygon", "solidity": "deco", "texture": "stone", "x": 0, "y": -26, "z": -10, "points": [[-16, -20], [16, -20], [2, 19.5], [-2, 19.5]]},
-    {"kind": "box", "solidity": "deco", "texture": "stone", "x": 0, "y": -143, "w": 20, "h": 194, "z": -10}
+    {"kind": "box", "solidity": "deco", "texture": "stone", "x": 0, "y": -143, "w": 20, "h": 194, "z": -10},
+    {"kind": "box", "solidity": "deco", "texture": "wood", "x": -165.0, "y": -75, "w": 22, "h": 26, "rot": -25.62, "z": 5, "behaviour": {"type": "cannon", "apex": [-25.0, 65], "hold": 20, "flight": 40}},
+    {"kind": "box", "solidity": "deco", "texture": "metal", "x": -159.38, "y": -63.28, "w": 24, "h": 3, "rot": -25.62, "z": 6},
+    {"kind": "box", "solidity": "deco", "texture": "wood", "x": 165.0, "y": -75, "w": 22, "h": 26, "rot": 25.62, "z": 5, "behaviour": {"type": "cannon", "apex": [25.0, 65], "hold": 20, "flight": 40}},
+    {"kind": "box", "solidity": "deco", "texture": "metal", "x": 159.38, "y": -63.28, "w": 24, "h": 3, "rot": 25.62, "z": 6}
   ]
 }
