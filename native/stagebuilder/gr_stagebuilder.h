@@ -34,6 +34,8 @@
  *     spring back to level and stops; it slides still fighters downhill and launches one on a fast rising end.
  *   - Rope bridge planks: the planks of a chain sag and bounce as a damped string under weight, landings and hits,
  *     launch a fighter when they whip up, snap when strained, hang from their ends as a rope, then reel back.
+ *   - Barrel cannons: catch an airborne fighter, hold it, then shoot it on a fixed arc to an apex and let go.
+ *   - Loop shapes: travel a rectangle at a steady speed (Randall's path; Rope Bridge's cloud).
  *   - Pendulum shapes: a rigid pendulum that attacks push around and that hits fighters once it moves fast
  *     enough (Pendulum Pit's physics: tools/tetherball_physics/physics.c in melee-physics-stages).
  */
@@ -70,6 +72,9 @@
 #define SB_WEAR_DARKEST           0.45f   /* tint at full wear */
 #define SB_WEAR_FALL_G            0.35f   /* per frame per frame, while it falls without collision */
 #define SB_WEAR_FALL_FRAMES       50u     /* then it is gone */
+#define SB_WEAR_FALL_SPIN         0.04f   /* radians per frame it tumbles while falling (every other shape the other way) */
+#define SB_WEAR_GROW_FRAMES       20u     /* back: it unfolds from its centre over this many frames, */
+#define SB_WEAR_GROW_MIN          0.1f    /* from this much of its width */
 #define SB_WEAR_HANG_DEPTH        40.0f   /* a fighter on a ledge this far below the top or less wears it, */
 #define SB_WEAR_HANG_REACH        20.0f   /* with the shape's near top corner up to this far ahead, */
 #define SB_WEAR_HANG_BACK         3.0f    /* or this far behind */
@@ -92,6 +97,12 @@
 #define SB_PEND_MAX_LENGTH        300.0f
 /* A spin's pivot: its offset from the shape's centre (param_a x, param_b y; 0, 0 = the centre), each axis at most. */
 #define SB_SPIN_PIVOT_MAX         500.0f
+/* A spin's flags (SbEdShape.behav_cw, the SBB2 / stagedoc flags byte): bit0 clockwise, bit1 ease in as Barrel Roll does
+ * (still for SB_SPIN_EASE_DELAY frames, then speeding up at a constant rate for SB_SPIN_EASE_RAMP frames). */
+#define SB_SPIN_FLAG_CW           1u
+#define SB_SPIN_FLAG_EASE         2u
+#define SB_SPIN_EASE_DELAY        60u
+#define SB_SPIN_EASE_RAMP         240u
 #define SB_PEND_GRAVITY           0.12f   /* gOverL * L */
 #define SB_PEND_DAMP              0.998f  /* angular speed kept per frame */
 #define SB_PEND_IMPULSE           0.43125f /* tangential speed per unit of hit strength */
@@ -112,6 +123,10 @@
 #define SB_PEND_LAG_MUL           (1.0f / 3.0f)
 #define SB_PEND_LAG_ADD           3.0f
 #define SB_PEND_SLOTS             12u     /* port * 2 + (Nana ? 1 : 0) */
+#define SB_PEND_CAM_HIGH          (-0.25f) /* the camera follows the ball above its pivot less this times its length */
+#define SB_PEND_CAM_BLEND         0.5f    /* to the point this far from where it rests to the ball */
+#define SB_PEND_CAM_EXT           10.0f   /* framed this far beyond its radius */
+#define SB_PEND_HIT_SFX           0x20D   /* the home-run bat's smash, when it hits a fighter */
 
 /* Seesaw, Seesaw's tuning (melee-physics-stages tools/physics_stages/seesaw.c and HsdTools/PhysicsStages/Seesaw.cs).
  * The plank turns about its own centre; theta is counter-clockwise, so a fighter on the right tips it clockwise. */
@@ -167,6 +182,20 @@
 #define SB_BRIDGE_ATK2_K          0.04f   /* and the swing a hit gives it */
 #define SB_BRIDGE_SNAP_SFX        0x56    /* the crumble's falling sound */
 
+/* Barrel cannon, Seesaw's barrels (seesaw.c, Seesaw.cs): an airborne fighter whose middle comes within the shape's
+ * half size + SB_CANNON_CATCH of its centre is caught, held SB_CANNON_PIN below it for `hold` frames, then shot on a
+ * fixed arc (the same for every character) to the apex (param_a, param_b: offset from the centre) in `flight` frames
+ * (period: hold | flight << 8; 0: 20 and 40), where it is let go drifting on with its double jump back. A hit, a grab
+ * or a ledge ends the ride. */
+#define SB_CANNON_CATCH           5.0f
+#define SB_CANNON_PIN             6.0f
+#define SB_CANNON_DEFAULT_HOLD    20u
+#define SB_CANNON_DEFAULT_FLIGHT  40u
+#define SB_CANNON_MAX_FRAMES      120u    /* hold and flight each at most */
+#define SB_CANNON_RELEASE_VX      0.6f
+#define SB_CANNON_RECATCH         60u
+#define SB_CANNON_SHOT_SFX        0x5B
+
 #define SB_HDR_FLAG_TITLE_CARD 0x0001u
 #define SB_NO_INDEX            0xFFFFu
 
@@ -182,7 +211,9 @@ typedef enum SbBehaviourKind {
     SB_BH_PENDULUM  = 8,
     SB_BH_SEESAW    = 9,
     SB_BH_BRIDGE    = 10,
-    SB_BH_COUNT     = 11,
+    SB_BH_CANNON    = 11,
+    SB_BH_LOOP      = 12, /* drawn by the live pool along its path (a looping animation, like move) */
+    SB_BH_COUNT     = 13,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {
@@ -195,6 +226,7 @@ typedef enum SbPhase {
     SB_PHASE_SHAKING = 1,
     SB_PHASE_GONE    = 2,
     SB_PHASE_FALLING = 3, /* worn crumble: falling without collision, still drawn */
+    SB_PHASE_GROWING = 4, /* worn crumble: back and solid, unfolding to its full width */
 } SbPhase;
 
 typedef struct SbBehaviourDesc {
@@ -238,9 +270,10 @@ typedef struct SbBehaviourState {
     uint8_t  owner;
     uint8_t  hit_cd[SB_PEND_SLOTS];  /* worn crumble too: frames until that fighter's hits wear it again */
     uint8_t  hurt_cd[SB_PEND_SLOTS];
-    /* Worn crumble: frames since the match started (its shake), and the tint last sent (0: plain). */
+    /* Worn crumble: frames since the match started (its shake), the countdown last sent (0: none, else tenths of a
+     * second of standing left) and the tint last sent (0: plain). */
     uint16_t age;
-    uint16_t pad2;
+    uint16_t counter;
     uint32_t tint;
     /* Seesaw (theta, omega and hit_cd above too): per fighter slot, the vertical speed while airborne (for the
      * landing kick), which slots are airborne (bit per slot), the set knockback of a launch waiting for the hazard
@@ -321,7 +354,41 @@ typedef struct SbFighterSnapshot {
     float    weight;      /* the fighter's weight attribute (Mario 100) */
     float    vel_y;       /* its own vertical speed (units per frame) */
     bool     idle;        /* standing still (Wait) */
+    /* Appended for the stages that move fighters (cannons, portals, vines, quicksand, gravity flip). */
+    float    vel_x;       /* its own horizontal speed (airborne), or its ground speed (grounded) */
+    float    mid_y;       /* the height of the middle of its body (world units) */
+    bool     damaged;     /* in a damage state (DamageHi1 .. DamageFlyRoll) */
+    bool     busy;        /* dead or reviving, on a ledge, grabbing or grabbed: the stage leaves it alone */
+    uint8_t  jumps_used;
+    uint8_t  jumps_max;
+    uint32_t pressed;     /* buttons pressed this frame (the game's HSD_Pad bits) */
+    float    stick_x, stick_y; /* control stick, -1..1 */
+    float    percent;
 } SbFighterSnapshot;
+
+/* What a stage does to a fighter (SbHostOps.command_fighter); flags says which fields apply, in this order. */
+#define SB_FC_FALL    0x01u /* put it in Fall (airborne, no action) */
+#define SB_FC_SHIFT   0x02u /* move it by dx, dy as a teleport (its last positions move too, so it sweeps nothing) */
+#define SB_FC_VEL     0x04u /* set its own speed to vx, vy (its ground speed to vx when grounded) and clear knockback */
+#define SB_FC_FACING  0x08u /* face facing (+1 right, -1 left) */
+#define SB_FC_JUMPS   0x10u /* jumps used at most jumps (gives back its double jump) */
+#define SB_FC_SLOW    0x20u /* its own and ground speed times scale this frame (quicksand) */
+#define SB_PAD_A      0x0100u /* HSD_Pad bits the stages read */
+#define SB_PAD_B      0x0200u
+#define SB_PAD_X      0x0400u
+#define SB_PAD_Y      0x0800u
+#define SB_PAD_L      0x0040u
+#define SB_PAD_R      0x0020u
+#define SB_PAD_Z      0x0010u
+typedef struct SbFighterCommand {
+    uint32_t flags;
+    float    dx, dy;
+    float    vx, vy;
+    float    facing;
+    float    scale;
+    uint8_t  jumps;
+    uint8_t  pad[3];
+} SbFighterCommand;
 
 /* One of a fighter's hurtboxes: a capsule from a to b in world units. */
 typedef struct SbHurtCapsule {
@@ -367,7 +434,18 @@ typedef struct SbHostOps {
     void  (*set_solid)(void* ctx, uint16_t group_idx, bool solid);
     /* A stage sound (the game's common sound ids). */
     void  (*play_sound)(void* ctx, int32_t sfx);
+    /* Appended. Worn crumble regrowing, bridge planks stretching: the shape's width times sx about its centre. */
+    void  (*set_joint_scale)(void* ctx, uint16_t jobj_idx, float sx);
+    /* Worn crumble: the countdown under the shape, 0 none, else tenths of a second (shown as "2.0" .. "0.1"). */
+    void  (*set_counter)(void* ctx, uint16_t jobj_idx, uint16_t tenths);
+    /* A camera subject the stage moves (index 0..SB_MAX_CAMERAS-1): framed around (x, y) by ext either way while
+     * active, left out of the framing otherwise. */
+    void  (*set_camera)(void* ctx, uint8_t idx, bool active, float x, float y, float ext);
+    /* Move, stop, turn or slow a fighter (SbFighterCommand). */
+    void  (*command_fighter)(void* ctx, void* fighter_gobj, const SbFighterCommand* cmd);
 } SbHostOps;
+
+#define SB_MAX_CAMERAS 4u
 
 #if defined(_WIN32)
 #define SB_API __declspec(dllexport)
@@ -398,6 +476,52 @@ static inline float sb_swing_angle(float a, uint16_t period, uint32_t frame) {
     uint32_t p = period >= 2u ? period : SB_DEFAULT_SWING_PERIOD;
     float t = (float)(frame % p) / (float)p;
     return a * (3.14159265f / 180.0f) * sinf(t * 2.0f * 3.14159265f);
+}
+
+/* A spin's turn (radians, counter-clockwise; clockwise when flags has SB_SPIN_FLAG_CW) at a frame: once per period
+ * (0 or 1: 360 frames). With SB_SPIN_FLAG_EASE it waits SB_SPIN_EASE_DELAY frames, then speeds up evenly over
+ * SB_SPIN_EASE_RAMP frames to its full speed (Barrel Roll, melee-physics-stages tools/physics_stages/barrel_roll.c). */
+static inline float sb_spin_turn(uint16_t period, uint8_t flags, uint32_t frame) {
+    uint32_t p = period >= 2u ? period : 360u;
+    float ph; /* half frames of full-speed turning, within one turn (2p half frames) */
+    if (flags & SB_SPIN_FLAG_EASE) {
+        if (frame <= SB_SPIN_EASE_DELAY) {
+            ph = 0.0f;
+        } else {
+            uint32_t f = frame - SB_SPIN_EASE_DELAY;
+            if (f < SB_SPIN_EASE_RAMP) ph = (float)f * (float)f / (float)SB_SPIN_EASE_RAMP;
+            else ph = (float)((2u * f - SB_SPIN_EASE_RAMP) % (2u * p));
+        }
+    } else {
+        ph = (float)(2u * (frame % p));
+    }
+    float turn = ph / (float)(2u * p) * 2.0f * 3.14159265f;
+    return (flags & SB_SPIN_FLAG_CW) ? -turn : turn;
+}
+
+/* A loop shape's offset from where it is drawn at a frame: Randall's path (Rope Bridge's cloud). It travels a
+ * rectangle once every period frames (0 or 1: at SB_LOOP_DEFAULT_SPEED units a frame): along its top edge by a
+ * (+ left, - right), down by b, back along the bottom, then up. */
+#define SB_LOOP_DEFAULT_SPEED 0.5f
+#define SB_LOOP_MAX_SIZE      1000.0f
+static inline void sb_loop_offset(float a, float b, uint16_t period, uint32_t frame, float* dx, float* dy) {
+    *dx = *dy = 0.0f;
+    if (!(a == a) || !(b == b)) return;
+    float w = a < 0.0f ? -a : a, h = b < 0.0f ? -b : b, sx = a < 0.0f ? 1.0f : -1.0f, sy = b < 0.0f ? 1.0f : -1.0f;
+    if (w > SB_LOOP_MAX_SIZE) w = SB_LOOP_MAX_SIZE;
+    if (h > SB_LOOP_MAX_SIZE) h = SB_LOOP_MAX_SIZE;
+    float per = 2.0f * (w + h);
+    if (per < 0.01f) return;
+    uint32_t p = period >= 2u ? period : (uint32_t)(per / SB_LOOP_DEFAULT_SPEED + 0.5f);
+    if (p < 2u) p = 2u;
+    float d = (float)(frame % p) / (float)p * per;
+    if (d < w) { *dx = sx * d; return; }
+    d -= w;
+    if (d < h) { *dx = sx * w; *dy = sy * d; return; }
+    d -= h;
+    if (d < w) { *dx = sx * (w - d); *dy = sy * h; return; }
+    d -= w;
+    *dy = sy * (h - (d < h ? d : h));
 }
 
 /* Pendulum hurt test, for the host's per-fighter stage hazard callback: whether a pendulum moving fast enough

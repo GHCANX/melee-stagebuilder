@@ -11,18 +11,18 @@
   "respawn": [0, 110],
   "items": [[-40, 20], [40, 20], [0, 70], [0, 150]],
   "shapes": [
-    {"kind": "box", "solidity": "deco", "texture": "checker", "x": 0, "y": 100, "w": 180, "h": 180, "z": -20, "depth": 10, "tint": "#3a3a4a", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100]}},
-    {"kind": "box", "solidity": "solid", "texture": "sand", "x": 0, "y": 6, "w": 120, "h": 8, "ledges": true, "tint": "#e0c890", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100]}},
-    {"kind": "box", "solidity": "solid", "texture": "brick", "x": 94, "y": 100, "w": 8, "h": 120, "ledges": true, "tint": "#d04040", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100]}},
-    {"kind": "box", "solidity": "solid", "texture": "tile", "x": 0, "y": 194, "w": 120, "h": 8, "ledges": true, "tint": "#4060d0", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100]}},
-    {"kind": "box", "solidity": "solid", "texture": "grass", "x": -94, "y": 100, "w": 8, "h": 120, "ledges": true, "tint": "#40b050", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100]}},
-    {"kind": "box", "solidity": "deco", "texture": "metal", "x": 0, "y": 10.5, "w": 120, "h": 1, "z": 5, "tint": "#e8c040", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100]}},
-    {"kind": "box", "solidity": "deco", "texture": "metal", "x": 89.5, "y": 100, "w": 1, "h": 120, "z": 5, "tint": "#e8c040", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100]}},
-    {"kind": "box", "solidity": "deco", "texture": "metal", "x": 0, "y": 189.5, "w": 120, "h": 1, "z": 5, "tint": "#e8c040", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100]}},
-    {"kind": "box", "solidity": "deco", "texture": "metal", "x": -89.5, "y": 100, "w": 1, "h": 120, "z": 5, "tint": "#e8c040", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100]}},
-    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 0, "y": 58, "w": 48, "h": 3, "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100]}},
-    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": -46, "y": 104, "w": 34, "h": 3, "rot": 30, "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100]}},
-    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 46, "y": 104, "w": 34, "h": 3, "rot": -30, "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100]}},
-    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 0, "y": 148, "w": 30, "h": 3, "rot": 45, "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100]}}
+    {"kind": "box", "solidity": "deco", "texture": "checker", "x": 0, "y": 100, "w": 180, "h": 180, "z": -20, "depth": 10, "tint": "#3a3a4a", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100], "ease": true}},
+    {"kind": "box", "solidity": "solid", "texture": "sand", "x": 0, "y": 6, "w": 120, "h": 8, "ledges": true, "tint": "#e0c890", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100], "ease": true}},
+    {"kind": "box", "solidity": "solid", "texture": "brick", "x": 94, "y": 100, "w": 8, "h": 120, "ledges": true, "tint": "#d04040", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100], "ease": true}},
+    {"kind": "box", "solidity": "solid", "texture": "tile", "x": 0, "y": 194, "w": 120, "h": 8, "ledges": true, "tint": "#4060d0", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100], "ease": true}},
+    {"kind": "box", "solidity": "solid", "texture": "grass", "x": -94, "y": 100, "w": 8, "h": 120, "ledges": true, "tint": "#40b050", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100], "ease": true}},
+    {"kind": "box", "solidity": "deco", "texture": "metal", "x": 0, "y": 10.5, "w": 120, "h": 1, "z": 5, "tint": "#e8c040", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100], "ease": true}},
+    {"kind": "box", "solidity": "deco", "texture": "metal", "x": 89.5, "y": 100, "w": 1, "h": 120, "z": 5, "tint": "#e8c040", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100], "ease": true}},
+    {"kind": "box", "solidity": "deco", "texture": "metal", "x": 0, "y": 189.5, "w": 120, "h": 1, "z": 5, "tint": "#e8c040", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100], "ease": true}},
+    {"kind": "box", "solidity": "deco", "texture": "metal", "x": -89.5, "y": 100, "w": 1, "h": 120, "z": 5, "tint": "#e8c040", "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100], "ease": true}},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 0, "y": 58, "w": 48, "h": 3, "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100], "ease": true}},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": -46, "y": 104, "w": 34, "h": 3, "rot": 30, "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100], "ease": true}},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 46, "y": 104, "w": 34, "h": 3, "rot": -30, "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100], "ease": true}},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 0, "y": 148, "w": 30, "h": 3, "rot": 45, "behaviour": {"type": "spin", "period": 1500, "pivot": [0, 100], "ease": true}}
   ]
 }

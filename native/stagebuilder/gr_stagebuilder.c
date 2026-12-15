@@ -174,6 +174,99 @@ int sb_load_table(SbStageState* st, const uint8_t* data, uint32_t len) {
 }
 
 /* Oriented bounding box hit check against active fighter hitboxes (matches canvas_core.h struck()). */
+/* A barrel cannon's ride timing: hold and flight frames (period: hold | flight << 8; 0: the defaults). */
+static void cannon_frames(const SbBehaviourDesc* d, uint32_t* hold, uint32_t* flight) {
+    uint32_t h = d->period & 0xFFu, f = (uint32_t)d->period >> 8;
+    *hold = h ? (h > SB_CANNON_MAX_FRAMES ? SB_CANNON_MAX_FRAMES : h) : SB_CANNON_DEFAULT_HOLD;
+    *flight = f ? (f > SB_CANNON_MAX_FRAMES ? SB_CANNON_MAX_FRAMES : f) : SB_CANNON_DEFAULT_FLIGHT;
+}
+
+static bool cannon_riding_other(const SbStageState* st, uint16_t self, uint8_t slot) {
+    for (uint16_t i = 0; i < st->behav_count; i++)
+        if (i != self && st->behaviours[i].desc.kind == SB_BH_CANNON && ((st->behaviours[i].air_mask >> slot) & 1u))
+            return true;
+    return false;
+}
+
+/* One barrel cannon's frame (Seesaw's barrels). Per fighter slot: air_mask riding, hurt_cd frames into the ride,
+ * launch_cd frames until it can be caught again. */
+static void step_cannon(SbStageState* st, uint16_t index, const SbFighterSnapshot* fighters, uint32_t fighter_count,
+                        const SbHostOps* ops, void* ctx) {
+    SbBehaviourState* bs = &st->behaviours[index];
+    const SbBehaviourDesc* d = &bs->desc;
+    float cx = clampf_nan(d->x, -20000.0f, 20000.0f), cy = clampf_nan(d->y, -20000.0f, 20000.0f);
+    float w = clampf_nan(d->w, 0.0f, 400.0f), h = clampf_nan(d->h, 0.0f, 400.0f);
+    float r = (w > h ? w : h) * 0.5f + SB_CANNON_CATCH;
+    uint32_t hold, flight;
+    cannon_frames(d, &hold, &flight);
+    float sx = cx, sy = cy - SB_CANNON_PIN;
+    float tx = cx + clampf_nan(d->param_a, -2000.0f, 2000.0f), ty = cy + clampf_nan(d->param_b, -2000.0f, 2000.0f);
+    if (ty < sy + 1.0f) ty = sy + 1.0f; /* the apex is above where it is held */
+    float F = (float)flight;
+    float vx0 = (tx - sx) / F, g = 2.0f * (ty - sy) / (F * F), vy0 = g * F;
+    float dir = vx0 < 0.0f ? -1.0f : 1.0f;
+    for (uint32_t k = 0; k < SB_PEND_SLOTS; k++) if (bs->launch_cd[k]) bs->launch_cd[k]--;
+    for (uint32_t f = 0; f < fighter_count; f++) {
+        const SbFighterSnapshot* ft = &fighters[f];
+        uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+        bool riding = (bs->air_mask >> slot) & 1u;
+        SbFighterCommand cmd;
+        memset(&cmd, 0, sizeof(cmd));
+        if (!riding) {
+            if (bs->launch_cd[slot] || ft->grounded || ft->busy || ft->state_owns_pos || !ft->gobj ||
+                cannon_riding_other(st, index, slot)) continue;
+            float dx = clampf_nan(ft->x, -20000.0f, 20000.0f) - cx, dy = clampf_nan(ft->mid_y, -20000.0f, 20000.0f) - cy;
+            if (dx * dx + dy * dy >= r * r) continue;
+            bs->air_mask |= (uint16_t)(1u << slot); /* caught */
+            bs->hurt_cd[slot] = 0;
+        } else if (ft->busy || ft->damaged || ft->state_owns_pos || !ft->gobj) {
+            bs->air_mask &= (uint16_t)~(1u << slot); /* hit, grabbed or on a ledge: the ride ends here */
+            bs->launch_cd[slot] = SB_CANNON_RECATCH;
+            continue;
+        }
+        uint32_t n = (uint32_t)bs->hurt_cd[slot] + 1u;
+        bs->hurt_cd[slot] = (uint8_t)(n > 255u ? 255u : n);
+        float k = n > hold ? (float)(n - hold) : 0.0f;
+        float px = sx + vx0 * k, py = sy + vy0 * k - 0.5f * g * k * k;
+        float vx = n > hold ? vx0 : 0.0f, vy = n > hold ? vy0 - g * k : 0.0f;
+        if (n == hold + 1u && ops && ops->play_sound) ops->play_sound(ctx, SB_CANNON_SHOT_SFX);
+        cmd.flags = SB_FC_FALL | SB_FC_SHIFT | SB_FC_VEL | SB_FC_FACING; /* no acting inside the barrel */
+        cmd.dx = clampf_nan(px - clampf_nan(ft->x, -20000.0f, 20000.0f), -1000.0f, 1000.0f);
+        cmd.dy = clampf_nan(py - clampf_nan(ft->y, -20000.0f, 20000.0f), -1000.0f, 1000.0f);
+        cmd.facing = dir;
+        if (n >= hold + flight) { /* the top of the arc: let go, drifting on, double jump back */
+            vx = dir * SB_CANNON_RELEASE_VX;
+            vy = 0.0f;
+            cmd.flags |= SB_FC_JUMPS;
+            cmd.jumps = 1u;
+            bs->air_mask &= (uint16_t)~(1u << slot);
+            bs->launch_cd[slot] = SB_CANNON_RECATCH;
+        }
+        cmd.vx = clampf_nan(vx, -20.0f, 20.0f);
+        cmd.vy = clampf_nan(vy, -20.0f, 20.0f);
+        cmd.scale = 1.0f;
+        if (ops && ops->command_fighter) ops->command_fighter(ctx, ft->gobj, &cmd);
+    }
+}
+
+/* Pendulum Pit's camera: while the ball swings above its pivot less a quarter of its length, the match camera also
+ * frames a point halfway from where it rests to the ball, with its radius + 10 around it (physics.c camHighY,
+ * camBlend, camExt), so loops nudge the camera instead of leaving the screen. */
+static void pend_ball(const SbBehaviourState* bs, float* bx, float* by);
+static float pend_length(const SbBehaviourDesc* d);
+static float pend_radius(const SbBehaviourDesc* d);
+static void pend_camera(const SbBehaviourState* bs, uint32_t idx, const SbHostOps* ops, void* ctx) {
+    if (idx >= SB_MAX_CAMERAS || !ops || !ops->set_camera) return;
+    float px, py, bx, by;
+    sb_pendulum_pivot(&bs->desc, &px, &py);
+    pend_ball(bs, &bx, &by);
+    float L = pend_length(&bs->desc);
+    bool active = by > py - SB_PEND_CAM_HIGH * L;
+    float rx = px, ry = py - L; /* where it rests */
+    ops->set_camera(ctx, (uint8_t)idx, active, rx + (bx - rx) * SB_PEND_CAM_BLEND, ry + (by - ry) * SB_PEND_CAM_BLEND,
+                    pend_radius(&bs->desc) + SB_PEND_CAM_EXT);
+}
+
 static bool shape_struck(const SbBehaviourDesc* d, const SbFighterSnapshot* fighters, uint32_t fighter_count) {
     float c = cosf(d->rot), s = sinf(d->rot);
     float hw = d->w * 0.5f, hh = d->h * 0.5f;
@@ -710,6 +803,11 @@ static void step_bridge(SbStageState* st, SbBridgeState* b, const SbFighterSnaps
         if (ops->set_joint_offset) ops->set_joint_offset(ctx, ps->desc.jobj_idx, ox, oy);
         if (ops->set_joint_rotation)
             ops->set_joint_rotation(ctx, ps->desc.jobj_idx, (b->x[k] + b->x[k + 1]) * 0.5f, (b->y[k] + b->y[k + 1]) * 0.5f, ang);
+        if (ops->set_joint_scale) { /* stretched between its nodes, as the old planks' joint scale */
+            float len = sqrtf(ddx * ddx + ddy * ddy), rlen = sqrtf(rdx * rdx + rdy * rdy);
+            float sc = rlen > 0.01f ? len / rlen : 1.0f;
+            ops->set_joint_scale(ctx, ps->desc.jobj_idx, clampf_nan(sc, 0.25f, 4.0f));
+        }
     }
 }
 
@@ -775,7 +873,7 @@ static void wear_from_fighters(SbStageState* st, const SbFighterSnapshot* fighte
         for (uint16_t i = 0; i < st->behav_count; i++) {
             SbBehaviourState* bs = &st->behaviours[i];
             if (bs->desc.kind != SB_BH_CRUMBLE || !crumble_worn(&bs->desc) || bs->phase == SB_PHASE_FALLING ||
-                bs->phase == SB_PHASE_GONE) continue;
+                bs->phase == SB_PHASE_GONE || bs->phase == SB_PHASE_GROWING) continue;
             float cx, hw, top;
             wear_top(&bs->desc, &cx, &hw, &top);
             if (!(fy < top + SB_WEAR_STAND_TOL && fy > top - SB_WEAR_HANG_DEPTH)) continue;
@@ -789,7 +887,8 @@ static void wear_from_fighters(SbStageState* st, const SbFighterSnapshot* fighte
         if (bs->desc.kind != SB_BH_CRUMBLE || !crumble_worn(&bs->desc)) continue;
         for (uint32_t k = 0; k < SB_PEND_SLOTS; k++) if (bs->hit_cd[k]) bs->hit_cd[k]--;
         float per = clampf_nan(bs->desc.param_b, 0.0f, SB_WEAR_METEOR_MAX);
-        if (per <= 0.0f || bs->phase == SB_PHASE_FALLING || bs->phase == SB_PHASE_GONE) continue;
+        if (per <= 0.0f || bs->phase == SB_PHASE_FALLING || bs->phase == SB_PHASE_GONE || bs->phase == SB_PHASE_GROWING)
+            continue;
         float cx, hw, top;
         wear_top(&bs->desc, &cx, &hw, &top);
         for (uint32_t f = 0; f < fighter_count; f++) {
@@ -833,15 +932,44 @@ static void wear_offset(SbBehaviourState* bs, float dx, float dy, const SbHostOp
     if (bs->desc.jobj_idx != SB_NO_INDEX && ops && ops->set_joint_offset) ops->set_joint_offset(ctx, bs->desc.jobj_idx, dx, dy);
 }
 
-/* One worn crumble's frame; stood: fighters standing on it this frame (each wears it a point). */
+static void wear_set_counter(SbBehaviourState* bs, uint16_t tenths, const SbHostOps* ops, void* ctx) {
+    if (bs->counter == tenths) return;
+    bs->counter = tenths;
+    if (ops && ops->set_counter && bs->desc.jobj_idx != SB_NO_INDEX) ops->set_counter(ctx, bs->desc.jobj_idx, tenths);
+}
+
+static void wear_turn(SbBehaviourState* bs, float theta, const SbHostOps* ops, void* ctx) {
+    if (bs->desc.jobj_idx == SB_NO_INDEX || !ops || !ops->set_joint_rotation) return;
+    ops->set_joint_rotation(ctx, bs->desc.jobj_idx, clampf_nan(bs->desc.x, -20000.0f, 20000.0f),
+                            clampf_nan(bs->desc.y, -20000.0f, 20000.0f) + bs->fall_y, theta);
+}
+
+static void wear_scale(SbBehaviourState* bs, float sx, const SbHostOps* ops, void* ctx) {
+    if (bs->desc.jobj_idx != SB_NO_INDEX && ops && ops->set_joint_scale) ops->set_joint_scale(ctx, bs->desc.jobj_idx, sx);
+}
+
+/* One worn crumble's frame; stood: fighters standing on it this frame (each wears it a point). Crumble Tiles'
+ * tile: it shows the time left under it, cracks, shakes and darkens past half wear, tumbles out of view without
+ * collision, then unfolds back in once its space is clear. */
 static void step_worn_crumble(SbBehaviourState* bs, uint16_t index, uint32_t stood,
                               const SbFighterSnapshot* fighters, uint32_t fighter_count, const SbHostOps* ops, void* ctx) {
     uint16_t wmax = wear_max(&bs->desc);
     uint16_t half = (uint16_t)(wmax / 2u);
     uint16_t regrow = bs->desc.period ? bs->desc.period : SB_REGROW_FRAMES;
     if (bs->age < 0xFFFFu) bs->age++;
-    if (bs->phase > SB_PHASE_FALLING) bs->phase = SB_PHASE_IDLE;
+    if (bs->phase > SB_PHASE_GROWING) bs->phase = SB_PHASE_IDLE;
 
+    if (bs->phase == SB_PHASE_GROWING) {
+        if (++bs->timer >= SB_WEAR_GROW_FRAMES) {
+            bs->phase = SB_PHASE_IDLE;
+            bs->timer = 0;
+            wear_scale(bs, 1.0f, ops, ctx);
+        } else {
+            wear_scale(bs, SB_WEAR_GROW_MIN + (1.0f - SB_WEAR_GROW_MIN) * (float)bs->timer / (float)SB_WEAR_GROW_FRAMES,
+                       ops, ctx);
+        }
+        return; /* nothing wears it while it unfolds, as the old stage */
+    }
     if (bs->phase == SB_PHASE_IDLE || bs->phase == SB_PHASE_SHAKING) {
         wear_add(bs, stood);
         if (bs->timer >= wmax) {
@@ -849,6 +977,7 @@ static void step_worn_crumble(SbBehaviourState* bs, uint16_t index, uint32_t sto
             bs->timer = 0;
             bs->fall_y = 0.0f;
             wear_set_solid(bs, false, ops, ctx);
+            wear_set_counter(bs, 0u, ops, ctx);
             if (ops && ops->play_sound) ops->play_sound(ctx, SB_WEAR_SFX_FALL);
             return; /* it starts falling next frame, as the old stage */
         } else {
@@ -865,6 +994,9 @@ static void step_worn_crumble(SbBehaviourState* bs, uint16_t index, uint32_t sto
             float lvl = 1.0f - (1.0f - SB_WEAR_DARKEST) * ((float)bs->timer / (float)wmax);
             uint32_t c = (uint32_t)(255.0f * lvl);
             wear_set_tint(bs, bs->timer ? (0x01000000u | (c << 16) | (c << 8) | c) : 0u, ops, ctx);
+            /* the time left, in tenths of a second of one fighter standing, rounded up ("2.0" .. "0.1") */
+            uint32_t rem = (uint32_t)(wmax - bs->timer), tenths = rem < 1u ? 1u : (rem * 10u + 59u) / 60u;
+            wear_set_counter(bs, bs->timer ? (uint16_t)(tenths > 99u ? 99u : tenths) : 0u, ops, ctx); /* two digits */
             return;
         }
     }
@@ -873,6 +1005,7 @@ static void step_worn_crumble(SbBehaviourState* bs, uint16_t index, uint32_t sto
         float t = (float)bs->timer;
         bs->fall_y = -0.5f * SB_WEAR_FALL_G * t * (t + 1.0f);
         wear_offset(bs, 0.0f, bs->fall_y, ops, ctx);
+        wear_turn(bs, ((index & 1u) ? SB_WEAR_FALL_SPIN : -SB_WEAR_FALL_SPIN) * t, ops, ctx);
         if (bs->timer >= SB_WEAR_FALL_FRAMES) {
             bs->phase = SB_PHASE_GONE;
             bs->timer = 0;
@@ -880,13 +1013,15 @@ static void step_worn_crumble(SbBehaviourState* bs, uint16_t index, uint32_t sto
         }
         return;
     }
-    /* Gone: back after `regrow` frames, once nobody is in its space. */
+    /* Gone: back after `regrow` frames, once nobody is in its space, unfolding from a sliver. */
     if (bs->timer < regrow) { bs->timer++; return; }
     if (!shape_clear_of_fighters(&bs->desc, fighters, fighter_count)) return;
-    bs->phase = SB_PHASE_IDLE;
+    bs->phase = SB_PHASE_GROWING;
     bs->timer = 0;
     bs->fall_y = 0.0f;
     wear_offset(bs, 0.0f, 0.0f, ops, ctx);
+    wear_turn(bs, 0.0f, ops, ctx);
+    wear_scale(bs, SB_WEAR_GROW_MIN, ops, ctx);
     wear_set_tint(bs, 0u, ops, ctx);
     if (bs->desc.jobj_idx != SB_NO_INDEX && ops && ops->set_joint_hidden) ops->set_joint_hidden(ctx, bs->desc.jobj_idx, false);
     wear_set_solid(bs, true, ops, ctx);
@@ -928,6 +1063,7 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
     /* 2. Ledges and downward hits wear worn crumbles. */
     wear_from_fighters(st, fighters, fighter_count);
 
+    uint32_t cams = 0; /* pendulum cameras handed out */
     /* 3. Crumble & breakable timers, shake/fall offsets, and fighter-safe regrow; pendulums. */
     for (uint16_t i = 0; i < st->behav_count; i++) {
         SbBehaviourState* bs = &st->behaviours[i];
@@ -935,10 +1071,15 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
         uint8_t ty = bs->desc.kind;
         if (ty == SB_BH_PENDULUM) {
             step_pendulum(bs, fighters, fighter_count, ops, ctx);
+            pend_camera(bs, cams++, ops, ctx);
             continue;
         }
         if (ty == SB_BH_SEESAW) {
             step_seesaw(bs, fighters, fighter_count, ops, ctx);
+            continue;
+        }
+        if (ty == SB_BH_CANNON) {
+            step_cannon(st, i, fighters, fighter_count, ops, ctx);
             continue;
         }
         if (ty != SB_BH_CRUMBLE && ty != SB_BH_BREAKABLE) continue;
