@@ -406,6 +406,8 @@ def plan(doc, native=False):
             warn.append(f"shapes[{i}]: behaviour '{bty}' needs stage code, which Melee Unlocked's Source Port does not "
                         f"run; baked as a static shape (pass --native to bake for the native Stage Builder module)")
             bty = "none"
+        if bty == "loop":
+            warn.append(f"shapes[{i}]: a loop moves only in Melee Unlocked's live pool; baked, it stays put")
         outline = world_outline(s)
         solid = s["solidity"]                  # 0 deco, 1 solid, 2 platform, 3 from above, 4 from below, 5 top and bottom
         mat = TEX_MATERIAL[s["texture"]]
@@ -475,6 +477,9 @@ def plan(doc, native=False):
                     meshes.insert(0, _rope_mesh(s, i, pivot))
                 else:
                     anim.update(clockwise=bool(b[1] & stagedoc.BHF_CW))
+                    if b[1] & stagedoc.BHF_EASE:
+                        warn.append(f"shapes[{i}]: a spin's ease-in plays only in Melee Unlocked's live pool; "
+                                        "baked, it turns at full speed from the start")
                     # a shared pivot (offset from the centre in a, b): the joint pair turns about it instead
                     pivot = [s["x"] + b[3], s["y"] + b[4]]
             else:

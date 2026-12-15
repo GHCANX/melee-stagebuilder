@@ -444,8 +444,20 @@ the shape about its own centre by the angle it reached. Each frame:
   set knockback of 40 to 110 by the end's speed, once per 60 frames.
 
 Every value from the stage file or a fighter is clamped and the state lives in the match's heap, so rollback
-restores it. `examples/seesaw.json` is Seesaw: a 180-unit plank over a pit, on a stone fulcrum. The old stage's two
-barrel cannons are not ported yet.
+restores it. `examples/seesaw.json` is Seesaw: a 180-unit plank over a pit, on a stone fulcrum, with a barrel cannon
+low in each corner aimed up at the plank.
+
+### Barrel cannon
+
+A `cannon` shape (`{"type": "cannon", "apex": [x, y], "hold", "flight"}`) is one of Seesaw's barrels (seesaw.c,
+Seesaw.cs), run by `gr_stagebuilder.c` (`step_cannon`). An airborne fighter (not on a ledge, grabbing, grabbed or
+reviving) whose middle (`mid_y`) comes within the shape's half size + 5 of its centre is caught: put in Fall and held
+6 units below the centre with no speed for `hold` frames (default 20), then shot (sound 0x5B) along a fixed arc, the
+same for every character, that tops out at `apex` after `flight` frames (default 40). There it is let go drifting 0.6
+units a frame toward the apex side, with its double jump given back, and can't be caught again for 60 frames. A hit,
+a grab or a ledge ends the ride. The host moves the fighter through `command_fighter` (Fall, a teleport that moves
+its last positions too, its speed, its facing and its jumps). The ride lives in the match state, so rollback restores
+it; two cannons never hold the same fighter.
 
 ### Rope bridge
 
@@ -466,8 +478,19 @@ turned every frame to follow the two nodes at its ends. A bridge has three modes
   returns two fifths of the way in.
 
 Every value is clamped and the state lives in the match's heap, so rollback restores it. `examples/rope_bridge.json`
-is Rope Bridge: ten wooden planks between two cliffs, with a platform over each cliff and one above the middle. The
-old stage's moving cloud platform, its rope rails and its plank stretching are not ported.
+is Rope Bridge: ten wooden planks between two cliffs, with a platform over each cliff and one above the middle, a stone
+anchor post on each cliff edge, and a cloud platform riding Randall's loop in the gap below (a `loop` shape). Each
+plank is stretched between its two nodes (`set_joint_scale`, as the old planks' joint scale) and carries a rope rail
+7.5 above its top with a post at its left end, drawn by the live pool. Not ported: the puff the old stage showed when
+a plank snaps (Yoshi's Island 64's own effect); the snap sound plays instead.
+
+### Loop
+
+A `loop` shape (`{"type": "loop", "width", "height", "period"}`) travels a rectangle from where it is drawn, as Randall
+does: along its top edge by `width` (+ left first, - right first), down by `height`, back along the bottom and up,
+once every `period` frames (0: at 0.5 units a frame). It is a pure function of the match frame
+(`sb_loop_offset`), drawn and collided by the live pool, so rollback needs nothing; a baked loop stays put (the baker
+says so).
 
 ### Spin about a shared pivot
 
@@ -493,8 +516,12 @@ the Sakurai angle, within the hitbox's radius + 6 of the top) with strength 8 or
 `set_tint`); at `wear` it falls (sound 0x56): it stops colliding but is still drawn (`set_solid`, `SbPoolLive.ghost`)
 and drops at 0.35 per frame per frame for 50 frames, then it is gone. It comes back `period` frames later (default 240)
 once no fighter is within 6 units of it. The host reads the ledge from the fighter's state (`ftCo_MS_CliffCatch` and
-the 11 ledge states after it) and facing. Not ported: the tile tumbling as it falls, its unfolding as it regrows, and
-the countdown digits under it. Its state lives in the module's match state, so rollback restores it.
+the 11 ledge states after it) and facing. While it wears, the time left (tenths of a second of one fighter standing,
+"2.0" .. "0.1", at most "9.9") shows in yellow seven-segment digits 7.5 units under it (`set_counter`, drawn by the live
+pool after every shape); it tumbles 0.04 radians a frame as it falls (every other tile the other way,
+`set_joint_rotation`), and when it comes back it unfolds from a tenth of its width over 20 frames (`set_joint_scale`,
+`SbPoolLive.scale_x`), during which nothing wears it. Its state lives in the module's match state, so rollback
+restores it. Baked tiles (not edited in the game) only hide and show.
 
 ### Swing and pendulum
 
@@ -517,7 +544,10 @@ wooden rope from the pivot to the shape.
   module's match state (heap), so rollback restores it. The fighter who owns it shows on it: their costume colour
   tints the shape's pool slots (`SbPoolLive.tint`, the pool's `set_slot_tint`; the rope keeps its own), and their
   stock icon (the HUD's `Stc_scemdls` model from IfAll, jumped to their character and costume) sits on its face.
-  Not ported yet: the camera following it and the home-run bat sound. Binary `.stagedoc` files still load.
+  When it hurts a fighter the home-run bat's smash plays (sound 0x20D). While the ball swings above its pivot less a
+  quarter of its length, a camera subject of its own (`set_camera`; up to four pendulums) frames the point halfway from
+  where it rests to the ball, its radius + 10 around it, so loops nudge the camera instead of leaving the screen
+  (physics.c's camHighY, camBlend and camExt). Binary `.stagedoc` files still load.
 
 ## Verification
 

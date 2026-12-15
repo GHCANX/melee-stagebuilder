@@ -25,6 +25,10 @@
     {"kind": "slab", "solidity": "above", "texture": "wood", "x": 16.5, "y": -9.0, "w": 11.065, "h": 3, "rot": 6.226, "behaviour": {"type": "bridge"}},
     {"kind": "slab", "solidity": "above", "texture": "wood", "x": 27.5, "y": -7.4, "w": 11.18, "h": 3, "rot": 10.305, "behaviour": {"type": "bridge"}},
     {"kind": "slab", "solidity": "above", "texture": "wood", "x": 38.5, "y": -5.0, "w": 11.351, "h": 3, "rot": 14.281, "behaviour": {"type": "bridge"}},
-    {"kind": "slab", "solidity": "above", "texture": "wood", "x": 49.5, "y": -1.8, "w": 11.574, "h": 3, "rot": 18.122, "behaviour": {"type": "bridge"}}
+    {"kind": "slab", "solidity": "above", "texture": "wood", "x": 49.5, "y": -1.8, "w": 11.574, "h": 3, "rot": 18.122, "behaviour": {"type": "bridge"}},
+    {"kind": "circle", "solidity": "deco", "texture": "cloud", "x": 32, "y": -55.5, "w": 20, "h": 11, "z": 2, "behaviour": {"type": "loop", "width": 64, "height": 25, "period": 356}},
+    {"kind": "slab", "solidity": "platform", "texture": "cloud", "x": 32, "y": -51.5, "w": 24, "h": 3, "behaviour": {"type": "loop", "width": 64, "height": 25, "period": 356}},
+    {"kind": "box", "solidity": "deco", "texture": "stone", "x": -53.5, "y": 6, "w": 3.2, "h": 12, "z": 3},
+    {"kind": "box", "solidity": "deco", "texture": "stone", "x": 53.5, "y": 6, "w": 3.2, "h": 12, "z": 3}
   ]
 }

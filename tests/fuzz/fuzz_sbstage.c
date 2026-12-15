@@ -119,10 +119,37 @@ static void hop_conveyor(void* c, void* f, float dx, float dy) {
         abort();
     }
 }
+static void hop_scale(void* c, uint16_t j, float sx) {
+    (void)c; need_finite("scale", 1, &sx);
+    if (!(sx > 0.0f && sx <= 4.0f)) { fprintf(stderr, "scale %f\n", sx); abort(); }
+    int i = shape_of(j);
+    if (s_live && i >= 0) s_live->scale_x[i] = sx;
+}
+static void hop_counter(void* c, uint16_t j, uint16_t v) {
+    (void)c;
+    if (v > 99u) { fprintf(stderr, "counter %u\n", v); abort(); }
+    int i = shape_of(j);
+    if (s_live && i >= 0) s_live->counter[i] = v;
+}
+static void hop_camera(void* c, uint8_t idx, bool active, float x, float y, float ext) {
+    (void)c; (void)active; float v[3] = { x, y, ext }; need_finite("camera", 3, v);
+    if (idx >= SB_MAX_CAMERAS || ext < 0.0f || ext > 1000.0f) { fprintf(stderr, "camera %u %f\n", idx, ext); abort(); }
+}
+static void hop_command(void* c, void* f, const SbFighterCommand* cmd) {
+    (void)c;
+    float v[6] = { cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->facing, cmd->scale };
+    need_finite("command", 6, v);
+    if (!f || cmd->flags > 0x3Fu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
+        fabsf(cmd->vy) > 50.0f || cmd->scale < 0.0f || cmd->scale > 1.0f) {
+        fprintf(stderr, "command %x %f %f %f %f %f\n", cmd->flags, cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->scale);
+        abort();
+    }
+}
 static const SbHostOps k_host = { .apply_conveyor = hop_conveyor, .set_joint_hidden = hop_hidden, .set_joint_offset = hop_offset,
                                   .set_joint_rotation = hop_rot, .attacker_hit = hop_attacker, .shield_hit = hop_shield,
                                   .set_owner = hop_owner, .set_tint = hop_tint, .set_solid = hop_solid,
-                                  .play_sound = hop_sound };
+                                  .play_sound = hop_sound, .set_joint_scale = hop_scale, .set_counter = hop_counter,
+                                  .set_camera = hop_camera, .command_fighter = hop_command };
 
 static const SbLivePoolOps k_ops = { op_slot, op_coll, op_cursor, op_tri, op_tex, op_owner, op_depth,
                                      op_outline, op_ledges, op_oneway, op_tint };
@@ -199,6 +226,10 @@ static const char k_rich[] =
     "   \"behaviour\": {\"type\": \"bridge\"}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": 2, \"y\": 10, \"w\": 11, \"h\": 3,\n"
     "   \"behaviour\": {\"type\": \"bridge\", \"chain\": 1}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"deco\", \"texture\": \"wood\", \"x\": 30, \"y\": 40, \"w\": 22, \"h\": 26,\n"
+    "   \"behaviour\": {\"type\": \"cannon\", \"apex\": [-25, 65], \"hold\": 3, \"flight\": 9}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"cloud\", \"x\": 32, \"y\": -51, \"w\": 24, \"h\": 3,\n"
+    "   \"behaviour\": {\"type\": \"loop\", \"width\": 64, \"height\": -25, \"period\": 7}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"
@@ -382,6 +413,10 @@ int main(int argc, char** argv) {
                 ft[1].facing = (f & 16) ? -1.0f : 1.0f;
                 ft[1].x = ft[1].on_ledge ? 12.0f : 30.0f;
                 ft[1].y = ft[1].on_ledge ? 30.0f : 40.0f;
+                ft[1].mid_y = (f & 64) ? 1e30f : ft[1].y + 8.0f; /* in the cannon's reach, or hostile */
+                ft[1].busy = (f % 17) == 0;
+                ft[1].damaged = (f % 23) == 0;
+                ft[0].mid_y = ft[0].y;
                 sb_step_frame(&st, ft, 2, &k_host, NULL);
                 if (sb_pendulum_contact(&st, (uint8_t)(f % 12), 3, false, f & 1 ? 1.0f : -1.0f, &cap, 1, &hit) &&
                     (hit.damage < 0 || hit.damage > 10000 || hit.angle < 0 || hit.angle >= 361 || hit.kbg < 0 ||

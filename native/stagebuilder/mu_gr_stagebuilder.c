@@ -113,6 +113,7 @@ typedef struct SbRuntimeCtx {
     SbPoolLive   live;             /* crumbled / broken shapes and crumble offsets in playtest */
     HSD_ImageDesc* palette[SB_TEXTURES]; /* the bank textures, from the palette joint (NULL: older bake) */
     CmSubject*   cam_subject;
+    CmSubject*   stage_cam[SB_MAX_CAMERAS]; /* camera subjects the stage moves (a pendulum's ball), made on first use */
     bool         cam_saved;
     StageCameraInfo saved_cam;
     uint8_t      saved_subject_state[SB_MAX_FIGHTERS];
@@ -870,6 +871,94 @@ static void host_play_sound(void* ctx, int32_t sfx) {
     lbAudioAx_800237A8(sfx, 127, 64);
 }
 
+/* Worn crumble unfolding, bridge plank stretching: a shape placed in the editor is drawn narrower or wider
+ * (SbPoolLive.scale_x). Baked shapes keep their width. */
+static void host_set_joint_scale(void* ctx, uint16_t jobj_idx, float sx) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (!SB_ED_IS_SHAPE_KEY(jobj_idx)) return;
+    uint16_t i = (uint16_t)(jobj_idx & 0x7FFFu);
+    if (i >= SB_ED_MAX_SHAPES) return;
+    rc->live.scale_x[i] = (sx == sx && sx > 0.0f && sx <= 4.0f) ? sx : 1.0f;
+}
+
+/* Worn crumble: its countdown, drawn by the pool under a shape placed in the editor (SbPoolLive.counter). */
+static void host_set_counter(void* ctx, uint16_t jobj_idx, uint16_t tenths) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (!SB_ED_IS_SHAPE_KEY(jobj_idx)) return;
+    uint16_t i = (uint16_t)(jobj_idx & 0x7FFFu);
+    if (i < SB_ED_MAX_SHAPES) rc->live.counter[i] = tenths;
+}
+
+/* A stage camera subject (Pendulum Pit's physics.c: Camera_80029020, then its state, position and framing each
+ * frame). Made on first use, in this match's camera pool; while editing the editor's own subject frames the cursor
+ * alone (force_inactive). */
+static void host_set_camera(void* ctx, uint8_t idx, bool active, float x, float y, float ext) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (idx >= SB_MAX_CAMERAS || rc->editor.active) return;
+    if (!(x == x) || !(y == y) || !(ext == ext) || fabsf(x) > 20000.0f || fabsf(y) > 20000.0f) return;
+    if (ext < 0.0f) ext = 0.0f;
+    if (ext > 500.0f) ext = 500.0f;
+    if (!rc->stage_cam[idx]) {
+        if (!active) return;
+        rc->stage_cam[idx] = Camera_80029020();
+        if (!rc->stage_cam[idx]) return;
+    }
+    CmSubject* cs = rc->stage_cam[idx];
+    cs->state = active ? CmSubjectState_Active : CmSubjectState_Inactive;
+    cs->pos.x = x;
+    cs->pos.y = y;
+    cs->pos.z = 0.0f;
+    cs->bone_pos = cs->pos;
+    cs->target_ext.h.x = -ext;
+    cs->target_ext.h.y = ext;
+    cs->target_ext.v.x = ext;
+    cs->target_ext.v.y = -ext;
+    cs->target_ext.v.z = 0.0f;
+}
+
+/* What a stage does to a fighter (SbFighterCommand): Fall, a teleport (every last position moves with it, as the old
+ * stages' shiftFighter), its own speed, facing, jumps given back, and quicksand's slowing. */
+static void host_command_fighter(void* ctx, void* fighter_gobj, const SbFighterCommand* cmd) {
+    (void)ctx;
+    HSD_GObj* fg = (HSD_GObj*)fighter_gobj;
+    if (!fg || !cmd) return;
+    Fighter* fp = GET_FIGHTER(fg);
+    if (!fp) return;
+    uint32_t f = cmd->flags;
+    if ((f & SB_FC_FALL) && fp->motion_id != ftCo_MS_Fall) ftCo_Fall_Enter(fg);
+    if (f & SB_FC_SHIFT) {
+        float dx = cmd->dx, dy = cmd->dy;
+        if (dx == dx && dy == dy && fabsf(dx) <= 1000.0f && fabsf(dy) <= 1000.0f) {
+            fp->cur_pos.x += dx;
+            fp->cur_pos.y += dy;
+            fp->prev_pos.x += dx;
+            fp->prev_pos.y += dy;
+            fp->coll_data.cur_pos = fp->cur_pos;
+            fp->coll_data.prev_pos = fp->cur_pos;
+            fp->coll_data.last_pos = fp->cur_pos;
+        }
+    }
+    if (f & SB_FC_VEL) {
+        float vx = cmd->vx == cmd->vx ? cmd->vx : 0.0f, vy = cmd->vy == cmd->vy ? cmd->vy : 0.0f;
+        vx = vx < -20.0f ? -20.0f : vx > 20.0f ? 20.0f : vx;
+        vy = vy < -20.0f ? -20.0f : vy > 20.0f ? 20.0f : vy;
+        if (fp->ground_or_air == GA_Ground) fp->gr_vel = vx;
+        fp->self_vel.x = vx;
+        fp->self_vel.y = vy;
+        fp->x8c_kb_vel.x = fp->x8c_kb_vel.y = 0.0f;
+        fp->xF0_ground_kb_vel = 0.0f;
+    }
+    if (f & SB_FC_FACING) fp->facing_dir = cmd->facing < 0.0f ? -1.0f : 1.0f;
+    if ((f & SB_FC_JUMPS) && fp->x1968_jumpsUsed > cmd->jumps) fp->x1968_jumpsUsed = cmd->jumps;
+    if (f & SB_FC_SLOW) {
+        float k = cmd->scale == cmd->scale ? cmd->scale : 1.0f;
+        k = k < 0.0f ? 0.0f : k > 1.0f ? 1.0f : k;
+        fp->self_vel.x *= k;
+        if (fp->self_vel.y > 0.0f) fp->self_vel.y *= k;
+        fp->gr_vel *= k;
+    }
+}
+
 static const SbHostOps k_host_ops = {
     .set_group_enabled = host_set_group_enabled,
     .set_joint_hidden  = host_set_joint_hidden,
@@ -887,6 +976,10 @@ static const SbHostOps k_host_ops = {
     .set_tint          = host_set_tint,
     .set_solid         = host_set_solid,
     .play_sound        = host_play_sound,
+    .set_joint_scale   = host_set_joint_scale,
+    .set_counter       = host_set_counter,
+    .set_camera        = host_set_camera,
+    .command_fighter   = host_command_fighter,
 };
 
 /* ---- Pendulum hits on fighters: the game's per-fighter stage hazard check (ftCo_800C07F8, device type 1, the
@@ -925,6 +1018,7 @@ static bool sb_pend_hurt(SbRuntimeCtx* rc, Fighter* fp, uint8_t slot, bool any, 
         n++;
     }
     if (!sb_pendulum_contact(&rc->state, slot, fp->player_idx, fp->x221B_b0, fp->facing_dir, caps, n, hit)) return false;
+    lbAudioAx_800237A8(SB_PEND_HIT_SFX, 127, 64); /* Pendulum Pit's home-run bat smash */
     return true;
 }
 
@@ -1569,6 +1663,17 @@ static void sb_proc(HSD_GObj* gobj) {
         sn->weight = fp->co_attrs.weight;         /* seesaws: weight x distance tips them */
         sn->vel_y = fp->self_vel.y;               /* and the speed a fighter lands with */
         sn->idle = fp->motion_id == ftCo_MS_Wait; /* standing still slides downhill */
+        sn->vel_x = sn->grounded ? fp->gr_vel : fp->self_vel.x;
+        sn->mid_y = fp->cur_pos.y + fp->coll_data.ecb.top.y * 0.5f; /* the ECB's top is relative to its feet */
+        sn->damaged = fp->motion_id >= ftCo_MS_DamageHi1 && fp->motion_id <= ftCo_MS_DamageFlyRoll;
+        /* dead or reviving, on a ledge, grabbing or grabbed (the old stages' stateOwnsPosition) */
+        sn->busy = fp->motion_id <= ftCo_MS_RebirthWait || sn->on_ledge || fp->victim_gobj || fp->x1A5C;
+        sn->jumps_used = fp->x1968_jumpsUsed;
+        sn->jumps_max = (uint8_t)(fp->co_attrs.max_jumps > 0 && fp->co_attrs.max_jumps < 255 ? fp->co_attrs.max_jumps : 2);
+        sn->pressed = (uint32_t)fp->input.pressed_buttons;
+        sn->stick_x = fp->input.lstick[0].x;
+        sn->stick_y = fp->input.lstick[0].y;
+        sn->percent = fp->dmg.x1830_percent;
         sn->shield = fp->x221B_b0 && fp->shield_hit.bone;
         sn->shield_x = sn->shield_y = sn->shield_r = 0.0f;
         if (sn->shield) {

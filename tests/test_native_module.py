@@ -29,6 +29,7 @@ SB_BH_SWING = 7
 SB_BH_PENDULUM = 8
 SB_BH_SEESAW = 9
 SB_BH_BRIDGE = 10
+SB_BH_CANNON = 11
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -108,7 +109,23 @@ class SbFighterSnapshot(ctypes.Structure):
         ("weight", ctypes.c_float),
         ("vel_y", ctypes.c_float),
         ("idle", ctypes.c_bool),
+        ("vel_x", ctypes.c_float),
+        ("mid_y", ctypes.c_float),
+        ("damaged", ctypes.c_bool),
+        ("busy", ctypes.c_bool),
+        ("jumps_used", ctypes.c_uint8),
+        ("jumps_max", ctypes.c_uint8),
+        ("pressed", ctypes.c_uint32),
+        ("stick_x", ctypes.c_float),
+        ("stick_y", ctypes.c_float),
+        ("percent", ctypes.c_float),
     ]
+
+
+class SbFighterCommand(ctypes.Structure):
+    _fields_ = [("flags", ctypes.c_uint32), ("dx", ctypes.c_float), ("dy", ctypes.c_float), ("vx", ctypes.c_float),
+                ("vy", ctypes.c_float), ("facing", ctypes.c_float), ("scale", ctypes.c_float), ("jumps", ctypes.c_uint8),
+                ("pad", ctypes.c_uint8 * 3)]
 
 
 class SbHurtCapsule(ctypes.Structure):
@@ -144,6 +161,11 @@ class SbHostOps(ctypes.Structure):
         ("set_tint", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint32)),
         ("set_solid", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_bool)),
         ("play_sound", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int32)),
+        ("set_joint_scale", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_float)),
+        ("set_counter", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16)),
+        ("set_camera", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_bool, ctypes.c_float, ctypes.c_float,
+                                        ctypes.c_float)),
+        ("command_fighter", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(SbFighterCommand))),
     ]
 
 
@@ -192,7 +214,8 @@ class SbLivePoolOps(ctypes.Structure):
 class SbPoolLive(ctypes.Structure):
     _fields_ = [("frame", ctypes.c_uint32), ("hidden", ctypes.c_uint64), ("offset", (ctypes.c_float * 2) * 64),
                 ("outlines", ctypes.c_uint8), ("outline_verts", ctypes.c_uint8), ("angle", ctypes.c_float * 64),
-                ("tint", ctypes.c_uint32 * 64), ("ghost", ctypes.c_uint64)]
+                ("tint", ctypes.c_uint32 * 64), ("ghost", ctypes.c_uint64), ("scale_x", ctypes.c_float * 64),
+                ("counter", ctypes.c_uint16 * 64)]
 
 
 ED_BUF_SIZE = 1024 * 1024  # generously sized for SbEditor (includes 16-deep undo/redo stacks)
@@ -2042,6 +2065,210 @@ class NativeModuleTests(unittest.TestCase):
         self._step(state, [empty], ops)
         self.assertTrue(all(abs(dx) < 1e-3 and abs(dy) < 1e-3 for dx, dy in offs().values()), offs())
 
+    def _cannon_run(self, entries, script):
+        """Steps a cannon table; script(frame) gives the fighter snapshots; returns the commands and sounds per frame."""
+        state = ctypes.create_string_buffer(16384)
+        blob = pack_sbb2("Seesaw", entries, [], title_card=False)
+        self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), len(entries))
+        log = []
+        frame = [0]
+
+        def command(_c, g, cmd):
+            c = cmd.contents
+            log.append((frame[0], g, c.flags, round(c.dx, 3), round(c.dy, 3), round(c.vx, 3), round(c.vy, 3),
+                        c.facing, c.jumps))
+
+        ops = SbHostOps(play_sound=SbHostOps._fields_[15][1](lambda _c, sfx: log.append((frame[0], "sound", sfx))),
+                        command_fighter=SbHostOps._fields_[19][1](command))
+        for f in range(1, 400):
+            frame[0] = f
+            fts = script(f)
+            if fts is None:
+                break
+            arr = (SbFighterSnapshot * len(fts))(*fts)
+            self.lib.sb_step_frame(state, arr, len(fts), ctypes.byref(ops), None)
+        return log
+
+    def test_barrel_cannon_physics(self):
+        """Seesaw's barrel cannon: an airborne fighter whose middle comes near it is caught (Fall), held 6 below its
+        centre for `hold` frames with no speed, shot (one sound) on a fixed arc that reaches the apex after `flight`
+        frames, then let go drifting toward the apex side with its double jump back; it can't be caught again for 60
+        frames. Grounded or busy fighters aren't caught, and a hit ends a ride."""
+        FC_FALL, FC_SHIFT, FC_VEL, FC_FACING, FC_JUMPS = 1, 2, 4, 8, 16
+        cannon = (SB_BH_CANNON, 0, 0xFFFF, 0xFFFF, 20 | 40 << 8, -165.0, -75.0, 22.0, 26.0, 0.0, 140.0, 140.0)
+        pos = {"x": -165.0, "y": -80.0}
+
+        def fighter(**kw):
+            base = dict(gobj=7, x=pos["x"], y=pos["y"], mid_y=pos["y"] + 8.0, grounded=False, floor_group=-1, slot=0,
+                        port=0, facing=1.0)
+            base.update(kw)
+            return SbFighterSnapshot(**base)
+
+        def follow(f):
+            return [fighter()]
+
+        log = self._cannon_run([cannon], follow)
+        cmds = [e for e in log if e[1] == 7]
+        first = cmds[0]
+        self.assertEqual(first[0], 1)
+        self.assertEqual(first[2] & (FC_FALL | FC_SHIFT | FC_VEL | FC_FACING), FC_FALL | FC_SHIFT | FC_VEL | FC_FACING)
+        self.assertEqual((first[3], first[4]), (0.0, -1.0))  # to 6 below the centre (its feet were at -80)
+        self.assertEqual((first[5], first[6]), (0.0, 0.0))
+        self.assertEqual([e for e in log if e[1] == "sound" and e[0] <= 60], [(21, "sound", 0x5B)])  # after 20 held
+        # the arc: from (-165, -81), apex (-25, 65) 40 frames later
+        sx, sy, tx, ty, F = -165.0, -81.0, -25.0, 65.0, 40.0
+        vx0, g = (tx - sx) / F, 2 * (ty - sy) / F ** 2
+        vy0 = g * F
+        for c in cmds:
+            x, y = -165.0 + c[3], -80.0 + c[4]  # where it is sent (the snapshot stays put)
+            n = c[0]
+            k = max(0, n - 20)
+            self.assertAlmostEqual(x, sx + vx0 * k, places=2)
+            self.assertAlmostEqual(y, sy + vy0 * k - 0.5 * g * k * k, places=2)
+            if n == 60:
+                break
+        last = [c for c in cmds if c[0] == 60][0]
+        self.assertTrue(last[2] & FC_JUMPS)
+        self.assertEqual(last[8], 1)
+        self.assertEqual((last[5], last[6]), (0.6, 0.0))  # let go, drifting right (toward the apex)
+        self.assertAlmostEqual(x, tx, places=2)
+        self.assertAlmostEqual(y, ty, places=2)
+        self.assertFalse([c for c in cmds if 60 < c[0] < 120])  # not caught again for 60 frames (it never moved)
+        self.assertTrue([c for c in cmds if c[0] == 120])
+
+        log = self._cannon_run([cannon], lambda f: [fighter(grounded=True)] if f < 5 else None)
+        self.assertFalse(log)  # grounded: not caught
+        log = self._cannon_run([cannon], lambda f: [fighter(busy=True)] if f < 5 else None)
+        self.assertFalse(log)  # on a ledge, grabbed, reviving: not caught
+        log = self._cannon_run([cannon], lambda f: [fighter(damaged=f >= 10)] if f < 30 else None)
+        self.assertEqual(max(e[0] for e in log), 9)  # hit: the ride ends
+        far = self._cannon_run([cannon], lambda f: [fighter(x=-120.0)] if f < 5 else None)
+        self.assertFalse(far)  # out of reach (its half size 13 + 5)
+
+    def test_barrel_cannon_hostile_values_and_editor(self):
+        """Hostile cannon values stay finite and in range, two cannons never hold one fighter, and a cannon saves and
+        loads its apex (world units), hold and flight, is in the SBB2 table, and round-trips through stagedoc."""
+        for a, b, per in ((float("nan"), 1e38, 0xFFFF), (-1e30, float("inf"), 0), (0.0, -500.0, 1)):
+            cannon = (SB_BH_CANNON, 0xFF, 0x8000, 0x8000, per, float("nan"), 1e38, 1e30, -5.0, 0.0, a, b)
+            log = self._cannon_run([cannon, cannon], lambda f: [SbFighterSnapshot(
+                gobj=1, x=float("nan") if f & 1 else 0.0, y=1e38, mid_y=0.0, slot=200, port=9)] if f < 200 else None)
+            for e in log:
+                if e[1] == 1:
+                    self.assertTrue(all(math.isfinite(v) for v in e[3:8]))
+        two = [(SB_BH_CANNON, 0, 0xFFFF, 0xFFFF, 0, 0.0, 0.0, 20.0, 20.0, 0.0, 0.0, 100.0)] * 2
+        log = self._cannon_run(two, lambda f: [SbFighterSnapshot(gobj=3, x=0.0, y=-2.0, mid_y=0.0, slot=1)]
+                               if f < 3 else None)
+        self.assertEqual(len([e for e in log if e[0] == 1 and e[1] == 3]), 1)
+
+        doc = {"name": "Barrels", "shapes": [
+            {"kind": "box", "solidity": "deco", "texture": "wood", "x": -165, "y": -75, "w": 22, "h": 26,
+             "behaviour": {"type": "cannon", "apex": [-25, 65], "hold": 20, "flight": 40}},
+            {"kind": "box", "solidity": "deco", "texture": "wood", "x": 165, "y": -75, "w": 22, "h": 26,
+             "behaviour": {"type": "cannon", "apex": [25, 65]}},
+        ]}
+        path = os.path.join(self.tmp, "barrels.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "barrels_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual([s.get("behaviour") for s in saved["shapes"]],
+                         [{"type": "cannon", "apex": [-25.0, 65.0], "hold": 20, "flight": 40},
+                          {"type": "cannon", "apex": [25.0, 65.0]}])
+        sbb = ctypes.create_string_buffer(4096)
+        self.assertGreater(self.lib.sb_editor_build_sbb2(ed, sbb, 4096), 0)
+        self.assertEqual(struct.unpack_from(">H", sbb.raw, 6)[0], 2)
+        kind, per = struct.unpack_from(">BxxxxxH", sbb.raw, 36)
+        self.assertEqual((kind, per), (SB_BH_CANNON, 20 | 40 << 8))
+        self.assertEqual(stagedoc.unpack(stagedoc.pack(saved))["shapes"][0]["behaviour"],
+                         {"type": "cannon", "apex": [-25.0, 65.0], "hold": 20, "flight": 40})
+        with self.assertRaises(stagedoc.DocError):
+            stagedoc.pack({"name": "x", "shapes": [dict(doc["shapes"][0], behaviour={"type": "cannon"})]})
+        with self.assertRaises(stagedoc.DocError):
+            stagedoc.pack({"name": "x", "shapes": [dict(doc["shapes"][0], behaviour={"type": "cannon", "apex": [0, 0],
+                                                                                      "hold": 500})]})
+
+    def test_rope_bridge_planks_stretch(self):
+        """Each plank is stretched between its two nodes (scale = their distance over the drawn one): 1 at rest, and a
+        weighted dip pulls the planks next to it longer."""
+        events = []
+        ops = self._bridge_ops(events)
+        ops.set_joint_scale = SbHostOps._fields_[16][1](lambda _c, j, sx: events.append(("scale", j, sx)))
+        state = self._bridge()
+        empty = SbFighterSnapshot(gobj=9, x=0.0, y=300.0, grounded=False, slot=10, port=5)
+        self._step(state, [empty], ops)
+        sc = {e[1]: e[2] for e in events if e[0] == "scale"}
+        self.assertEqual(len(sc), 10)
+        self.assertTrue(all(abs(v - 1.0) < 1e-4 for v in sc.values()))
+        stand = SbFighterSnapshot(gobj=1, x=0.0, y=-10.0, grounded=True, floor_group=0x8005, slot=0, port=0, weight=100.0)
+        events.clear()
+        for _ in range(40):
+            self._step(state, [stand], ops)
+        sc = {e[1]: e[2] for e in events if e[0] == "scale"}
+        self.assertGreater(max(sc.values()), 1.0001)
+        self.assertTrue(all(0.25 <= v <= 4.0 for v in sc.values()))
+
+    def test_loop_travels_randalls_path(self):
+        """A loop shape travels a rectangle from where it is drawn (along the top by width, + left first, down by
+        height, back and up) once a period (0: at 0.5 units a frame); it saves, loads, packs and is never in the SBB2
+        table (the live pool moves it)."""
+        doc = {"name": "Cloud", "shapes": [
+            {"kind": "slab", "solidity": "platform", "texture": "cloud", "x": 32, "y": -51.5, "w": 24, "h": 3,
+             "behaviour": {"type": "loop", "width": 64, "height": 25, "period": 356}},
+            {"kind": "slab", "solidity": "platform", "texture": "cloud", "x": 0, "y": 0, "w": 24, "h": 3,
+             "behaviour": {"type": "loop", "width": -10, "height": 10}},
+        ]}
+        path = os.path.join(self.tmp, "cloud.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "cloud_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["shapes"][0]["behaviour"], {"type": "loop", "period": 356, "width": 64.0, "height": 25.0})
+        self.assertEqual(saved["shapes"][1]["behaviour"], {"type": "loop", "width": -10.0, "height": 10.0})
+        sbb = ctypes.create_string_buffer(4096)
+        self.assertEqual(self.lib.sb_editor_build_sbb2(ed, sbb, 4096), 36)  # header only
+        self.assertEqual(stagedoc.unpack(stagedoc.pack(saved))["shapes"][0]["behaviour"],
+                         {"type": "loop", "period": 356, "width": 64.0, "height": 25.0})
+
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        boxes, owners = {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, w, h, r, v))),
+            SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda *a: None),
+            SbLivePoolOps._fields_[4][1](lambda *a: None),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+        )
+        live = SbPoolLive()
+
+        def at(frame, shape=0):
+            boxes.clear(); owners.clear()
+            live.frame = frame
+            nt = ctypes.c_uint16(0)
+            nb = self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+            b = [boxes[i] for i in range(nb) if owners.get(i) == shape][0]
+            return round(b[0], 2), round(b[1], 2)
+
+        self.assertEqual(at(0), (32.0, -51.5))
+        self.assertEqual(at(64), (0.0, -51.5))       # half the top edge at 0.5 a frame: 356 frames for 178 units
+        self.assertEqual(at(128), (-32.0, -51.5))    # the top left corner
+        self.assertEqual(at(153), (-32.0, -64.0))    # halfway down the left
+        self.assertEqual(at(178 + 64), (0.0, -76.5))  # along the bottom, going right
+        self.assertEqual(at(356 - 25), (32.0, -64.0))  # up the right side
+        self.assertEqual(at(356), (32.0, -51.5))
+        self.assertEqual(at(20, 1), (10.0, 0.0))     # width -10: right first, at 0.5 a frame (40 frames a loop)
+
     def test_rope_bridge_in_the_editor(self):
         """Bridge planks load and save their chain, are in the SBB2 table, and the live pool moves each one by its
         offset and turns it about its centre."""
@@ -2230,6 +2457,149 @@ class NativeModuleTests(unittest.TestCase):
         self.assertIn(("solid", key, True), events)
         self.assertIn(("tint", key, 0), events)
         self.assertEqual([e for e in events if e[0] == "off"][-1][2:], (0.0, 0.0))
+
+    def test_worn_crumble_tumbles_unfolds_and_counts_down(self):
+        """A worn crumble shows the time left under it (tenths of a second of standing, rounded up, sent when it
+        changes), tumbles as it falls (every other tile the other way), and unfolds from a tenth of its width over 20
+        frames when it comes back, during which nothing wears it."""
+        key = 0x8000
+        state = ctypes.create_string_buffer(16384)
+        other = (SB_BH_CRUMBLE, 0, 0x8001, 0x8001, 480, 200.0, -3.0, 24.0, 6.0, 0.0, 120.0, 3.0)
+        blob = pack_sbb2("Crumble Tiles", [self.WORN_TILE, other], [], title_card=False)
+        self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), 2)
+        events = []
+        ops = self._wear_ops(events)
+        ops.set_joint_rotation = SbHostOps._fields_[9][1](lambda _c, j, px, py, th: events.append(("rot", j, px, py, th)))
+        ops.set_joint_scale = SbHostOps._fields_[16][1](lambda _c, j, sx: events.append(("scale", j, sx)))
+        ops.set_counter = SbHostOps._fields_[17][1](lambda _c, j, v: events.append(("count", j, v)))
+        on = SbFighterSnapshot(gobj=1, x=-84.0, y=0.0, grounded=True, floor_group=key, slot=0, port=0)
+        on2 = SbFighterSnapshot(gobj=2, x=200.0, y=0.0, grounded=True, floor_group=0x8001, slot=2, port=1)
+        away = SbFighterSnapshot(gobj=1, x=500.0, y=0.0, grounded=True, floor_group=-1, slot=0, port=0)
+
+        def step(fts, n=1):
+            arr = (SbFighterSnapshot * len(fts))(*fts)
+            for _ in range(n):
+                self.lib.sb_step_frame(state, arr, len(fts), ctypes.byref(ops), None)
+
+        step([on])
+        self.assertEqual([e for e in events if e[0] == "count"], [("count", key, 20)])  # 119 frames left: "2.0"
+        step([on], 4)
+        self.assertEqual([e for e in events if e[0] == "count"], [("count", key, 20)])  # 115 left: still 2.0, not resent
+        step([on])
+        self.assertEqual([e for e in events if e[0] == "count"][-1], ("count", key, 19))  # 114 left: 1.9
+        step([on], 54)  # 60 worn, 60 left
+        self.assertEqual([e for e in events if e[0] == "count"][-1], ("count", key, 10))
+        step([on], 59)  # 1 left
+        self.assertEqual([e for e in events if e[0] == "count"][-1], ("count", key, 1))
+        events.clear()
+        step([on, on2])  # the first falls: its countdown goes; the second starts its own
+        self.assertIn(("count", key, 0), events)
+        self.assertIn(("count", 0x8001, 20), events)
+        events.clear()
+        step([away], 10)
+        rots = [e for e in events if e[0] == "rot" and e[1] == key]
+        self.assertEqual(len(rots), 10)
+        self.assertAlmostEqual(rots[0][4], -0.04, places=5)   # tile 0 turns clockwise, 0.04 a frame
+        self.assertAlmostEqual(rots[-1][4], -0.40, places=5)
+        self.assertAlmostEqual(rots[-1][2], -84.0, places=4)  # about its centre as it falls
+        self.assertLess(rots[-1][3], -3.0 - 10.0)
+        step([away], 40 + 480)
+        events.clear()
+        step([away])  # back: a sliver, solid, upright
+        self.assertIn(("hide", key, False), events)
+        self.assertIn(("solid", key, True), events)
+        self.assertIn(("rot", key, -84.0, -3.0, 0.0),
+                      [(e[0], e[1], round(e[2], 3), round(e[3], 3), e[4]) for e in events if e[0] == "rot"])
+        self.assertEqual([e for e in events if e[0] == "scale" and e[1] == key], [("scale", key, ctypes.c_float(0.1).value)])
+        events.clear()
+        step([on], 19)  # unfolding: wider every frame, and standing on it doesn't wear it
+        sc = [e[2] for e in events if e[0] == "scale" and e[1] == key]
+        self.assertEqual(len(sc), 19)
+        self.assertTrue(all(b > a for a, b in zip(sc, sc[1:])))
+        self.assertFalse([e for e in events if e[0] == "count" and e[1] == key])
+        step([on])
+        self.assertEqual([e for e in events if e[0] == "scale" and e[1] == key][-1], ("scale", key, 1.0))
+        step([on])
+        self.assertEqual([e for e in events if e[0] == "count" and e[1] == key][-1], ("count", key, 20))  # wearing again
+
+    def test_pool_draws_countdowns_scales_and_rails(self):
+        """In playtest the live pool narrows or stretches a shape by its scale_x about its centre, draws a worn crumble's
+        countdown in yellow under it (seven segments a digit and a point), and draws a bridge plank's rope rail and
+        post (drawn only, turned with the plank)."""
+        doc = {"name": "Pool", "shapes": [
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": 0, "y": 0, "w": 24, "h": 6,
+             "behaviour": {"type": "crumble", "wear": 120}},
+            {"kind": "slab", "solidity": "above", "texture": "wood", "x": 60, "y": 0, "w": 11, "h": 3,
+             "behaviour": {"type": "bridge"}},
+        ]}
+        path = os.path.join(self.tmp, "pooldeco.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        boxes, owners, tris, tints, texes = {}, {}, {}, {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, w, h, r, v))),
+            SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda c, i, x, y, sx, sy, r, v: tris.__setitem__(i, (x, y, sx, sy, r, v))),
+            SbLivePoolOps._fields_[4][1](lambda c, tri, i, t: texes.__setitem__((tri, i), t)),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+        )
+        ops.set_slot_tint = SbLivePoolOps._fields_[10][1](lambda c, tri, i, rgb: tints.__setitem__((tri, i), rgb))
+        live = SbPoolLive()
+
+        def sync():
+            for d in (boxes, owners, tris, tints, texes):
+                d.clear()
+            nt = ctypes.c_uint16(0)
+            nb = self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+            return nb, nt.value
+
+        self.lib.sb_editor_set_active(ed, False) if hasattr(self.lib, "sb_editor_set_active") else None
+        nb, nt_plain = sync()
+        tile = [boxes[i] for i in range(nb) if owners.get(i) == 0]
+        self.assertAlmostEqual(tile[0][2], 24.0, places=4)
+        self.assertEqual(nt_plain, 4)  # the plank's rail and post: two rectangles of two right triangles
+        live.scale_x[0] = 0.5
+        live.counter[0] = 20  # "2.0"
+        nb, nt = sync()
+        tile = [boxes[i] for i in range(nb) if owners.get(i) == 0]
+        self.assertAlmostEqual(tile[0][2], 12.0, places=4)
+        yellow = [i for (tri, i), rgb in tints.items() if tri and rgb == 0x01FFE66E and tris[i][5]]
+        self.assertEqual(len(yellow), 2 * (5 + 6 + 1))  # "2" five segments, "0" six, the point: two each
+        self.assertTrue(all(tris[i][1] < -3.0 for i in yellow))  # under the tile
+        live.counter[0] = 0
+        live.scale_x[0] = 0.0  # 0: as drawn
+        live.angle[1] = 0.5
+        nb, nt = sync()
+        self.assertEqual(nt, nt_plain)
+        tile = [boxes[i] for i in range(nb) if owners.get(i) == 0]
+        self.assertAlmostEqual(tile[0][2], 24.0, places=4)
+
+    def test_pendulum_camera_follows_a_high_ball(self):
+        """Pendulum Pit's camera: each pendulum (up to four) has a camera subject, framing a point halfway from where the
+        ball rests to the ball, its radius + 10 around it, while the ball is above its pivot less a quarter length."""
+        state = ctypes.create_string_buffer(16384)
+        blob = pack_sbb2("Pendulum Pit", [(SB_BH_PENDULUM, 0, 0x8000, 0x8000, 0, 0.0, 38.0, 20.4, 20.4, 0.0, 0.0, 58.0),
+                                          (SB_BH_PENDULUM, 0, 0x8001, 0x8001, 0, 80.0, 38.0, 20.4, 20.4, 0.0, 170.0, 58.0)],
+                         [], title_card=False)
+        self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), 2)
+        cams = {}
+        ops = SbHostOps(set_camera=SbHostOps._fields_[18][1](
+            lambda _c, i, act, x, y, ext: cams.__setitem__(i, (bool(act), round(x, 2), round(y, 2), round(ext, 2)))))
+        self.lib.sb_step_frame(state, None, 0, ctypes.byref(ops), None)
+        self.assertEqual(sorted(cams), [0, 1])
+        self.assertEqual(cams[0], (False, 0.0, 38.0, 20.2))  # at rest: not framed
+        act, x, y, ext = cams[1]  # started near the top: framed, halfway from its rest point (80, 38) to the ball
+        self.assertTrue(act)
+        bx, by = 80 + 58 * math.sin(math.radians(170)), 96 - 58 * math.cos(math.radians(170))
+        self.assertAlmostEqual(x, round(80 + (bx - 80) * 0.5, 2), delta=0.5)
+        self.assertAlmostEqual(y, round(38 + (by - 38) * 0.5, 2), delta=0.5)
 
     def test_worn_crumble_ledges_and_hits(self):
         """Two fighters on a worn crumble wear it twice as fast; hanging on its ledge facing it wears it (facing away,
@@ -2493,6 +2863,59 @@ class NativeModuleTests(unittest.TestCase):
         slots = [(i, boxes[i]) for i in boxes]
         self.assertAlmostEqual(of(0, slots)[0][0], 0.0, places=3)
         self.assertAlmostEqual(of(0, slots)[0][1], 70.0, places=3)
+
+    def test_spin_eases_in(self):
+        """"ease" saves and loads, and an eased spin stays still for 60 frames, speeds up evenly over 240 (as Barrel
+        Roll), then turns at its full speed, a quarter turn per quarter period."""
+        doc = {"name": "Ease", "shapes": [
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": 0, "y": 0, "w": 100, "h": 8,
+             "behaviour": {"type": "spin", "period": 400, "ease": True}},
+            {"kind": "box", "solidity": "solid", "texture": "stone", "x": 0, "y": 80, "w": 100, "h": 8,
+             "behaviour": {"type": "spin", "period": 400, "ease": True, "clockwise": True}},
+        ]}
+        path = os.path.join(self.tmp, "ease.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "ease_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["shapes"][0]["behaviour"], {"type": "spin", "period": 400, "clockwise": False, "ease": True})
+        self.assertEqual(saved["shapes"][1]["behaviour"], {"type": "spin", "period": 400, "clockwise": True, "ease": True})
+
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        boxes, owners = {}, {}
+        ops = SbLivePoolOps(
+            SbLivePoolOps._fields_[0][1](lambda c, i, x, y, w, h, r, v: boxes.__setitem__(i, (x, y, w, h, r, v))),
+            SbLivePoolOps._fields_[1][1](lambda *a: None),
+            SbLivePoolOps._fields_[2][1](lambda *a: None),
+            SbLivePoolOps._fields_[3][1](lambda *a: None),
+            SbLivePoolOps._fields_[4][1](lambda *a: None),
+            SbLivePoolOps._fields_[5][1](lambda c, i, shape: owners.__setitem__(i, shape)),
+        )
+        live = SbPoolLive()
+
+        def rot(frame, shape=0):
+            boxes.clear(); owners.clear()
+            live.frame = frame
+            nt = ctypes.c_uint16(0)
+            nb = self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, ctypes.byref(nt), ctypes.byref(live))
+            r = [boxes[i][4] for i in range(nb) if owners.get(i) == shape]
+            self.assertEqual(len(r), 1)
+            return math.remainder(r[0], 2 * math.pi)
+
+        self.assertAlmostEqual(rot(0), 0.0, places=5)
+        self.assertAlmostEqual(rot(60), 0.0, places=5)          # still while it waits
+        turn = lambda half_frames: math.remainder(half_frames / 800.0 * 2 * math.pi, 2 * math.pi)
+        self.assertAlmostEqual(rot(180), turn(120 * 120 / 240), places=4)   # halfway through the ramp
+        self.assertAlmostEqual(rot(300), turn(240), places=4)   # the ramp done: half the angle full speed gives
+        self.assertAlmostEqual(rot(400), turn(2 * 340 - 240), places=4)     # then full speed
+        self.assertAlmostEqual(rot(400, 1), -turn(2 * 340 - 240), places=4)  # clockwise
 
     def test_swing_and_pendulum_in_the_editor(self):
         """Swing and pendulum shapes load and save (angle, length), Y cycles to them, a pendulum is in the SBB2 table
