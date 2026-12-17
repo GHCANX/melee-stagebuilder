@@ -1,9 +1,9 @@
 # Melee Stage Builder: tools and native module
 
 This repository is where the Stage Builder for [Melee Unlocked](https://github.com/hero88go/melee-unlocked) is
-developed. Players don't download anything from here: the Stage Builder ships built into the game library of
-**[melee-unlocked-stagebuilder](https://github.com/GHCANX/melee-unlocked-stagebuilder)**, a fork of Melee Unlocked.
-Get it from [that fork's releases](https://github.com/GHCANX/melee-unlocked-stagebuilder/releases). In the game you
+developed. Players don't download anything from here: the Stage Builder ships built into Melee Unlocked's game
+library. Get it from [Melee Unlocked's releases](https://github.com/hero88go/melee-unlocked/releases). Changes reach Melee Unlocked through
+**[GHCANX/melee-unlocked](https://github.com/GHCANX/melee-unlocked)** ("the fork" below), where they are tried first. In the game you
 build stages with the in-game editor (**VS Mode > Stage Builder**), export them as `.sbstage` files, import other
 players' stages and play them on the **Custom stage** tile, online too.
 
@@ -38,11 +38,12 @@ How it fits together:
 
 1. Change the module or tools here, on a branch, with the tests passing.
 2. Merge into `staging`; CI runs there, and `auto-merge.yml` brings `staging` into `main` when it passes.
-3. In the fork, copy `native/stagebuilder/` to `sourceport/game/mexstages/stagebuilder/` and write this repository's
+3. In the fork ([GHCANX/melee-unlocked](https://github.com/GHCANX/melee-unlocked)), copy `native/stagebuilder/` to `sourceport/game/mexstages/stagebuilder/` and write this repository's
    commit into `sourceport/game/mexstages/stagebuilder/UPSTREAM` (one commit, "Sync Stage Builder module (...)").
    The fork's `kit` job builds `StageBuilder/base_<host>.overlay.dat` with `hsdtool` and `base_plan.py` from that
    commit, and its CI checks that the game's join of an overlay matches `hsdtool`'s own bake.
-4. The fork's releases carry the game library and the kit for players.
+4. From the fork the changes go to upstream Melee Unlocked, whose releases carry the game library and the kit for
+   players.
 
 ## Command-line tools
 
@@ -103,7 +104,8 @@ is made by `github-actions[bot]`, so no personal email lands in history.
 `TESTED_MU_VERSION` (`stagebuilder/mu_export.py`), builds the module against it and opens a `mu-compat/vX.Y.Z` pull
 request, or an issue when that fails.
 
-**Releases.** This repository no longer publishes releases. Players get the Stage Builder from the fork's releases.
+**Releases.** This repository no longer publishes releases. Players get the Stage Builder from
+[Melee Unlocked's releases](https://github.com/hero88go/melee-unlocked/releases).
 
 ## License
 

@@ -81,11 +81,11 @@ Full-parity stage building is supported directly inside Melee Unlocked (Linux, m
 
 ## How it ships
 
-Players get this module built into the game library of
-[melee-unlocked-stagebuilder](https://github.com/GHCANX/melee-unlocked-stagebuilder), a fork of Melee Unlocked.
-The fork keeps a copy of this directory in `sourceport/game/mexstages/stagebuilder/`, and its `UPSTREAM` file names
-the melee-stagebuilder commit it was copied from. Change the module here first, then sync it into the fork (see
-the repository README).
+Players get this module built into [Melee Unlocked](https://github.com/hero88go/melee-unlocked)'s game library.
+Melee Unlocked keeps a copy of this directory in `sourceport/game/mexstages/stagebuilder/`. Change the module here
+first, then sync it into the fork [GHCANX/melee-unlocked](https://github.com/GHCANX/melee-unlocked), whose `UPSTREAM` file names the
+melee-stagebuilder commit it was copied from; it goes to upstream Melee Unlocked from there (see the repository
+README).
 
 ## Building it into plain Melee Unlocked (development)
 

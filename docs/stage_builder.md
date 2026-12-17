@@ -2,8 +2,8 @@
 
 This explains why the Stage Builder was rewritten, how a stage is baked, what Melee Unlocked and m-ex offer a stage
 builder, and what has and has not been verified. Players use the Stage Builder through
-[melee-unlocked-stagebuilder](https://github.com/GHCANX/melee-unlocked-stagebuilder); for how this repository feeds it,
-start with the [README](../README.md).
+[Melee Unlocked](https://github.com/hero88go/melee-unlocked), which ships it; changes reach it through the fork [GHCANX/melee-unlocked](https://github.com/GHCANX/melee-unlocked).
+For how this repository feeds it, start with the [README](../README.md).
 
 ## Why the console design does not fit Melee Unlocked
 
@@ -219,7 +219,7 @@ Checked against Melee Unlocked 1.0.94 (December 2026; first written against 1.0.
   module over the bundled one. Now `native/stagebuilder/` is identical to Melee Unlocked's copy, and the script
   leaves the decomp hooks alone when `stagebuilder-native.patch` has `sb_attach_runtime` (older versions: as before).
   On a matching build, `--match` attaches the editor.
-  Players get the library with the module built in from the fork's releases; this repository no longer
+  Players get the library with the module built in from Melee Unlocked's releases; this repository no longer
   publishes a game library of its own.
   New releases are checked by `.github/workflows/watch-melee-unlocked.yml`. GitHub sends release events only
   to the repository that made the release, so it polls: every hour it compares Melee Unlocked's newest
@@ -293,7 +293,7 @@ Checked against Melee Unlocked 1.0.94 (December 2026; first written against 1.0.
 
 ## Stage Builder in Melee Unlocked's menus (the fork)
 
-[GHCANX/melee-unlocked-stagebuilder](https://github.com/GHCANX/melee-unlocked-stagebuilder) is Melee Unlocked with
+[GHCANX/melee-unlocked](https://github.com/GHCANX/melee-unlocked) (and upstream Melee Unlocked since 1.0.78) is Melee Unlocked with
 the native module built in. It adds a **Stage Builder** row at the bottom of VS Mode. Picking it starts a session:
 the character select works as usual, then Start goes straight into a match on the session stage with no stage
 select (one player is enough), a time match with no clock that can be paused, and the editor open from the first frame. Going back to
