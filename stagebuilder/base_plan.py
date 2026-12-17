@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The plans for the in-game editor's base stages: the host stage with the editor's live pool and nothing else.
 
-The Melee Unlocked fork (GHCANX/melee-unlocked-stagebuilder) turns these into overlays at release time
+Melee Unlocked (the fork GHCANX/melee-unlocked, and upstream) turns these into overlays at release time
 (hsdtool base-overlay <plan> <out>: what the base stage adds, baked into a stand-in host, no game data) and the game
 joins an overlay onto the stage file from the player's own disc itself, then draws every stage in the editor with
 the live pool, imported ones included: nobody runs a command and no program ships. The plans hold no game data.
