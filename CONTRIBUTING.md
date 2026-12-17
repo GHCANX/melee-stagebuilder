@@ -8,7 +8,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 Changes to `native/stagebuilder/` reach players only once they are synced into
-[melee-unlocked-stagebuilder](https://github.com/GHCANX/melee-unlocked-stagebuilder) (see the README), and changes
+[GHCANX/melee-unlocked](https://github.com/GHCANX/melee-unlocked) and from there into Melee Unlocked (see the README), and changes
 the player sees in the game are only done once they have been tried in game. Treat every `.sbstage` and anything an
 online opponent sends as hostile: clamp what is read and keep the fuzzer (`tests/test_fuzz.py`) passing.
 
