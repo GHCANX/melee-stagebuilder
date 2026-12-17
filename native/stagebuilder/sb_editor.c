@@ -23,6 +23,7 @@ size_t sb_crt_fread(void* buf, size_t size, size_t n, void* f) __asm__("fread");
 int sb_crt_fclose(void* f) __asm__("fclose");
 int sb_crt_remove(const char* path) __asm__("remove");
 int sb_crt_rename(const char* from, const char* to) __asm__("rename");
+void* sb_crt_malloc(size_t n) __asm__("malloc");
 #ifdef _WIN32
 int sb_crt_mkdir(const char* path) __asm__("_mkdir");
 #define SB_MKDIR(p) sb_crt_mkdir(p)
@@ -64,6 +65,8 @@ static const char* sb_strstr(const char* hay, const char* needle) {
 #define sb_fclose fclose
 #define sb_remove remove
 #define sb_rename rename
+#include <stdlib.h>
+#define sb_crt_malloc malloc
 #ifdef _WIN32
 #include <direct.h>
 #define SB_MKDIR(p) _mkdir(p)
@@ -1900,7 +1903,9 @@ static uint32_t sb_rd16(const uint8_t* p) { return (uint32_t)p[0] | ((uint32_t)p
 static uint32_t sb_rd32(const uint8_t* p) { return sb_rd16(p) | (sb_rd16(p + 2) << 16); }
 
 #define SB_IMPORT_MAX_FILE (2u * 1024u * 1024u) /* preview.png included; sbstage.py allows 8 MB, the game reads 2 */
-static uint8_t s_import_buf[SB_IMPORT_MAX_FILE];
+/* On the heap, taken at the first import and kept: 2 MB of statics pushed the Linux image past the GX window
+ * (game-linux-layout.ld). It only holds the file being read, never anything GX draws from. */
+static uint8_t* s_import_buf;
 
 static int import_fail(char* err, uint32_t cap, const char* why) {
     if (err && cap) snprintf(err, cap, "%s", why);
@@ -1910,6 +1915,8 @@ static int import_fail(char* err, uint32_t cap, const char* why) {
 int sb_editor_import_sbstage(SbEditor* ed, const char* path, char* err, uint32_t cap) {
     if (err && cap) err[0] = '\0';
     if (!ed || !path) return import_fail(err, cap, "no file");
+    if (!s_import_buf) s_import_buf = (uint8_t*)sb_crt_malloc(SB_IMPORT_MAX_FILE);
+    if (!s_import_buf) return import_fail(err, cap, "out of memory");
     SB_FILE* f = sb_fopen(path, "rb");
     if (!f) return import_fail(err, cap, "cannot open it");
     size_t n = sb_fread(s_import_buf, 1, SB_IMPORT_MAX_FILE, f);
