@@ -997,6 +997,21 @@ static void host_command_fighter(void* ctx, void* fighter_gobj, const SbFighterC
         fp->self_vel.x += vx < -20.0f ? -20.0f : vx > 20.0f ? 20.0f : vx;
         fp->self_vel.y += vy < -20.0f ? -20.0f : vy > 20.0f ? 20.0f : vy;
     }
+    if ((f & SB_FC_MIRROR) && cmd->dy == cmd->dy && fabsf(cmd->dy) <= 1000.0f) {
+        /* Gravity Flip: across y = dy / 2, keeping the space its ECB covers (gravity_flip.c flipWorld) */
+        float pad = cmd->vx == cmd->vx && cmd->vx >= 0.0f && cmd->vx <= 10.0f ? cmd->vx : 1.0f;
+        float off = fp->coll_data.ecb.top.y + fp->coll_data.ecb.bottom.y + pad;
+        if (fp->ground_or_air == GA_Ground) { /* standing: it falls, its ground speed kept as air speed */
+            fp->self_vel.x = fp->gr_vel;
+            fp->self_vel.y = 0.0f;
+            ftCo_Fall_Enter(fg);
+        }
+        fp->cur_pos.y = cmd->dy - fp->cur_pos.y - off;
+        fp->prev_pos.y = cmd->dy - fp->prev_pos.y - off;
+        fp->coll_data.cur_pos.y = fp->coll_data.prev_pos.y = fp->coll_data.last_pos.y = fp->cur_pos.y;
+        fp->self_vel.y = -fp->self_vel.y;
+        fp->x8c_kb_vel.y = -fp->x8c_kb_vel.y;
+    }
     if ((f & SB_FC_REFRESH) && fp->ground_or_air == GA_Air && fp->motion_id >= ftCo_MS_FallSpecial &&
         fp->motion_id <= ftCo_MS_FallSpecialB) {
         /* helpless after an up-B: Fall, so it can act again; Fall's entry clamps its drift, so its own speed and
@@ -1005,6 +1020,36 @@ static void host_command_fighter(void* ctx, void* fighter_gobj, const SbFighterC
         ftCo_Fall_Enter(fg);
         fp->self_vel = sv;
         fp->x8c_kb_vel = kv;
+    }
+}
+
+/* Gravity Flip: the match camera drawn upside down while gravity is reversed. The view itself is the CObj flag
+ * SB_COBJ_FLIP_Y on the match camera's CObj (re-set every frame; a new match's camera starts without it), which the
+ * renderer reads; on a change the camera's positions are mirrored too (gravity_flip.c flipWorld). */
+#define SB_COBJ_FLIP_Y 0x00100000u
+extern Camera game_camera;
+static bool s_view_flipped = false;
+
+static void sb_mirror_cam(CameraTransformState* t, float axis2) {
+    t->interest.y = axis2 - t->interest.y;
+    t->target_interest.y = axis2 - t->target_interest.y;
+    t->position.y = axis2 - t->position.y;
+    t->target_position.y = axis2 - t->target_position.y;
+}
+
+static void host_set_view_flip(void* ctx, bool flipped, float axis2, uint8_t quake) {
+    (void)ctx;
+    if (!(axis2 == axis2) || fabsf(axis2) > 1000.0f) axis2 = 0.0f;
+    if (flipped != s_view_flipped) {
+        sb_mirror_cam(&game_camera.transform, axis2);
+        sb_mirror_cam(&game_camera.transform_copy, axis2);
+        s_view_flipped = flipped;
+    }
+    HSD_CObj* cobj = game_camera.gobj ? GET_COBJ(game_camera.gobj) : NULL;
+    if (cobj) cobj->flags = flipped ? (cobj->flags | SB_COBJ_FLIP_Y) : (cobj->flags & ~SB_COBJ_FLIP_Y);
+    if (quake) { /* Brinstar Depths' rumble */
+        Vec3 pos = { 0.0f, 0.0f, 0.0f };
+        Camera_RequestQuake(1, &pos);
     }
 }
 
@@ -1030,6 +1075,7 @@ static const SbHostOps k_host_ops = {
     .set_camera        = host_set_camera,
     .command_fighter   = host_command_fighter,
     .spawn_drop        = host_spawn_drop,
+    .set_view_flip     = host_set_view_flip,
 };
 
 /* ---- Pendulum hits on fighters: the game's per-fighter stage hazard check (ftCo_800C07F8, device type 1, the
@@ -1820,6 +1866,7 @@ static void sb_apply_doc_ranges(const SbEdDoc* d) {
 }
 
 static void sb_attach_common(int mover_map_id, int host, unsigned flags, bool always_attach) {
+    s_view_flipped = false; /* a new match: its camera starts the right way up */
     HSD_Archive* archive = grDatFiles_801C6330(0)->unk0;
     const uint8_t* sbb = archive ? (const uint8_t*)HSD_ArchiveGetPublicAddress(archive, "sb_behaviours") : NULL;
     if (!always_attach && !sbb && !s_session && !s_play_path[0]) {

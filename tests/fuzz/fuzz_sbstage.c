@@ -145,7 +145,7 @@ static void hop_command(void* c, void* f, const SbFighterCommand* cmd) {
     need_finite("command", 10, v);
     for (int i = 0; i < 4; i++)
         if (fabsf(cmd->turn[i]) > 1.001f) { fprintf(stderr, "turn %f\n", cmd->turn[i]); abort(); }
-    if (!f || cmd->flags > 0x7FFu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
+    if (!f || cmd->flags > 0xFFFu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
         fabsf(cmd->vy) > 50.0f || cmd->scale < 0.0f || cmd->scale > 1.0f) {
         fprintf(stderr, "command %x %f %f %f %f %f\n", cmd->flags, cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->scale);
         abort();
@@ -155,12 +155,16 @@ static void* hop_drop(void* c, uint8_t kind, float x, float y, float vy) {
     (void)c; (void)kind; float v[3] = { x, y, vy }; need_finite("drop", 3, v);
     return NULL; /* the item limit: the field asks again later */
 }
+static void hop_view(void* c, bool flipped, float axis2, uint8_t quake) {
+    (void)c; (void)flipped; need_finite("view", 1, &axis2);
+    if (fabsf(axis2) > 40000.0f || quake > 30u) { fprintf(stderr, "view %f %u\n", axis2, quake); abort(); }
+}
 static const SbHostOps k_host = { .apply_conveyor = hop_conveyor, .set_joint_hidden = hop_hidden, .set_joint_offset = hop_offset,
                                   .set_joint_rotation = hop_rot, .attacker_hit = hop_attacker, .shield_hit = hop_shield,
                                   .set_owner = hop_owner, .set_tint = hop_tint, .set_solid = hop_solid,
                                   .play_sound = hop_sound, .set_joint_scale = hop_scale, .set_counter = hop_counter,
                                   .set_camera = hop_camera, .command_fighter = hop_command,
-                                  .spawn_drop = hop_drop };
+                                  .spawn_drop = hop_drop, .set_view_flip = hop_view };
 
 static const SbLivePoolOps k_ops = { op_slot, op_coll, op_cursor, op_tri, op_tex, op_owner, op_depth,
                                      op_outline, op_ledges, op_oneway, op_tint };
@@ -265,6 +269,8 @@ static const char k_rich[] =
     "   \"behaviour\": {\"type\": \"bumper\"}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 30, \"w\": 18, \"h\": 2, \"rot\": 30,\n"
     "   \"behaviour\": {\"type\": \"bumper\", \"up\": true}},\n"
+    "  {\"kind\": \"circle\", \"solidity\": \"deco\", \"texture\": \"white\", \"x\": 30, \"y\": 38, \"w\": 14, \"h\": 14,\n"
+    "   \"behaviour\": {\"type\": \"orb\"}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"

@@ -146,7 +146,7 @@ static const char* const k_textures[] = {
 };
 static const char* const k_behaviours[] = {
     "none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw", "bridge",
-    "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater", "bumper"
+    "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater", "bumper", "orb"
 };
 static const char* const k_props[] = {
     "tree", "bush", "rock", "crate", "pipe", "column", "flag", "torch"
@@ -1031,7 +1031,8 @@ static void put_bef32(uint8_t* p, float f) { uint32_t b = 0; memcpy(&b, &f, 4); 
 static bool sb_native_behaviour(uint8_t k) {
     return (k >= SB_BH_CRUMBLE && k <= SB_BH_BREAKABLE) || k == SB_BH_PENDULUM || k == SB_BH_SEESAW || k == SB_BH_BRIDGE ||
            k == SB_BH_CANNON || k == SB_BH_TOPPLE || k == SB_BH_PORTAL ||
-           k == SB_BH_VINE || k == SB_BH_LOG || k == SB_BH_SAND || k == SB_BH_CRATER || k == SB_BH_BUMPER;
+           k == SB_BH_VINE || k == SB_BH_LOG || k == SB_BH_SAND || k == SB_BH_CRATER || k == SB_BH_BUMPER ||
+           k == SB_BH_ORB;
 }
 
 int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
@@ -1469,7 +1470,7 @@ static bool parse_shape(const char* item, SbEdShape* s) {
             s->behav_a = s->behav_b = 0.0f;
             s->behav_cw = (json_extract_bool(bh, "switch", &bval) && bval) ? SB_CRATER_FLAG_SWITCH : 0u;
         }
-        else if (s->behav_kind == SB_BH_VINE || s->behav_kind == SB_BH_LOG) {
+        else if (s->behav_kind == SB_BH_VINE || s->behav_kind == SB_BH_LOG || s->behav_kind == SB_BH_ORB) {
             s->behav_a = s->behav_b = 0.0f; /* nothing to set: it hangs from its top edge, as long as it is tall */
             s->behav_cw = 0u;
         }
@@ -2088,7 +2089,7 @@ bool sb_editor_shape_pristine(const SbEditor* ed, uint16_t i) {
     if (s->behav_kind == SB_BH_PENDULUM || s->behav_kind == SB_BH_SEESAW || s->behav_kind == SB_BH_BRIDGE ||
         s->behav_kind == SB_BH_LOOP || s->behav_kind == SB_BH_TOPPLE || s->behav_kind == SB_BH_PORTAL ||
         s->behav_kind == SB_BH_VINE || s->behav_kind == SB_BH_LOG || s->behav_kind == SB_BH_SAND ||
-        s->behav_kind == SB_BH_CRATER || s->behav_kind == SB_BH_BUMPER) return false; /* a loop is never baked as it moves */
+        s->behav_kind == SB_BH_CRATER || s->behav_kind == SB_BH_BUMPER || s->behav_kind == SB_BH_ORB) return false; /* a loop is never baked as it moves */
     /* nor a worn crumble: it darkens and falls without collision, which only the pool can draw */
     if (s->behav_kind == SB_BH_CRUMBLE && s->behav_a >= 1.0f) return false;
     /* the first shape carrying this tag is the baked one; a copy (pasted, mirrored) is a new shape */
@@ -2272,7 +2273,7 @@ static const char* const k_texture_names[] = {
 };
 static const char* const k_effect_names[] = { "None", "Move", "Spin", "Crumble", "Bounce", "Conveyor", "Breakable",
                                               "Swing", "Pendulum", "Seesaw", "Bridge", "Cannon", "Loop", "Topple", "Portal", "Vine", "Log", "Sand",
-                                              "Crater", "Bumper" };
+                                              "Crater", "Bumper", "Orb" };
 static const char* const k_host_names[SB_HOST_COUNT] = {
     "Battlefield", "Final Dest", "Dream Land", "Yoshi's Story", "Fountain"
 };

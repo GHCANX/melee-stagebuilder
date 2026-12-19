@@ -37,6 +37,7 @@ SB_BH_LOG = 16
 SB_BH_SAND = 17
 SB_BH_CRATER = 18
 SB_BH_BUMPER = 19
+SB_BH_ORB = 20
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -179,6 +180,7 @@ class SbHostOps(ctypes.Structure):
         ("command_fighter", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(SbFighterCommand))),
         ("spawn_drop", ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint8, ctypes.c_float, ctypes.c_float,
                                         ctypes.c_float)),
+        ("set_view_flip", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_float, ctypes.c_uint8)),
     ]
 
 
@@ -3062,6 +3064,78 @@ class NativeModuleTests(unittest.TestCase):
         want = [{"type": "bumper"}, {"type": "bumper", "up": True}]
         self.assertEqual([s["behaviour"] for s in saved["shapes"]], want)
         self.assertEqual([s["behaviour"] for s in stagedoc.unpack(stagedoc.pack(saved))["shapes"]], want)
+
+    def test_orb_flips_gravity(self):
+        """Gravity Flip's orb: a hitbox sweeping through it charges it by strength (damage + bkb x 0.1 + kbg x 0.05)
+        with hitlag for half its damage, each fighter again 20 frames later; at 60 everyone not busy is mirrored across
+        the line through it (SB_FC_MIRROR, dy = twice its height), the view flips, a 30-frame rumble starts and the orb
+        rests 600 frames (amber seconds on its counter; hits then charge nothing); the next full charge flips back."""
+        state = ctypes.create_string_buffer(65536)
+        blob = pack_sbb2("Flip", [(SB_BH_ORB, 0, 0x8000, 0x8000, 0, 0.0, 80.0, 14.0, 14.0, 0.0, 0.0, 0.0)], [],
+                         title_card=False)
+        self.lib.sb_load_table(state, blob, len(blob))
+        log, frame = [], [0]
+        F = dict(SbHostOps._fields_)
+
+        def command(_c, g, cmd):
+            c = cmd.contents
+            log.append((frame[0], "cmd", g, c.flags, round(c.dy, 3), round(c.vx, 3)))
+        ops = SbHostOps(attacker_hit=F["attacker_hit"](lambda _c, g, h, lag: log.append((frame[0], "hit", g, h, lag))),
+                        set_owner=F["set_owner"](lambda _c, j, g, port: log.append((frame[0], "owner", j, g, port))),
+                        set_counter=F["set_counter"](lambda _c, j, v: log.append((frame[0], "count", j, v))),
+                        play_sound=F["play_sound"](lambda _c, sfx: log.append((frame[0], "sfx", sfx))),
+                        set_view_flip=F["set_view_flip"](lambda _c, fl, ax, q: log.append((frame[0], "view", fl, ax, q))),
+                        command_fighter=F["command_fighter"](command))
+
+        def swing(gobj, slot, port, dmg=20.0):  # strength 20 + 3 + 5 = 28
+            ft = SbFighterSnapshot(gobj=gobj, x=-12.0, y=70.0, grounded=True, slot=slot, port=port, hitbox_count=1)
+            ft.hitboxes[0] = SbHitboxSnapshot(x=-4.0, y=80.0, radius=2.0, prev_x=-20.0, prev_y=80.0, damage=dmg,
+                                              angle=45, kbg=100, bkb=30, index=1)
+            return ft
+        bystander = lambda f: SbFighterSnapshot(gobj=9, x=40.0, y=0.0, grounded=True, slot=4, port=2)
+        held = SbFighterSnapshot(gobj=8, x=30.0, y=0.0, grounded=True, slot=6, port=3, busy=True)
+
+        def run(script, frames):
+            for f in range(frames):
+                frame[0] += 1
+                fts = script(frame[0])
+                arr = (SbFighterSnapshot * len(fts))(*fts)
+                self.lib.sb_step_frame(state, arr, len(fts), ctypes.byref(ops), None)
+        run(lambda f: [swing(1, 0, 0), bystander(f), held], 45)  # hits on frames 1, 22 (cooldown 20), 43
+        hits = [e for e in log if e[1] == "hit"]
+        self.assertEqual([(e[0], e[4]) for e in hits], [(1, 10), (22, 10), (43, 10)])
+        self.assertEqual([e for e in log if e[1] == "owner"], [(1, "owner", 0x8000, 1, 0)])
+        count = {e[0]: e[3] for e in log if e[1] == "count"}
+        self.assertEqual(count[1], 0x8000 | 0x4000 | 46)  # 28 / 60, white whole percent
+        mirror = [e for e in log if e[1] == "cmd"]
+        self.assertEqual(sorted((e[0], e[2]) for e in mirror), [(43, 1), (43, 9)])  # not the held one
+        self.assertTrue(all(e[3] == 0x800 and e[4] == 160.0 and e[5] == 1.0 for e in mirror))
+        view = {e[0]: e[2:] for e in log if e[1] == "view"}
+        self.assertEqual(view[42], (False, 160.0, 0))
+        self.assertEqual(view[43], (True, 160.0, 29))
+        self.assertIn((43, "sfx", 0x5D), log)
+        self.assertEqual(count[43], 0x8000 | 0x2000 | 10)  # resting: 10 s, amber
+        # Resting: hits give hitlag but no charge
+        log.clear()
+        run(lambda f: [swing(2, 2, 1), bystander(f)], 590)
+        self.assertTrue([e for e in log if e[1] == "hit"])
+        self.assertFalse([e for e in log if e[1] in ("cmd", "owner")])
+        self.assertEqual({e[0]: e[3] for e in log if e[1] == "count"}[frame[0]], 0x8000 | 0x2000 | 1)
+        log.clear()
+        run(lambda f: [bystander(f)], 20)
+        run(lambda f: [swing(2, 2, 1), bystander(f)], 70)
+        self.assertIn(("owner", 0x8000, 2, 1), [e[1:] for e in log])
+        flips = [e for e in log if e[1] == "view" and not e[2]]
+        self.assertTrue(flips)  # back the right way up
+        # Hostile values stay finite
+        for v in (float("nan"), 1e30, -1e30):
+            blob = pack_sbb2("Bad", [(SB_BH_ORB, 0xFF, 0x8000, 0x8000, 0, v, v, v, v, v, v, v)] * 2, [], title_card=False)
+            self.lib.sb_load_table(state, blob, len(blob))
+            log.clear()
+            run(lambda f: [swing(1, 200, 9, dmg=v)], 30)
+            for e in log:
+                if e[1] in ("cmd", "view"):
+                    self.assertTrue(all(math.isfinite(x) for x in e[3:] if isinstance(x, float)), e)
 
     def test_rope_bridge_planks_stretch(self):
         """Each plank is stretched between its two nodes (scale = their distance over the drawn one): 1 at rest, and a

@@ -281,6 +281,7 @@ int sb_load_table(SbStageState* st, const uint8_t* data, uint32_t len) {
     build_bridges(st);
     build_sands(st);
     build_crater(st);
+    st->orb_owner = SB_PEND_NO_OWNER;
     return (int)(keep_bh + keep_ob);
 }
 
@@ -2119,6 +2120,83 @@ static void step_crater(SbStageState* st, const SbFighterSnapshot* fighters, uin
     }
 }
 
+/* ---- Gravity Flip's orb (tools/physics_stages/gravity_flip.c in melee-physics-stages) ---- */
+
+static void step_orb(SbStageState* st, uint16_t idx, const SbFighterSnapshot* fighters, uint32_t fighter_count,
+                     const SbHostOps* ops, void* ctx) {
+    const SbBehaviourDesc* d = &st->behaviours[idx].desc;
+    float ox = clampf_nan(d->x, -20000.0f, 20000.0f), oy = clampf_nan(d->y, -20000.0f, 20000.0f);
+    float w = clampf_nan(d->w, 1.0f, 4000.0f), h = clampf_nan(d->h, 1.0f, 4000.0f), r = (w < h ? w : h) * 0.5f;
+    float axis2 = 2.0f * oy;
+    st->orb_charge = clampf_nan(st->orb_charge, 0.0f, SB_ORB_CHARGE);
+    if (st->orb_cooldown > SB_ORB_COOLDOWN) st->orb_cooldown = SB_ORB_COOLDOWN;
+    if (st->orb_quake > SB_ORB_QUAKE) st->orb_quake = SB_ORB_QUAKE;
+    st->orb_flipped = st->orb_flipped ? 1u : 0u;
+    bool can_charge = st->orb_cooldown == 0, flip = false;
+
+    for (uint32_t f = 0; f < fighter_count; f++) {
+        const SbFighterSnapshot* ft = &fighters[f];
+        uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u);
+        if (st->orb_cd[slot]) { st->orb_cd[slot]--; continue; }
+        uint8_t nh = ft->hitbox_count > SB_MAX_HITBOXES ? (uint8_t)SB_MAX_HITBOXES : ft->hitbox_count;
+        for (uint8_t k = 0; k < nh; k++) {
+            const SbHitboxSnapshot* hb = &ft->hitboxes[k];
+            float cx, cy, rr = r + clampf_nan(hb->radius, 0.0f, 200.0f);
+            if (seg_dist2(ox, oy, clampf_nan(hb->prev_x, -20000.0f, 20000.0f), clampf_nan(hb->prev_y, -20000.0f, 20000.0f),
+                          clampf_nan(hb->x, -20000.0f, 20000.0f), clampf_nan(hb->y, -20000.0f, 20000.0f), &cx, &cy) > rr * rr)
+                continue;
+            float dmg = clampf_nan(hb->damage, 0.0f, 999.0f);
+            if (ops && ops->attacker_hit) ops->attacker_hit(ctx, ft->gobj, hb->index, (int32_t)(dmg * SB_ORB_LAG_K));
+            st->orb_cd[slot] = (uint8_t)SB_ORB_HIT_CD;
+            if (can_charge) {
+                st->orb_charge += dmg + clampf_nan((float)hb->bkb, 0.0f, 999.0f) * SB_PEND_BKB_SCALE
+                                  + clampf_nan((float)hb->kbg, 0.0f, 999.0f) * SB_PEND_KBG_SCALE;
+                if (ft->port != st->orb_owner) {
+                    st->orb_owner = ft->port;
+                    if (ops && ops->set_owner && d->jobj_idx != SB_NO_INDEX) ops->set_owner(ctx, d->jobj_idx, ft->gobj, ft->port);
+                }
+                if (st->orb_charge >= SB_ORB_CHARGE) { flip = true; can_charge = false; }
+            }
+            break;
+        }
+    }
+
+    if (flip) {
+        /* everyone mirrored across the line through the orb; the host turns the view and the camera */
+        for (uint32_t f = 0; f < fighter_count; f++) {
+            const SbFighterSnapshot* ft = &fighters[f];
+            if (ft->busy || ft->state_owns_pos || ft->on_ledge || !ops || !ops->command_fighter) continue;
+            SbFighterCommand cmd;
+            memset(&cmd, 0, sizeof(cmd));
+            cmd.flags = SB_FC_MIRROR;
+            cmd.dy = clampf_nan(axis2, -1000.0f, 1000.0f);
+            cmd.vx = SB_ORB_ECB_PAD;
+            cmd.facing = ft->facing < 0.0f ? -1.0f : 1.0f;
+            ops->command_fighter(ctx, ft->gobj, &cmd);
+        }
+        st->orb_flipped ^= 1u;
+        st->orb_quake = (uint8_t)SB_ORB_QUAKE;
+        st->orb_charge = 0.0f;
+        st->orb_cooldown = (uint16_t)SB_ORB_COOLDOWN;
+        if (ops && ops->play_sound) ops->play_sound(ctx, SB_ORB_FLIP_SFX);
+    } else if (st->orb_cooldown) {
+        st->orb_cooldown--;
+    }
+    if (st->orb_quake) st->orb_quake--;
+    if (ops && ops->set_view_flip) ops->set_view_flip(ctx, st->orb_flipped != 0, axis2, st->orb_quake);
+
+    /* The counter: the seconds of rest left (amber), else how full it is (white, in percent). */
+    if (d->jobj_idx != SB_NO_INDEX && ops && ops->set_counter) {
+        uint16_t v = 0;
+        if (st->orb_cooldown) v = (uint16_t)(SB_COUNTER_WHOLE | SB_COUNTER_AMBER | ((st->orb_cooldown + 59u) / 60u));
+        else if (st->orb_charge > 0.0f) {
+            uint32_t pc = (uint32_t)(st->orb_charge * (100.0f / SB_ORB_CHARGE));
+            v = (uint16_t)(SB_COUNTER_WHOLE | SB_COUNTER_WHITE | (pc < 1u ? 1u : pc > 99u ? 99u : pc));
+        }
+        ops->set_counter(ctx, d->jobj_idx, v);
+    }
+}
+
 static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters, uint32_t fighter_count,
                             const SbHostOps* ops, void* ctx) {
     uint8_t stood[SB_MAX_BEHAVIOURS]; /* fighters standing on each */
@@ -2177,6 +2255,12 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
         }
         if (ty == SB_BH_BUMPER) {
             step_bumper(bs, ops, ctx);
+            continue;
+        }
+        if (ty == SB_BH_ORB) {
+            bool first = true; /* one orb a stage: the first runs it */
+            for (uint16_t j = 0; j < i && first; j++) if (st->behaviours[j].desc.kind == SB_BH_ORB) first = false;
+            if (first) step_orb(st, i, fighters, fighter_count, ops, ctx);
             continue;
         }
         if (ty == SB_BH_CANNON) {

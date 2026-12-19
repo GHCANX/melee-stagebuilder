@@ -43,6 +43,7 @@
  *   - Log shapes: a floating drum that running on spins the other way and that carries whoever stands on it (Log Roll).
  *   - Sand shapes: a quicksand pit whose segments sink under weight, slow fighters, trap and bury them (Quicksand Pit).
  *   - Bumper shapes: pinball bumpers that knock away whoever touches them, or launch pads straight up (Smash Pinball).
+ *   - Orb shapes: a switch that hits charge; full, it reverses gravity by mirroring everyone across it (Gravity Flip).
  *   - Crater shapes: a field of ground dug into craters by downward hits and hard landings, with buried items and a
  *     switch that refills it (Crater Field).
  *   - Topple shapes: pillars that hits damage until they tip over about their foot into a bridge, sweeping fighters
@@ -397,6 +398,19 @@ static inline void sb_vine_pivot(float x, float y, float h, float rot, float* px
 #define SB_BUMPER_COOLDOWN        20u
 #define SB_BUMPER_FLASH           8u
 #define SB_BUMPER_FLASH_TINT      0x01FFFFFFu
+
+/* Orb, Gravity Flip's switch (melee-physics-stages tools/physics_stages/gravity_flip.c, GravityFlip.cs). The stage
+ * is two copies facing each other across the horizontal line through the orb's centre. Hits on the orb (a circle, its
+ * hitbox swept from last frame) charge it by strength; at SB_ORB_CHARGE every fighter is mirrored across that line
+ * (SB_FC_MIRROR), and the host draws the match upside down from then on (set_view_flip), so everyone falls "up" onto
+ * the other copy on screen. The next full charge turns it back. The orb then rests SB_ORB_COOLDOWN frames. */
+#define SB_ORB_CHARGE             60.0f
+#define SB_ORB_LAG_K              0.5f    /* hitlag as for half the hit's damage */
+#define SB_ORB_HIT_CD             20u
+#define SB_ORB_COOLDOWN           600u
+#define SB_ORB_QUAKE              30u
+#define SB_ORB_FLIP_SFX           0x5D
+#define SB_ORB_ECB_PAD            1.0f    /* clearance kept from the surface a fighter is mirrored to */
 #define SB_MS_WAIT                0x0Eu   /* Wait .. KneeBend: standing, walking, dashing, running */
 #define SB_MS_KNEE_BEND           0x18u
 #define SB_MS_JUMP_B              0x1Au
@@ -441,7 +455,8 @@ typedef enum SbBehaviourKind {
     SB_BH_SAND      = 17,
     SB_BH_CRATER    = 18,
     SB_BH_BUMPER    = 19,
-    SB_BH_COUNT     = 20,
+    SB_BH_ORB       = 20,
+    SB_BH_COUNT     = 21,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {
@@ -603,6 +618,12 @@ typedef struct SbStageState {
     float    vine_hand[SB_PEND_SLOTS];
     SbSandState sands[SB_MAX_SANDS];
     SbCraterState crater;
+    /* Gravity Flip's orb: its charge, rest and rumble frames, whether gravity is reversed, who charged it last and
+     * per fighter slot the frames until its hits count again. */
+    float    orb_charge;
+    uint16_t orb_cooldown;
+    uint8_t  orb_quake, orb_flipped, orb_owner;
+    uint8_t  orb_cd[SB_PEND_SLOTS];
 } SbStageState;
 
 typedef struct SbHitboxSnapshot {
@@ -661,6 +682,8 @@ typedef struct SbFighterSnapshot {
 #define SB_FC_ADDVEL  0x100u /* add vx, vy to its own speed (after the rest; a jump off a vine) */
 #define SB_FC_BURY    0x200u /* bury it (the game's pitfall entry; grounded only) */
 #define SB_FC_MODEL_FACING 0x400u /* turn its model to its facing (after FACING; out of a bury, which faces the camera) */
+#define SB_FC_MIRROR  0x800u /* mirror it across y = dy / 2 (its height kept clear of the surface by its ECB plus vx), its
+                              * vertical speeds turned round; standing, it falls, its ground speed kept (gravity flip) */
 #define SB_PAD_A      0x0100u /* HSD_Pad bits the stages read */
 #define SB_PAD_B      0x0200u
 #define SB_PAD_X      0x0400u
@@ -739,6 +762,9 @@ typedef struct SbHostOps {
     /* Appended. An item dropped as the game drops one (enemies too: the item-drop spawner) at (x, y), rising at vy;
      * NULL when the item limit is reached (asked again later). */
     void* (*spawn_drop)(void* ctx, uint8_t item_kind, float x, float y, float vy);
+    /* Appended. Gravity Flip: draw the match upside down across y = axis2 / 2 (flipped), every frame; on a change the
+     * host mirrors the camera there too. quake: frames of rumble left. */
+    void  (*set_view_flip)(void* ctx, bool flipped, float axis2, uint8_t quake);
 } SbHostOps;
 
 #define SB_MAX_CAMERAS 4u

@@ -610,6 +610,27 @@ that rise and sink over the drain (`move`). Differences: the flippers move on a 
 Fountain of Dreams' own platform timing, the hits use the normal element instead of the old fire sparks, and the
 stage spawns no Flipper items (the editor does not load `objects` yet).
 
+### Orb
+
+An `orb` shape (`{"type": "orb"}`) is Gravity Flip's switch (melee-physics-stages `tools/physics_stages/gravity_flip.c`,
+`GravityFlip.cs`), run by `gr_stagebuilder.c` (`step_orb`; one orb a stage). Build the stage as two copies facing each
+other across the horizontal line through the orb's centre. A hitbox that sweeps through the orb (from where it was
+last frame) gives its attacker hitlag for half its damage and, unless the orb is resting, charges it by its strength
+(damage + base knockback × 0.10 + growth × 0.05); each fighter's hits count again 20 frames later, and whoever charged
+it last owns it (`set_owner`: their colour on it). At 60 gravity reverses: every fighter that is not dead, reviving, on
+a ledge or in a grab is mirrored across the line (`SB_FC_MIRROR`: its height kept clear of the surface by its ECB plus
+1, its vertical speeds turned round, a standing one put in Fall with its ground speed), and the host draws the match
+upside down from then on (`set_view_flip`, which also mirrors the camera on the change and rumbles it for 30 frames),
+so everyone falls "up" onto the other copy on screen. The orb then rests 600 frames; its counter shows how full it is
+(white, in percent), then the seconds of rest left (amber). The next full charge turns everything back.
+
+In Melee Unlocked the upside-down view is the CObj flag `0x00100000` on the match camera, set every frame by the host;
+the decomp hook (`stagebuilder-native.patch`) negates that camera's view matrix y row and swaps front and back face
+culling while it draws. `examples/gravity_flip.json` is Gravity Flip: a stone block with a soft platform each side,
+the same hanging upside down above it (its platforms drawn only), and the orb between them. Differences: the flip
+sound is a common one instead of Brinstar Depths' rock sound, the orb shows its charge as a number instead of a ring,
+and the revive platform starts from the stage's respawn point as usual.
+
 ### Rope bridge
 
 A `bridge` shape (`{"type": "bridge", "chain"}`) is one plank of Rope Bridge (melee-physics-stages
