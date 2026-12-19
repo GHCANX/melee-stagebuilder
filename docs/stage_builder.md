@@ -594,6 +594,22 @@ a metal platform over the middle carrying the switch. Each segment follows its t
 stretching (the old stage sheared it, so its sides stayed upright). Not ported: the outer walls that followed the end
 nodes (the end segments' own sides stand in for them) and Hyrule Temple's dynamics wind.
 
+### Bumper
+
+A `bumper` shape (`{"type": "bumper", "up"}`) is one of Smash Pinball's bumpers (melee-physics-stages
+`HsdTools/PinballStage`, whose bumpers and plunger pad were damage-floor lines set up by `tools/build_pinball_stage.py`).
+Its hit area is the capsule inscribed in the shape: a circle for a circle or a regular polygon, a bar with round ends
+for a slab. A fighter whose hurtbox touches it is hit as a stage hazard (`sb_pendulum_contact`, the same per-fighter
+callback the pendulum uses): 10% with growth 110 and set knockback 155, launched from the capsule's core through the
+contact point; with `"up": true` (the plunger pad) 6%, growth 100 and set knockback 185, straight up whichever way the
+fighter faces. A raised shield is left alone. It hits the same fighter again 20 frames later, and flashes white for 8
+frames after a hit (`set_tint`). `examples/smash_pinball.json` is Smash Pinball on the Fountain of Dreams host: a
+cabinet with a domed glass top, three octagonal bumpers, a plunger chute on the right where everyone starts with the
+pad at its bottom, two drop-through side platforms, return ramps either side of the centre drain, and two flippers
+that rise and sink over the drain (`move`). Differences: the flippers move on a fixed 8-second cycle instead of
+Fountain of Dreams' own platform timing, the hits use the normal element instead of the old fire sparks, and the
+stage spawns no Flipper items (the editor does not load `objects` yet).
+
 ### Rope bridge
 
 A `bridge` shape (`{"type": "bridge", "chain"}`) is one plank of Rope Bridge (melee-physics-stages

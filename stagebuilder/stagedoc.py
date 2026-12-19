@@ -54,9 +54,9 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
                  +00 type u8      BEHAVIOURS: 0 none, 1 move, 2 spin, 3 crumble, 4 bounce, 5 conveyor,
                                   6 breakable, 7 swing, 8 pendulum, 9 seesaw, 10 bridge, 11 cannon, 12 loop,
                                   13 topple, 14 portal, 15 vine, 16 log, 17 sand,
-                                  18 crater
+                                  18 crater, 19 bumper
                  +01 flags u8     bit0 spin clockwise / topple falls right / portal mirrors /
-                                  crater switch, bit1 spin eases in /
+                                  crater switch / bumper up, bit1 spin eases in /
                                   portal is an exit only
                  +02 period u16   frames per cycle (move, spin; 0 = 240 / 360); breakable, worn crumble: frames
                                   until it returns (0 = 240); cannon: hold | flight << 8 (frames, 0 = 20 / 40);
@@ -135,6 +135,9 @@ rises back (Quicksand Pit; needs the native module).
 best solid boxes as deep as they can be dug: downward attacks and hard landings dig craters into it, a segment dug
 through is a hole, and six items buried at random spots pop out when dug down to. A crater shape with "switch": true
 is the switch: hit it and the field refills (Crater Field; needs the native module).
+A "bumper" shape {"type": "bumper", "up"} is a pinball bumper, the capsule inscribed in its shape (best a circle): any
+fighter touching it is hit away from it (10%, set knockback 155), or with "up": true straight up (6%, 185) as a plunger
+pad; it flashes, and hits the same fighter again 20 frames later (Smash Pinball; needs the native module).
 "breakable" behaviour: {"type": "breakable", "period"} (frames until it returns; 0 = 240). A "swing" shape
 {"type": "swing", "angle", "length", "period"} hangs from a pivot "length" units straight above its centre and swings
 "angle" degrees either way each "period" frames (defaults 45, 40, 180). A "pendulum" shape {"type": "pendulum",
@@ -186,9 +189,9 @@ LIGHTS = dict(day=[255, 255, 255], morning=[255, 236, 200], dusk=[255, 170, 125]
               cave=[150, 138, 120], ice=[185, 220, 255], toxic=[160, 240, 135], inferno=[255, 120, 90])
 FLAG_LEDGES, FLAG_MIRROR = 1, 2
 BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw", "bridge",
-              "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater"]
+              "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater", "bumper"]
 # Behaviours only the native module runs (a .sbstage using one needs it).
-NATIVE_ONLY = {"pendulum", "seesaw", "bridge", "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater"}
+NATIVE_ONLY = {"pendulum", "seesaw", "bridge", "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater", "bumper"}
 MAX_PORTAL_PAIR = 7        # gr_stagebuilder.h SB_PORTAL_MAX_PAIRS - 1
 MAX_TOPPLE_DAMAGE = 999.0  # gr_stagebuilder.h SB_TOPPLE_MAX_DAMAGE
 MAX_LOOP = 1000.0
@@ -312,6 +315,10 @@ def _behaviour(v, what, centre=(0.0, 0.0)):
             raise DocError(f"{what}: pit 0 or 1")
         if v.get("clockwise"):
             raise DocError(f"{what}: sand takes no clockwise")
+    elif ty == 19:
+        if v.get("clockwise"):
+            raise DocError(f"{what}: a bumper takes up, not clockwise")
+        flags = BHF_CW if v.get("up") else 0
     elif ty == 18:
         if v.get("clockwise"):
             raise DocError(f"{what}: a crater takes switch, not clockwise")
@@ -610,6 +617,8 @@ def unpack(b):
                 bh["pit"] = int(round(ba))
             elif ty == 18 and fl & BHF_CW:
                 bh["switch"] = True
+            elif ty == 19 and fl & BHF_CW:
+                bh["up"] = True
             elif ty == 14:
                 bh["pair"] = int(round(ba))
                 if fl & BHF_CW:

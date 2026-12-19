@@ -562,9 +562,55 @@ static void step_pendulum(SbBehaviourState* bs, const SbFighterSnapshot* fighter
     }
 }
 
+/* A bumper's core segment and radius: the capsule inscribed in its (turned) shape. */
+static void bumper_core(const SbBehaviourDesc* d, float* ax, float* ay, float* bx, float* by, float* r) {
+    float x = clampf_nan(d->x, -20000.0f, 20000.0f), y = clampf_nan(d->y, -20000.0f, 20000.0f);
+    float w = clampf_nan(d->w, 0.5f, 4000.0f), h = clampf_nan(d->h, 0.5f, 4000.0f);
+    float rot = clampf_nan(d->rot, -2.0f * SB_PI, 2.0f * SB_PI), c = cosf(rot), s = sinf(rot);
+    float half = (w > h ? w - h : h - w) * 0.5f, ux = w >= h ? c : -s, uy = w >= h ? s : c;
+    *r = (w < h ? w : h) * 0.5f;
+    *ax = x - ux * half; *ay = y - uy * half;
+    *bx = x + ux * half; *by = y + uy * half;
+}
+
+/* The closest points (p on a-b, q on c-d) of two segments and their squared distance. */
+static float seg_seg_dist2(float ax, float ay, float bx, float by, float cx, float cy, float dx, float dy,
+                           float* px, float* py, float* qx, float* qy) {
+    float best, tx, ty, d2;
+    /* crossing: distance 0 at the crossing point */
+    float rx = bx - ax, ry = by - ay, sx = dx - cx, sy = dy - cy, den = rx * sy - ry * sx;
+    if (den != 0.0f) {
+        float t = ((cx - ax) * sy - (cy - ay) * sx) / den, u = ((cx - ax) * ry - (cy - ay) * rx) / den;
+        if (t >= 0.0f && t <= 1.0f && u >= 0.0f && u <= 1.0f) {
+            *px = *qx = ax + rx * t;
+            *py = *qy = ay + ry * t;
+            return 0.0f;
+        }
+    }
+    best = seg_dist2(cx, cy, ax, ay, bx, by, px, py); *qx = cx; *qy = cy;
+    d2 = seg_dist2(dx, dy, ax, ay, bx, by, &tx, &ty);
+    if (d2 < best) { best = d2; *px = tx; *py = ty; *qx = dx; *qy = dy; }
+    d2 = seg_dist2(ax, ay, cx, cy, dx, dy, &tx, &ty);
+    if (d2 < best) { best = d2; *px = ax; *py = ay; *qx = tx; *qy = ty; }
+    d2 = seg_dist2(bx, by, cx, cy, dx, dy, &tx, &ty);
+    if (d2 < best) { best = d2; *px = bx; *py = by; *qx = tx; *qy = ty; }
+    return best;
+}
+
+/* A bumper's frame: its cooldowns run down and it flashes after a hit. */
+static void step_bumper(SbBehaviourState* bs, const SbHostOps* ops, void* ctx) {
+    for (uint32_t i = 0; i < SB_PEND_SLOTS; i++) if (bs->hurt_cd[i]) bs->hurt_cd[i]--;
+    if (bs->age > SB_BUMPER_FLASH) bs->age = SB_BUMPER_FLASH;
+    if (!bs->age) return;
+    bs->age--;
+    if (bs->desc.jobj_idx != SB_NO_INDEX && ops && ops->set_tint)
+        ops->set_tint(ctx, bs->desc.jobj_idx, bs->age ? SB_BUMPER_FLASH_TINT : 0u);
+}
+
 bool sb_pendulum_contact(SbStageState* st, uint8_t slot, uint8_t port, bool shield, float facing,
                          const SbHurtCapsule* caps, uint32_t cap_count, SbStageHit* out) {
     if (!st || !out || !caps) return false;
+    memset(out, 0, sizeof(*out));
     if (slot >= SB_PEND_SLOTS) slot = (uint8_t)(SB_PEND_SLOTS - 1u);
     if (cap_count > 32u) cap_count = 32u;
     uint16_t n = st->behav_count > SB_MAX_BEHAVIOURS ? (uint16_t)SB_MAX_BEHAVIOURS : st->behav_count;
@@ -590,7 +636,39 @@ bool sb_pendulum_contact(SbStageState* st, uint8_t slot, uint8_t port, bool shie
             out->damage = (int32_t)pend_contact_damage(bs);
             out->kbg = (int32_t)(SB_PEND_KBG_BASE + extra * SB_PEND_KBG_PER_SPEED);
             out->wdsk = (int32_t)(SB_PEND_WDSK_BASE + extra * SB_PEND_WDSK_PER_SPEED);
+            out->sfx = SB_PEND_HIT_SFX;
             bs->hurt_cd[slot] = SB_PEND_COOLDOWN;
+            return true;
+        }
+    }
+    /* Bumpers: the capsule inscribed in the shape, hitting whoever touches it away from it (or straight up). */
+    for (uint16_t i = 0; i < n; i++) {
+        SbBehaviourState* bs = &st->behaviours[i];
+        if (bs->desc.kind != SB_BH_BUMPER || bs->hurt_cd[slot] || shield) continue;
+        float ax, ay, bx, by, r;
+        bumper_core(&bs->desc, &ax, &ay, &bx, &by, &r);
+        for (uint32_t k = 0; k < cap_count; k++) {
+            const SbHurtCapsule* hc = &caps[k];
+            float hax = clampf_nan(hc->ax, -20000.0f, 20000.0f), hay = clampf_nan(hc->ay, -20000.0f, 20000.0f);
+            float hbx = clampf_nan(hc->bx, -20000.0f, 20000.0f), hby = clampf_nan(hc->by, -20000.0f, 20000.0f);
+            float px, py, qx, qy, rr = r + clampf_nan(hc->radius, 0.0f, 100.0f);
+            if (seg_seg_dist2(ax, ay, bx, by, hax, hay, hbx, hby, &px, &py, &qx, &qy) > rr * rr) continue;
+            bool up = (bs->desc.flags & SB_BUMPER_FLAG_UP) != 0;
+            float deg = 90.0f; /* straight up, whichever way the fighter faces */
+            if (!up) {
+                /* from the bumper's core through the hurtbox, mirrored for right-facing victims as the pendulum */
+                deg = atan2f(qy - py, qx - px) * (180.0f / SB_PI);
+                if (!(deg == deg) || (qx == px && qy == py)) deg = 90.0f;
+                if (facing > 0.0f) deg = 180.0f - deg;
+                if (deg < 0.0f) deg += 360.0f;
+                if (deg >= 360.0f) deg -= 360.0f;
+            }
+            out->angle = (int32_t)(deg + 0.5f) % 360;
+            out->damage = up ? SB_BUMPER_UP_DAMAGE : SB_BUMPER_DAMAGE;
+            out->kbg = up ? SB_BUMPER_UP_KBG : SB_BUMPER_KBG;
+            out->wdsk = up ? SB_BUMPER_UP_WDSK : SB_BUMPER_WDSK;
+            bs->hurt_cd[slot] = SB_BUMPER_COOLDOWN;
+            bs->age = SB_BUMPER_FLASH;
             return true;
         }
     }
@@ -924,6 +1002,7 @@ static void step_bridge(SbStageState* st, SbBridgeState* b, const SbFighterSnaps
 
 bool sb_seesaw_launch(SbStageState* st, uint8_t slot, SbStageHit* out) {
     if (!st || !out) return false;
+    memset(out, 0, sizeof(*out));
     if (slot >= SB_PEND_SLOTS) slot = (uint8_t)(SB_PEND_SLOTS - 1u);
     for (uint32_t c = 0; c < SB_MAX_BRIDGES; c++) {
         SbBridgeState* b = &st->bridges[c];
@@ -2094,6 +2173,10 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
         }
         if (ty == SB_BH_SEESAW) {
             step_seesaw(bs, fighters, fighter_count, ops, ctx);
+            continue;
+        }
+        if (ty == SB_BH_BUMPER) {
+            step_bumper(bs, ops, ctx);
             continue;
         }
         if (ty == SB_BH_CANNON) {

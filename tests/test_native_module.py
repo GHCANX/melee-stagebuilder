@@ -36,6 +36,7 @@ SB_BH_VINE = 15
 SB_BH_LOG = 16
 SB_BH_SAND = 17
 SB_BH_CRATER = 18
+SB_BH_BUMPER = 19
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -143,7 +144,8 @@ class SbHurtCapsule(ctypes.Structure):
 
 
 class SbStageHit(ctypes.Structure):
-    _fields_ = [("damage", ctypes.c_int32), ("angle", ctypes.c_int32), ("kbg", ctypes.c_int32), ("wdsk", ctypes.c_int32)]
+    _fields_ = [("damage", ctypes.c_int32), ("angle", ctypes.c_int32), ("kbg", ctypes.c_int32), ("wdsk", ctypes.c_int32),
+                ("sfx", ctypes.c_int32)]
 
 
 class SbItemStatus(ctypes.Structure):
@@ -2989,6 +2991,77 @@ class NativeModuleTests(unittest.TestCase):
         self.assertEqual([s["behaviour"] for s in stagedoc.unpack(stagedoc.pack(saved))["shapes"]], want)
         with self.assertRaises(stagedoc.DocError):
             stagedoc.pack({"name": "x", "shapes": [dict(doc["shapes"][0], behaviour={"type": "crater", "clockwise": True})]})
+
+    def test_bumper_hits(self):
+        """Smash Pinball's bumpers: a hurtbox touching the capsule inscribed in the shape is hit away from it (10%,
+        kbg 110, set knockback 155, the angle mirrored for right-facing victims as a stage hit reads it), or straight up
+        with "up" (6%, 100, 185); no extra sound; each fighter again 20 frames later; shields are left alone; it
+        flashes white for 8 frames."""
+        state = ctypes.create_string_buffer(65536)
+        blob = pack_sbb2("Pinball", [(SB_BH_BUMPER, 0, 0x8000, 0x8000, 0, 0.0, 50.0, 21.0, 21.0, 0.0, 0.0, 0.0),
+                                     (SB_BH_BUMPER, 1, 0x8001, 0x8001, 0, 86.0, -13.0, 18.0, 2.0, 0.0, 0.0, 0.0)], [],
+                         title_card=False)
+        self.lib.sb_load_table(state, blob, len(blob))
+        hit = SbStageHit()
+        cap = lambda ax, ay, bx, by, r=3.0: (SbHurtCapsule * 1)(SbHurtCapsule(ax=ax, ay=ay, bx=bx, by=by, radius=r))
+        right = cap(14.0, 45.0, 14.0, 55.0)  # 14 right of the centre: 10.5 + 3 reaches 13.5, not yet
+        self.assertFalse(self.lib.sb_pendulum_contact(state, 0, 0, False, -1.0, right, 1, ctypes.byref(hit)))
+        right = cap(13.0, 45.0, 13.0, 55.0)
+        self.assertFalse(self.lib.sb_pendulum_contact(state, 0, 0, True, -1.0, right, 1, ctypes.byref(hit)))  # shield
+        self.assertTrue(self.lib.sb_pendulum_contact(state, 0, 0, False, -1.0, right, 1, ctypes.byref(hit)))
+        self.assertEqual((hit.damage, hit.angle, hit.kbg, hit.wdsk, hit.sfx), (10, 0, 110, 155, 0))  # off to the right
+        self.assertFalse(self.lib.sb_pendulum_contact(state, 0, 0, False, -1.0, right, 1, ctypes.byref(hit)))  # cooldown
+        above = cap(0.0, 62.0, 0.0, 70.0)
+        self.assertTrue(self.lib.sb_pendulum_contact(state, 2, 1, False, 1.0, above, 1, ctypes.byref(hit)))
+        self.assertEqual(hit.angle, 90)
+        left = cap(-13.0, 45.0, -13.0, 55.0)
+        self.assertTrue(self.lib.sb_pendulum_contact(state, 4, 2, False, 1.0, left, 1, ctypes.byref(hit)))
+        self.assertEqual(hit.angle, 0)  # facing right, launched left: backwards, as a stage hit reads it
+        across = cap(-30.0, 50.0, 30.0, 50.0)  # a capsule straight through it
+        self.assertTrue(self.lib.sb_pendulum_contact(state, 6, 3, False, 1.0, across, 1, ctypes.byref(hit)))
+        # The pad: a bar from x 78 to 94 (radius 1); a fighter standing on it goes straight up either way it faces
+        feet = cap(90.0, -11.0, 90.0, 0.0, 1.5)
+        self.assertTrue(self.lib.sb_pendulum_contact(state, 1, 0, False, 1.0, feet, 1, ctypes.byref(hit)))
+        self.assertEqual((hit.damage, hit.angle, hit.kbg, hit.wdsk), (6, 90, 100, 185))
+        self.assertFalse(self.lib.sb_pendulum_contact(state, 3, 1, False, 1.0, cap(97.0, -11.0, 97.0, 0.0, 1.5), 1,
+                                                      ctypes.byref(hit)))
+        # Cooldown and flash run with the frames
+        events = []
+        F = dict(SbHostOps._fields_)
+        ops = SbHostOps(set_tint=F["set_tint"](lambda _c, j, rgb: events.append((j, rgb))))
+        idle = SbFighterSnapshot(gobj=1, x=500.0, y=0.0, slot=0)
+        for _ in range(8):
+            self.lib.sb_step_frame(state, ctypes.byref(idle), 1, ctypes.byref(ops), None)
+        self.assertEqual([e for e in events if e[0] == 0x8000], [(0x8000, 0x01FFFFFF)] * 7 + [(0x8000, 0)])
+        for _ in range(12):
+            self.lib.sb_step_frame(state, ctypes.byref(idle), 1, ctypes.byref(ops), None)
+        self.assertTrue(self.lib.sb_pendulum_contact(state, 0, 0, False, -1.0, right, 1, ctypes.byref(hit)))
+        # Hostile values: no hit leaves the ranges
+        for v in (float("nan"), 1e30, -1e30):
+            blob = pack_sbb2("Bad", [(SB_BH_BUMPER, 0xFF, 0x8000, 0x8000, 0, v, v, v, v, v, v, v)], [], title_card=False)
+            self.lib.sb_load_table(state, blob, len(blob))
+            for c in (cap(v, v, v, v, v), cap(0.0, 0.0, 0.0, 0.0, 1.0), cap(-1e4, 0.0, 1e4, 0.0, 100.0)):
+                if self.lib.sb_pendulum_contact(state, 0, 0, False, v, c, 1, ctypes.byref(hit)):
+                    self.assertTrue(0 <= hit.angle < 360 and hit.damage in (6, 10))
+
+    def test_bumper_editor_round_trip(self):
+        doc = {"name": "Pinball", "shapes": [
+            {"kind": "circle", "solidity": "solid", "texture": "tile", "x": 0, "y": 50, "w": 21, "h": 21,
+             "behaviour": {"type": "bumper"}},
+            {"kind": "slab", "solidity": "solid", "texture": "metal", "x": 86, "y": -13, "w": 18, "h": 2,
+             "behaviour": {"type": "bumper", "up": True}}]}
+        path = os.path.join(self.tmp, "bumper.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        out = os.path.join(self.tmp, "bumper_out.json")
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            saved = json.load(f)
+        want = [{"type": "bumper"}, {"type": "bumper", "up": True}]
+        self.assertEqual([s["behaviour"] for s in saved["shapes"]], want)
+        self.assertEqual([s["behaviour"] for s in stagedoc.unpack(stagedoc.pack(saved))["shapes"]], want)
 
     def test_rope_bridge_planks_stretch(self):
         """Each plank is stretched between its two nodes (scale = their distance over the drawn one): 1 at rest, and a

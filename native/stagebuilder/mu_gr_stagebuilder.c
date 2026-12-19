@@ -1068,7 +1068,7 @@ static bool sb_pend_hurt(SbRuntimeCtx* rc, Fighter* fp, uint8_t slot, bool any, 
         n++;
     }
     if (!sb_pendulum_contact(&rc->state, slot, fp->player_idx, fp->x221B_b0, fp->facing_dir, caps, n, hit)) return false;
-    lbAudioAx_800237A8(SB_PEND_HIT_SFX, 127, 64); /* Pendulum Pit's home-run bat smash */
+    if (hit->sfx > 0) lbAudioAx_800237A8(hit->sfx, 127, 64); /* Pendulum Pit's home-run bat smash; bumpers: none */
     return true;
 }
 
@@ -1078,13 +1078,13 @@ static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
     if (!rc || !fobj || !arg || rc->editor.active) return false;
     Fighter* fp = GET_FIGHTER(fobj);
     if (!fp) return false;
-    /* The game has one stage hazard slot (ft_804D6570): pendulums, seesaws, rope bridges and topples share this callback. */
+    /* The game has one stage hazard slot (ft_804D6570): pendulums, bumpers, seesaws, rope bridges and topples share it. */
     uint8_t slot = sb_fighter_slot(fp);
     SbStageHit hit;
     bool any = false, seesaw = false;
     for (uint16_t i = 0; i < rc->state.behav_count; i++) {
         uint8_t k = rc->state.behaviours[i].desc.kind;
-        if (k == SB_BH_PENDULUM) any = true;
+        if (k == SB_BH_PENDULUM || k == SB_BH_BUMPER) any = true; /* both hit hurtboxes through sb_pendulum_contact */
         if (k == SB_BH_SEESAW || k == SB_BH_BRIDGE || k == SB_BH_TOPPLE) seesaw = true; /* all launch through sb_seesaw_launch */
     }
     if (!(seesaw && sb_seesaw_launch(&rc->state, slot, &hit)) && !sb_pend_hurt(rc, fp, slot, any, &hit)) return false;

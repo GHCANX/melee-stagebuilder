@@ -42,6 +42,7 @@
  *     (Vine Swing).
  *   - Log shapes: a floating drum that running on spins the other way and that carries whoever stands on it (Log Roll).
  *   - Sand shapes: a quicksand pit whose segments sink under weight, slow fighters, trap and bury them (Quicksand Pit).
+ *   - Bumper shapes: pinball bumpers that knock away whoever touches them, or launch pads straight up (Smash Pinball).
  *   - Crater shapes: a field of ground dug into craters by downward hits and hard landings, with buried items and a
  *     switch that refills it (Crater Field).
  *   - Topple shapes: pillars that hits damage until they tip over about their foot into a bridge, sweeping fighters
@@ -381,6 +382,21 @@ static inline void sb_vine_pivot(float x, float y, float h, float rot, float* px
 #define SB_CRATER_SW_READY_TINT   0x01EB3228u
 #define SB_CRATER_SW_DOWN_TINT    0x01828282u
 #define SB_CRATER_SW_CD_TINT      0x01E6AA32u
+
+/* Bumper, Smash Pinball's bumpers and plunger pad (melee-physics-stages HsdTools/PinballStage, the damage-floor hits
+ * of tools/build_pinball_stage.py). A bumper is the capsule inscribed in its shape (a circle for a circle, a rounded
+ * bar for a slab); a fighter's hurtbox touching it is hit as a stage hazard, away from it, or straight up with the up
+ * flag (the plunger pad). It flashes when it hits; each fighter is hit again by it SB_BUMPER_COOLDOWN frames later. */
+#define SB_BUMPER_FLAG_UP         0x01u
+#define SB_BUMPER_DAMAGE          10
+#define SB_BUMPER_KBG             110
+#define SB_BUMPER_WDSK            155
+#define SB_BUMPER_UP_DAMAGE       6
+#define SB_BUMPER_UP_KBG          100
+#define SB_BUMPER_UP_WDSK         185
+#define SB_BUMPER_COOLDOWN        20u
+#define SB_BUMPER_FLASH           8u
+#define SB_BUMPER_FLASH_TINT      0x01FFFFFFu
 #define SB_MS_WAIT                0x0Eu   /* Wait .. KneeBend: standing, walking, dashing, running */
 #define SB_MS_KNEE_BEND           0x18u
 #define SB_MS_JUMP_B              0x1Au
@@ -424,7 +440,8 @@ typedef enum SbBehaviourKind {
     SB_BH_LOG       = 16,
     SB_BH_SAND      = 17,
     SB_BH_CRATER    = 18,
-    SB_BH_COUNT     = 19,
+    SB_BH_BUMPER    = 19,
+    SB_BH_COUNT     = 20,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {
@@ -672,6 +689,8 @@ typedef struct SbHurtCapsule {
  * reads it (mirrored by the victim's facing), knockback growth and set knockback. */
 typedef struct SbStageHit {
     int32_t damage, angle, kbg, wdsk;
+    /* Appended: a sound the host plays with the hit (0: only the hit's own). */
+    int32_t sfx;
 } SbStageHit;
 
 typedef struct SbItemStatus {
