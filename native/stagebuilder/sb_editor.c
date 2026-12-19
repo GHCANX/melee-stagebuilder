@@ -149,7 +149,7 @@ static const char* const k_textures[] = {
 };
 static const char* const k_behaviours[] = {
     "none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw", "bridge",
-    "cannon", "loop"
+    "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater", "bumper", "orb"
 };
 static const char* const k_props[] = {
     "tree", "bush", "rock", "crate", "pipe", "column", "flag", "torch"
@@ -376,6 +376,7 @@ bool sb_editor_mirror_selected(SbEditor* ed, uint8_t port) {
             copy.behav_kind == SB_BH_PENDULUM || copy.behav_kind == SB_BH_SPIN || /* a spin's pivot offset */
             copy.behav_kind == SB_BH_CANNON || copy.behav_kind == SB_BH_LOOP) /* a cannon's apex, a loop's way */
             copy.behav_a = -copy.behav_a;
+        if (copy.behav_kind == SB_BH_TOPPLE) copy.behav_cw ^= SB_TOPPLE_FLAG_RIGHT; /* it falls the other way */
         uint16_t idx = ed->doc.shape_count++;
         ed->doc.shapes[idx] = copy;
         pl->sel_kind = SB_SEL_SHAPE;
@@ -992,6 +993,7 @@ static void step_one_player(SbEditor* ed, uint8_t port, const SbEditorInput* in)
         if (in->pressed & SB_BTN_Y) {
             s->behav_kind = (uint8_t)((s->behav_kind + 1u) % SB_BH_COUNT);
             s->behav_period = 0;
+            s->behav_cw = 0; /* a spin's direction is not a topple's side */
             s->behav_a = (s->behav_kind == SB_BH_MOVE) ? 30.0f :
                          (s->behav_kind == SB_BH_BOUNCE) ? SB_DEFAULT_BOUNCE_POWER :
                          (s->behav_kind == SB_BH_CONVEYOR) ? SB_DEFAULT_CONVEYOR_SPEED :
@@ -1031,7 +1033,9 @@ static void put_bef32(uint8_t* p, float f) { uint32_t b = 0; memcpy(&b, &f, 4); 
 /* Behaviours the native module runs from the SBB2 table (move, spin and swing are animations). */
 static bool sb_native_behaviour(uint8_t k) {
     return (k >= SB_BH_CRUMBLE && k <= SB_BH_BREAKABLE) || k == SB_BH_PENDULUM || k == SB_BH_SEESAW || k == SB_BH_BRIDGE ||
-           k == SB_BH_CANNON;
+           k == SB_BH_CANNON || k == SB_BH_TOPPLE || k == SB_BH_PORTAL ||
+           k == SB_BH_VINE || k == SB_BH_LOG || k == SB_BH_SAND || k == SB_BH_CRATER || k == SB_BH_BUMPER ||
+           k == SB_BH_ORB;
 }
 
 int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
@@ -1056,7 +1060,7 @@ int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
         const SbEdShape* s = &ed->doc.shapes[i];
         if (!sb_native_behaviour(s->behav_kind)) continue;
         out[off + 0] = s->behav_kind;
-        out[off + 1] = s->behav_cw ? 1u : 0u;
+        out[off + 1] = s->behav_cw; /* topple: falls right; portal: mirror, exit only */
         if (sb_editor_shape_pristine(ed, i)) {
             /* still drawn by the baked stage: its effect works on the baked group and joint, as baked */
             const int16_t* ref = ed->baked_ref[s->baked - 1u];
@@ -1183,6 +1187,18 @@ static int save_json_to(const SbEditor* ed, const char* path) {
             else if (s->behav_kind == SB_BH_SEESAW && s->behav_a != 0.0f) fprintf(f, ", \"tilt\": %.2f", s->behav_a);
             else if (s->behav_kind == SB_BH_BRIDGE && s->behav_a >= 0.5f) fprintf(f, ", \"chain\": %d", (int)(s->behav_a + 0.5f));
             else if (s->behav_kind == SB_BH_LOOP) fprintf(f, ", \"width\": %.2f, \"height\": %.2f", s->behav_a, s->behav_b);
+            else if (s->behav_kind == SB_BH_SAND && s->behav_a >= 0.5f) fprintf(f, ", \"pit\": %d", (int)(s->behav_a + 0.5f));
+            else if (s->behav_kind == SB_BH_CRATER && (s->behav_cw & SB_CRATER_FLAG_SWITCH)) fprintf(f, ", \"switch\": true");
+            else if (s->behav_kind == SB_BH_BUMPER && (s->behav_cw & SB_BUMPER_FLAG_UP)) fprintf(f, ", \"up\": true");
+            else if (s->behav_kind == SB_BH_TOPPLE) {
+                if (s->behav_a >= 1.0f) fprintf(f, ", \"damage\": %.0f", s->behav_a);
+                if (s->behav_cw & SB_TOPPLE_FLAG_RIGHT) fprintf(f, ", \"falls\": \"right\"");
+            }
+            else if (s->behav_kind == SB_BH_PORTAL) {
+                fprintf(f, ", \"pair\": %d", (int)(s->behav_a + 0.5f));
+                if (s->behav_cw & SB_PORTAL_FLAG_MIRROR) fprintf(f, ", \"mirror\": true");
+                if (s->behav_cw & SB_PORTAL_FLAG_EXIT) fprintf(f, ", \"exit\": true");
+            }
             else if (s->behav_kind == SB_BH_CANNON) {
                 fprintf(f, ", \"apex\": [%.2f, %.2f]", s->x + s->behav_a, s->y + s->behav_b);
                 if (s->behav_period & 0xFFu) fprintf(f, ", \"hold\": %u", (unsigned)(s->behav_period & 0xFFu));
@@ -1428,6 +1444,49 @@ static bool parse_shape(const char* item, SbEdShape* s) {
             if (!(flight == flight)) flight = 0.0f;
             s->behav_period = (uint16_t)((uint32_t)sb_clampf(hold, 0.0f, (float)SB_CANNON_MAX_FRAMES) |
                                          ((uint32_t)sb_clampf(flight, 0.0f, (float)SB_CANNON_MAX_FRAMES) << 8));
+        }
+        else if (s->behav_kind == SB_BH_TOPPLE) {
+            /* damage: to topple it (1..999 whole; 0 the default 30); falls: "left" or "right"; period: frames it lies
+             * down (stagedoc.normalize) */
+            json_extract_num(bh, "damage", &s->behav_a);
+            if (!(s->behav_a == s->behav_a)) s->behav_a = 0.0f;
+            s->behav_a = (float)(int)sb_clampf(s->behav_a, 0.0f, SB_TOPPLE_MAX_DAMAGE);
+            s->behav_b = 0.0f;
+            s->behav_cw = (json_extract_str(bh, "falls", tmp, sizeof(tmp)) && strcmp(tmp, "right") == 0)
+                              ? SB_TOPPLE_FLAG_RIGHT : 0u;
+        }
+        else if (s->behav_kind == SB_BH_SAND) {
+            /* pit: which pit (0 or 1) the segment belongs to (stagedoc.normalize) */
+            json_extract_num(bh, "pit", &s->behav_a);
+            if (!(s->behav_a == s->behav_a)) s->behav_a = 0.0f;
+            s->behav_a = (float)(int)(sb_clampf(s->behav_a, 0.0f, (float)(SB_MAX_SANDS - 1u)) + 0.5f);
+            s->behav_b = 0.0f;
+            s->behav_cw = 0u;
+        }
+        else if (s->behav_kind == SB_BH_BUMPER) {
+            /* up: launches straight up (a plunger pad), not away from it (stagedoc.normalize) */
+            s->behav_a = s->behav_b = 0.0f;
+            s->behav_cw = (json_extract_bool(bh, "up", &bval) && bval) ? SB_BUMPER_FLAG_UP : 0u;
+        }
+        else if (s->behav_kind == SB_BH_CRATER) {
+            /* switch: this shape is the field's switch, not a segment (stagedoc.normalize) */
+            s->behav_a = s->behav_b = 0.0f;
+            s->behav_cw = (json_extract_bool(bh, "switch", &bval) && bval) ? SB_CRATER_FLAG_SWITCH : 0u;
+        }
+        else if (s->behav_kind == SB_BH_VINE || s->behav_kind == SB_BH_LOG || s->behav_kind == SB_BH_ORB) {
+            s->behav_a = s->behav_b = 0.0f; /* nothing to set: it hangs from its top edge, as long as it is tall */
+            s->behav_cw = 0u;
+        }
+        else if (s->behav_kind == SB_BH_PORTAL) {
+            /* pair: which pair (0..7); mirror: comes out mirrored along its mouth; exit: sends nobody
+             * (stagedoc.normalize) */
+            json_extract_num(bh, "pair", &s->behav_a);
+            if (!(s->behav_a == s->behav_a)) s->behav_a = 0.0f;
+            s->behav_a = (float)(int)(sb_clampf(s->behav_a, 0.0f, (float)(SB_PORTAL_MAX_PAIRS - 1u)) + 0.5f);
+            s->behav_b = 0.0f;
+            s->behav_cw = 0u;
+            if (json_extract_bool(bh, "mirror", &bval) && bval) s->behav_cw |= SB_PORTAL_FLAG_MIRROR;
+            if (json_extract_bool(bh, "exit", &bval) && bval) s->behav_cw |= SB_PORTAL_FLAG_EXIT;
         }
         else if (s->behav_kind == SB_BH_BRIDGE) {
             /* chain: which bridge (0 or 1) the plank belongs to (stagedoc.normalize) */
@@ -2035,7 +2094,9 @@ bool sb_editor_shape_pristine(const SbEditor* ed, uint16_t i) {
     if (!s->baked || s->baked > ed->baked_count || !ed->baked_ok[s->baked - 1u]) return false;
     /* a pendulum moves by what happens in the match: the live pool always draws it, never the baked copy */
     if (s->behav_kind == SB_BH_PENDULUM || s->behav_kind == SB_BH_SEESAW || s->behav_kind == SB_BH_BRIDGE ||
-        s->behav_kind == SB_BH_LOOP) return false; /* a loop is never baked as it moves */
+        s->behav_kind == SB_BH_LOOP || s->behav_kind == SB_BH_TOPPLE || s->behav_kind == SB_BH_PORTAL ||
+        s->behav_kind == SB_BH_VINE || s->behav_kind == SB_BH_LOG || s->behav_kind == SB_BH_SAND ||
+        s->behav_kind == SB_BH_CRATER || s->behav_kind == SB_BH_BUMPER || s->behav_kind == SB_BH_ORB) return false; /* a loop is never baked as it moves */
     /* nor a worn crumble: it darkens and falls without collision, which only the pool can draw */
     if (s->behav_kind == SB_BH_CRUMBLE && s->behav_a >= 1.0f) return false;
     /* the first shape carrying this tag is the baked one; a copy (pasted, mirrored) is a new shape */
@@ -2218,7 +2279,8 @@ static const char* const k_texture_names[] = {
     "Sand", "Checker", "White", "Water", "Tile", "Grate", "Cloud", "Space"
 };
 static const char* const k_effect_names[] = { "None", "Move", "Spin", "Crumble", "Bounce", "Conveyor", "Breakable",
-                                              "Swing", "Pendulum", "Seesaw", "Bridge", "Cannon", "Loop" };
+                                              "Swing", "Pendulum", "Seesaw", "Bridge", "Cannon", "Loop", "Topple", "Portal", "Vine", "Log", "Sand",
+                                              "Crater", "Bumper", "Orb" };
 static const char* const k_host_names[SB_HOST_COUNT] = {
     "Battlefield", "Final Dest", "Dream Land", "Yoshi's Story", "Fountain"
 };

@@ -351,11 +351,52 @@ static void animate(const SbEdShape* s, uint32_t frame, float pend_angle, float*
         *rot += ang;
         return;
     }
-    if (s->behav_kind == SB_BH_SEESAW || s->behav_kind == SB_BH_BRIDGE || s->behav_kind == SB_BH_CRUMBLE) {
+    if (s->behav_kind == SB_BH_SEESAW || s->behav_kind == SB_BH_BRIDGE || s->behav_kind == SB_BH_CRUMBLE ||
+        s->behav_kind == SB_BH_SAND || s->behav_kind == SB_BH_CRATER) {
         /* tilted about its own centre by the angle its behaviour reached (a bridge plank also moves by its offset,
          * a worn crumble tumbles as it falls) */
         float ang = pend_angle;
         if (!(ang == ang) || ang > 2.0f || ang < -2.0f) ang = 0.0f; /* the engine keeps it within its stops */
+        *rot += ang;
+        return;
+    }
+    if (s->behav_kind == SB_BH_PORTAL) {
+        /* a round or polygon portal turns as it swirls (even pairs one way, odd the other); its mouth stays put */
+        if (s->kind == 2 || s->kind == 4) {
+            int pair = (s->behav_a == s->behav_a && s->behav_a > 0.0f && s->behav_a < 100.0f) ? (int)(s->behav_a + 0.5f) : 0;
+            float a = (float)(frame % 7540u) * SB_PORTAL_SPIN; /* 7540 frames: within float precision, ~60 turns */
+            *rot += (pair & 1) ? -a : a;
+        }
+        return;
+    }
+    if (s->behav_kind == SB_BH_LOG) {
+        /* rolled about its own centre (its bob is its offset) */
+        float ang = pend_angle;
+        if (!(ang == ang) || ang > 3.5f || ang < -3.5f) ang = 0.0f; /* the engine keeps it within a half turn */
+        *rot += ang;
+        return;
+    }
+    if (s->behav_kind == SB_BH_VINE) {
+        /* swung about the middle of its top edge by the angle the engine reached */
+        float ang = pend_angle;
+        if (!(ang == ang) || ang > 3.0f || ang < -3.0f) ang = 0.0f; /* the engine keeps it within 75 degrees either way */
+        float px, py;
+        sb_vine_pivot(*x, *y, s->h, *rot, &px, &py);
+        float c = cosf(ang), sn = sinf(ang), dx = *x - px, dy = *y - py;
+        *x = px + dx * c - dy * sn;
+        *y = py + dx * sn + dy * c;
+        *rot += ang;
+        return;
+    }
+    if (s->behav_kind == SB_BH_TOPPLE) {
+        /* turned about the bottom corner on the side it falls to */
+        float ang = pend_angle;
+        if (!(ang == ang) || ang > 2.0f || ang < -2.0f) ang = 0.0f; /* the engine keeps it within a quarter turn */
+        float px, py;
+        sb_topple_pivot(*x, *y, s->w, s->h, *rot, (s->behav_cw & SB_TOPPLE_FLAG_RIGHT) != 0u, &px, &py);
+        float c = cosf(ang), sn = sinf(ang), dx = *x - px, dy = *y - py;
+        *x = px + dx * c - dy * sn;
+        *y = py + dx * sn + dy * c;
         *rot += ang;
         return;
     }
@@ -440,18 +481,26 @@ static void put_rails(PoolWriter* pw, const SbEdShape* s, float sx, float sy, fl
 /* The seven segments of a digit (a top, b top right, c bottom right, d bottom, e bottom left, f top left, g middle). */
 static const uint8_t k_seg7[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
 
-/* A worn crumble's countdown ("2.0" .. "0.1": tenths of a second) centred on (cx, cy), in front of the stage. */
-static void put_counter(PoolWriter* pw, float cx, float cy, uint16_t tenths) {
-    if (tenths == 0u || pw->tri_cap == 0u) return;
-    if (tenths > 99u) tenths = 99u;
-    uint32_t rects = 1u; /* the point, and every lit segment: drawn whole or not at all */
-    for (uint16_t v = tenths, d = 0; d < 2u; d++, v /= 10u)
-        for (int k = 0; k < 7; k++) rects += (k_seg7[v % 10u] >> k) & 1u;
+/* A countdown centred on (cx, cy), in front of the stage (value: SB_COUNTER_*): tenths of a second ("2.0" .. "0.1",
+ * a worn crumble's) or a whole number (a topple's), one or two digits. */
+static void put_counter(PoolWriter* pw, float cx, float cy, uint16_t value) {
+    uint16_t v = (uint16_t)(value & SB_COUNTER_VALUE);
+    bool whole = (value & SB_COUNTER_WHOLE) != 0u;
+    if (v == 0u || pw->tri_cap == 0u) return;
+    if (v > 99u) v = 99u;
+    uint8_t digit[2] = { (uint8_t)(v / 10u), (uint8_t)(v % 10u) };
+    uint8_t nd = (whole && v < 10u) ? 1u : 2u; /* a whole number drops its leading zero */
+    uint32_t rects = whole ? 0u : 1u; /* the point, and every lit segment: drawn whole or not at all */
+    for (uint8_t d = 2u - nd; d < 2u; d++)
+        for (int k = 0; k < 7; k++) rects += (k_seg7[digit[d]] >> k) & 1u;
     if ((uint32_t)pw->tri_used + 2u * rects > pw->tri_cap) return;
+    uint32_t tint = pw->tint;
+    if (value & SB_COUNTER_WHITE) pw->tint = SB_POOL_COUNTER_WHITE;
+    else if (value & SB_COUNTER_AMBER) pw->tint = SB_POOL_COUNTER_AMBER;
     float h = SB_POOL_COUNTER_H, w = SB_POOL_COUNTER_W, t = SB_POOL_COUNTER_T, gap = 2.0f * t;
     float x0[2] = { cx - gap * 0.5f - w, cx + gap * 0.5f };
-    uint8_t digit[2] = { (uint8_t)(tenths / 10u), (uint8_t)(tenths % 10u) };
-    for (int d = 0; d < 2; d++) {
+    if (nd == 1u) x0[1] = cx - w * 0.5f;
+    for (int d = 2 - (int)nd; d < 2; d++) {
         float l = x0[d], r = x0[d] + w, b = cy - h * 0.5f, m = cy, tp = cy + h * 0.5f;
         float seg[7][4] = { /* x0, y0, x1, y1 */
             { l, tp - t, r, tp }, { r - t, m, r, tp }, { r - t, b, r, m }, { l, b, r, b + t },
@@ -463,9 +512,12 @@ static void put_counter(PoolWriter* pw, float cx, float cy, uint16_t tenths) {
             put_rect(pw, q);
         }
     }
-    float dot[4][2] = { { cx - t * 0.5f, cy - h * 0.5f }, { cx + t * 0.5f, cy - h * 0.5f },
-                        { cx + t * 0.5f, cy - h * 0.5f + t }, { cx - t * 0.5f, cy - h * 0.5f + t } };
-    put_rect(pw, dot);
+    if (!whole) {
+        float dot[4][2] = { { cx - t * 0.5f, cy - h * 0.5f }, { cx + t * 0.5f, cy - h * 0.5f },
+                            { cx + t * 0.5f, cy - h * 0.5f + t }, { cx - t * 0.5f, cy - h * 0.5f + t } };
+        put_rect(pw, dot);
+    }
+    pw->tint = tint;
 }
 
 /* ghost: drawn like a decoration (filled, no collision), as a falling worn crumble. */

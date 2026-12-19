@@ -64,7 +64,7 @@ typedef struct SbPoolLive {
     /* Appended. */
     float    scale_x[SB_ED_MAX_SHAPES];    /* 0 or 1: as drawn; else the shape's width times this about its centre (a
                                             * worn crumble unfolding, a bridge plank stretched between its nodes) */
-    uint16_t counter[SB_ED_MAX_SHAPES];    /* 0, or a worn crumble's countdown under it in tenths of a second */
+    uint16_t counter[SB_ED_MAX_SHAPES];    /* 0, or a countdown under it (SB_COUNTER_*: a worn crumble's tenths, a topple's) */
 } SbPoolLive;
 
 #define SB_POOL_COUNTER_GAP    7.5f        /* a countdown's middle sits this far below its shape (Crumble Tiles) */
@@ -72,6 +72,8 @@ typedef struct SbPoolLive {
 #define SB_POOL_COUNTER_W      4.0f
 #define SB_POOL_COUNTER_T      1.1f
 #define SB_POOL_COUNTER_TINT   0x01FFE66Eu /* yellow, on the white texture */
+#define SB_POOL_COUNTER_WHITE  0x01F5F5F5u /* SB_COUNTER_WHITE (a standing topple's damage left) */
+#define SB_POOL_COUNTER_AMBER  0x01FFBE3Cu /* SB_COUNTER_AMBER (a fallen topple's seconds) */
 #define SB_POOL_COUNTER_TEXTURE 10u
 #define SB_POOL_RAIL_HEIGHT    7.5f        /* a bridge plank's rope rail runs this far above its top, */
 #define SB_POOL_RAIL_T         0.8f        /* this thick, with a post of the same width at its left end */
