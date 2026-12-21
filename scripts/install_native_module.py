@@ -17,7 +17,7 @@ when the code it expects has moved):
 Melee Unlocked 1.0.78 also ships a copy of native/stagebuilder/ in sourceport/game/mexstages/stagebuilder (with
 extra code in mexstages/stagebuilder_fork/ that calls into it): native/stagebuilder/ is kept identical to that copy.
 Build with the same Melee Unlocked version as the install you run it in (the host refuses another version's
-game library). Checked against v1.0.94 (host API 44).
+game library). Checked against v1.1.1 (host API 44).
 """
 import argparse
 import os
