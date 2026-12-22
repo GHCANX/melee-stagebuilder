@@ -23,6 +23,8 @@
 #include <melee/ft/ft_081B.h>
 #include <melee/ft/ftdevice.h>
 #include <melee/ft/ftlib.h>
+#include <melee/ft/ftparts.h>
+#include <melee/ft/kinds/ftCommon/ftCo_Bury.h>
 #include <melee/ft/kinds/ftCommon/ftCo_Fall.h>
 #include <melee/gr/ground.h>
 #include <melee/gr/grdatfiles.h>
@@ -32,6 +34,7 @@
 #include <melee/if/ifall.h>
 #include <melee/it/inlines.h>
 #include <melee/it/it_26B1.h>
+#include <melee/it/itdrop.h>
 #include <melee/it/item.h>
 #include <melee/it/kinds/itflipper.h>
 #include <melee/it/types.h>
@@ -385,6 +388,21 @@ static void* host_spawn_item(void* ctx, uint8_t item_kind, float x, float y) {
     sp.facing_dir = 1.0f;
     sp.x48_ground_or_air = GA_Air;
     return Item_80268B18(&sp);
+}
+
+/* Crater Field's buried items: the item-drop spawner (enemies too), popping up at vy. */
+static void* host_spawn_drop(void* ctx, uint8_t item_kind, float x, float y, float vy) {
+    (void)ctx;
+    Vec3 pos = { x, y, 0.0f };
+    Item_GObj* g = it_8026F5C8(NULL, (ItemKind)item_kind, &pos);
+    if (g != NULL) {
+        Item* ip = GET_ITEM((HSD_GObj*)g);
+        if (ip != NULL) {
+            ip->x40_vel.x = 0.0f;
+            ip->x40_vel.y = vy;
+        }
+    }
+    return g;
 }
 
 static void host_query_item(void* ctx, void* item_gobj, SbItemStatus* out) {
@@ -967,6 +985,8 @@ static void host_command_fighter(void* ctx, void* fighter_gobj, const SbFighterC
         fp->xF0_ground_kb_vel = 0.0f;
     }
     if (f & SB_FC_FACING) fp->facing_dir = cmd->facing < 0.0f ? -1.0f : 1.0f;
+    /* the model's turn is TopN's rotation Y, facing x pi/2 (as every motion change sets it); a bury faces the camera */
+    if (f & SB_FC_MODEL_FACING) ftPartSetRotY(fp, 0, fp->facing_dir * (3.14159265f / 2.0f));
     if ((f & SB_FC_JUMPS) && fp->x1968_jumpsUsed > cmd->jumps) fp->x1968_jumpsUsed = cmd->jumps;
     if (f & SB_FC_SLOW) {
         float k = cmd->scale == cmd->scale ? cmd->scale : 1.0f;
@@ -974,6 +994,80 @@ static void host_command_fighter(void* ctx, void* fighter_gobj, const SbFighterC
         fp->self_vel.x *= k;
         if (fp->self_vel.y > 0.0f) fp->self_vel.y *= k;
         fp->gr_vel *= k;
+    }
+    if (f & SB_FC_TURN) {
+        float m[4];
+        for (int i = 0; i < 4; i++) {
+            m[i] = cmd->turn[i] == cmd->turn[i] ? cmd->turn[i] : 0.0f;
+            m[i] = m[i] < -1.0f ? -1.0f : m[i] > 1.0f ? 1.0f : m[i];
+        }
+        float sx = fp->self_vel.x, sy = fp->self_vel.y, kx = fp->x8c_kb_vel.x, ky = fp->x8c_kb_vel.y;
+        fp->self_vel.x = m[0] * sx + m[1] * sy;
+        fp->self_vel.y = m[2] * sx + m[3] * sy;
+        fp->x8c_kb_vel.x = m[0] * kx + m[1] * ky;
+        fp->x8c_kb_vel.y = m[2] * kx + m[3] * ky;
+    }
+    if ((f & SB_FC_BURY) && fp->ground_or_air == GA_Ground && fp->motion_id != ftCo_MS_Bury &&
+        fp->motion_id != ftCo_MS_BuryWait)
+        ftCo_800C0D0C(fg); /* the pitfall entry: Bury, then BuryWait until it mashes out */
+    if (f & SB_FC_ADDVEL) {
+        float vx = cmd->vx == cmd->vx ? cmd->vx : 0.0f, vy = cmd->vy == cmd->vy ? cmd->vy : 0.0f;
+        fp->self_vel.x += vx < -20.0f ? -20.0f : vx > 20.0f ? 20.0f : vx;
+        fp->self_vel.y += vy < -20.0f ? -20.0f : vy > 20.0f ? 20.0f : vy;
+    }
+    if ((f & SB_FC_MIRROR) && cmd->dy == cmd->dy && fabsf(cmd->dy) <= 1000.0f) {
+        /* Gravity Flip: across y = dy / 2, keeping the space its ECB covers (gravity_flip.c flipWorld) */
+        float pad = cmd->vx == cmd->vx && cmd->vx >= 0.0f && cmd->vx <= 10.0f ? cmd->vx : 1.0f;
+        float off = fp->coll_data.ecb.top.y + fp->coll_data.ecb.bottom.y + pad;
+        if (fp->ground_or_air == GA_Ground) { /* standing: it falls, its ground speed kept as air speed */
+            fp->self_vel.x = fp->gr_vel;
+            fp->self_vel.y = 0.0f;
+            ftCo_Fall_Enter(fg);
+        }
+        fp->cur_pos.y = cmd->dy - fp->cur_pos.y - off;
+        fp->prev_pos.y = cmd->dy - fp->prev_pos.y - off;
+        fp->coll_data.cur_pos.y = fp->coll_data.prev_pos.y = fp->coll_data.last_pos.y = fp->cur_pos.y;
+        fp->self_vel.y = -fp->self_vel.y;
+        fp->x8c_kb_vel.y = -fp->x8c_kb_vel.y;
+    }
+    if ((f & SB_FC_REFRESH) && fp->ground_or_air == GA_Air && fp->motion_id >= ftCo_MS_FallSpecial &&
+        fp->motion_id <= ftCo_MS_FallSpecialB) {
+        /* helpless after an up-B: Fall, so it can act again; Fall's entry clamps its drift, so its own speed and
+         * knockback are put back exactly (Portal Gap's refreshUpB) */
+        Vec3 sv = fp->self_vel, kv = fp->x8c_kb_vel;
+        ftCo_Fall_Enter(fg);
+        fp->self_vel = sv;
+        fp->x8c_kb_vel = kv;
+    }
+}
+
+/* Gravity Flip: the match camera drawn upside down while gravity is reversed. The view itself is the CObj flag
+ * SB_COBJ_FLIP_Y on the match camera's CObj (re-set every frame; a new match's camera starts without it), which the
+ * renderer reads; on a change the camera's positions are mirrored too (gravity_flip.c flipWorld). */
+#define SB_COBJ_FLIP_Y 0x00100000u
+extern Camera game_camera;
+static bool s_view_flipped = false;
+
+static void sb_mirror_cam(CameraTransformState* t, float axis2) {
+    t->interest.y = axis2 - t->interest.y;
+    t->target_interest.y = axis2 - t->target_interest.y;
+    t->position.y = axis2 - t->position.y;
+    t->target_position.y = axis2 - t->target_position.y;
+}
+
+static void host_set_view_flip(void* ctx, bool flipped, float axis2, uint8_t quake) {
+    (void)ctx;
+    if (!(axis2 == axis2) || fabsf(axis2) > 1000.0f) axis2 = 0.0f;
+    if (flipped != s_view_flipped) {
+        sb_mirror_cam(&game_camera.transform, axis2);
+        sb_mirror_cam(&game_camera.transform_copy, axis2);
+        s_view_flipped = flipped;
+    }
+    HSD_CObj* cobj = game_camera.gobj ? GET_COBJ(game_camera.gobj) : NULL;
+    if (cobj) cobj->flags = flipped ? (cobj->flags | SB_COBJ_FLIP_Y) : (cobj->flags & ~SB_COBJ_FLIP_Y);
+    if (quake) { /* Brinstar Depths' rumble */
+        Vec3 pos = { 0.0f, 0.0f, 0.0f };
+        Camera_RequestQuake(1, &pos);
     }
 }
 
@@ -998,6 +1092,8 @@ static const SbHostOps k_host_ops = {
     .set_counter       = host_set_counter,
     .set_camera        = host_set_camera,
     .command_fighter   = host_command_fighter,
+    .spawn_drop        = host_spawn_drop,
+    .set_view_flip     = host_set_view_flip,
 };
 
 /* ---- Pendulum hits on fighters: the game's per-fighter stage hazard check (ftCo_800C07F8, device type 1, the
@@ -1036,7 +1132,7 @@ static bool sb_pend_hurt(SbRuntimeCtx* rc, Fighter* fp, uint8_t slot, bool any, 
         n++;
     }
     if (!sb_pendulum_contact(&rc->state, slot, fp->player_idx, fp->x221B_b0, fp->facing_dir, caps, n, hit)) return false;
-    lbAudioAx_800237A8(SB_PEND_HIT_SFX, 127, 64); /* Pendulum Pit's home-run bat smash */
+    if (hit->sfx > 0) lbAudioAx_800237A8(hit->sfx, 127, 64); /* Pendulum Pit's home-run bat smash; bumpers: none */
     return true;
 }
 
@@ -1046,14 +1142,14 @@ static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
     if (!rc || !fobj || !arg || rc->editor.active) return false;
     Fighter* fp = GET_FIGHTER(fobj);
     if (!fp) return false;
-    /* The game has one stage hazard slot (ft_804D6570): pendulums, seesaws and rope bridges share this callback. */
+    /* The game has one stage hazard slot (ft_804D6570): pendulums, bumpers, seesaws, rope bridges and topples share it. */
     uint8_t slot = sb_fighter_slot(fp);
     SbStageHit hit;
     bool any = false, seesaw = false;
     for (uint16_t i = 0; i < rc->state.behav_count; i++) {
         uint8_t k = rc->state.behaviours[i].desc.kind;
-        if (k == SB_BH_PENDULUM) any = true;
-        if (k == SB_BH_SEESAW || k == SB_BH_BRIDGE) seesaw = true; /* both launch through sb_seesaw_launch */
+        if (k == SB_BH_PENDULUM || k == SB_BH_BUMPER) any = true; /* both hit hurtboxes through sb_pendulum_contact */
+        if (k == SB_BH_SEESAW || k == SB_BH_BRIDGE || k == SB_BH_TOPPLE) seesaw = true; /* all launch through sb_seesaw_launch */
     }
     if (!(seesaw && sb_seesaw_launch(&rc->state, slot, &hit)) && !sb_pend_hurt(rc, fp, slot, any, &hit)) return false;
     lbColl_80008D30_arg1* d = &s_pend_hit[slot];
@@ -1692,6 +1788,9 @@ static void sb_proc(HSD_GObj* gobj) {
         sn->stick_x = fp->input.lstick[0].x;
         sn->stick_y = fp->input.lstick[0].y;
         sn->percent = fp->dmg.x1830_percent;
+        sn->motion = (uint16_t)(fp->motion_id >= 0 && fp->motion_id < 0xFFFF ? fp->motion_id : 0xFFFF);
+        sn->kb_vel_y = fp->x8c_kb_vel.y; /* a meteor slams into Crater Field's ground */
+        sn->held = (uint32_t)fp->input.held_buttons[0];
         sn->shield = fp->x221B_b0 && fp->shield_hit.bone;
         sn->shield_x = sn->shield_y = sn->shield_r = 0.0f;
         if (sn->shield) {
@@ -1785,6 +1884,7 @@ static void sb_apply_doc_ranges(const SbEdDoc* d) {
 }
 
 static void sb_attach_common(int mover_map_id, int host, unsigned flags, bool always_attach) {
+    s_view_flipped = false; /* a new match: its camera starts the right way up */
     HSD_Archive* archive = grDatFiles_801C6330(0)->unk0;
     const uint8_t* sbb = archive ? (const uint8_t*)HSD_ArchiveGetPublicAddress(archive, "sb_behaviours") : NULL;
     if (!always_attach && !sbb && !s_session && !s_play_path[0]) {

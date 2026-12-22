@@ -468,6 +468,178 @@ a grab or a ledge ends the ride. The host moves the fighter through `command_fig
 its last positions too, its speed, its facing and its jumps). The ride lives in the match state, so rollback restores
 it; two cannons never hold the same fighter.
 
+### Topple
+
+A `topple` shape (`{"type": "topple", "damage", "falls", "period"}`) is one of Topple Towers' pillars
+(melee-physics-stages `tools/physics_stages/topple_towers.c`, `ToppleTowers.cs`), run by `gr_stagebuilder.c`
+(`step_topple`) and drawn by the live pool, which turns it about the bottom corner on its `falls` side
+(`sb_topple_pivot`). It has four states:
+
+- **standing**: an attack within its reach adds its strength (as the pendulum counts it) to the damage, once per 15
+  frames per fighter, with hitlag and the hitbox's sound for the attacker. A white count under it shows the damage
+  left; it darkens toward 40% as it takes damage and cracks (sound 0x5A) at half. At `damage` (1..999; 0 = 30) it
+  stops colliding, and anyone standing on it or hanging on its ledge is put in Fall.
+- **tipping**: it leans over faster and faster (0.004 radians a frame, gaining 0.0025 × (sin lean + 0.15) a frame).
+  A fighter within 14 units of its middle line is launched straight up once a fall, with a set knockback of 50 plus
+  800 × its speed, at most 120 (through `sb_seesaw_launch`, like the seesaw).
+- **down**: a quarter turn over it is solid again as a bridge (sound 0x5D), with an amber count of the seconds until
+  it rises. After `period` frames (0 = 1200) it waits until nobody stands on it.
+- **rising**: it swings back up in 75 frames without collision, and is solid and whole again once nobody is in its
+  space.
+
+The counts are whole numbers, so `set_counter` takes a value with flags (`SB_COUNTER_WHOLE`, `SB_COUNTER_WHITE`,
+`SB_COUNTER_AMBER`); a worn crumble's tenths are unchanged. `examples/topple_towers.json` is Topple Towers: two brick
+cliffs with a pit between them, a stone pillar on each inner edge that falls toward the middle, the two halves meeting
+as a bridge flush with the cliff tops, and a soft platform over each cliff. One difference from the old stage: lying
+down, the pillar is a solid box, so fighters below can't jump up through it (the old fallen half was a floor only).
+
+### Portal
+
+A `portal` shape (`{"type": "portal", "pair", "mirror", "exit"}`) is one of Portal Gap's portals (melee-physics-stages
+`tools/physics_stages/portal_gap.c`, `PortalGap.cs`), run by `gr_stagebuilder.c` (`step_portals`). Its mouth is the
+line through its centre along its width, turned by its rotation, and its front is its own +y side. Each frame every
+fighter's feet are traced from where they were last frame: one that crosses a mouth from the front to the back,
+within its width, is sent to the other portal with the same `pair` (0..7). It comes out behind that portal's mouth,
+as far along it and 4 units further past it, and its own speed and knockback are turned the same way: along the
+mouth stays along the mouth (flipped when the exit has `mirror`), into the mouth comes out of the back of the other.
+A helpless fighter (after an up-B) is put in Fall with its speeds kept exactly, so it can act again. Then it waits
+30 frames before any portal takes it again; both portals pulse wider for 12 frames and a sound plays. A portal with
+`exit` sends nobody, and fighters on a ledge, grabbing, grabbed or reviving are left alone. A pair more than 1000
+units apart either way sends nobody (the host moves a fighter at most that far).
+
+The host does the move through `command_fighter`: a teleport, the new `SB_FC_TURN` (its own speed and knockback times
+a 2×2 matrix) and `SB_FC_REFRESH` (FallSpecial to Fall). A round or polygon portal turns slowly in the live pool;
+its mouth stays as drawn. `examples/portal_gap.json` is Portal Gap: a metal deck with a soft platform over each half,
+an orange portal in the left pit whose exit hangs over the middle, so a fighter who falls in drops back onto the stage
+with the same speed, and a blue portal off each side, mirrored, so a fighter launched out of one side comes out of
+the other still flying outward and can be KO'd off the far side. The portals are octagons, not circles: a round fill
+costs 28 triangle slots, an octagon 12.
+
+### Vine
+
+A `vine` shape (`{"type": "vine"}`) is one of Vine Swing's vines (melee-physics-stages
+`tools/physics_stages/vine_swing.c`, `VineSwing.cs`), run by `gr_stagebuilder.c` (`step_vines`) and drawn by the
+live pool, which swings it about the middle of its top edge (`sb_vine_pivot`). It is as long as the shape is tall,
+starts at the angle it is drawn at (within 75°), and swings as a pendulum under 0.12 units/frame² of gravity:
+
+- **grab**: an airborne fighter holding L or R while jumping or falling, or air dodging, whose hand (the top of its
+  ECB, from the snapshot's `mid_y`) comes within 9 units of the vine (no closer than 16 to the pivot) grabs it there.
+  It is put in Fall with one jump used, and the vine takes on its speed (averaged with anyone already on it).
+- **riding**: every frame the rider is moved so its hand is on its grip, with the swing's speed and no knockback, and
+  its stick pumps the swing (0.035 a frame at full tilt). The swing is damped (0.997 ridden, 0.985 empty), limited
+  to 4.2 units a frame at the grip and to 75° either way. Shielding again keeps it on.
+- **letting go**: a jump (the double jump, or a character's own jump with X, Y or stick up) adds 0.8 of the swing's
+  speed plus 0.6 up and gives the double jump back; stick down (not a down-air) drops with the swing; a hit, a grab
+  or anything but falling or an aerial lets go. It can't grab again for 20 frames.
+- **attacks** that touch a vine (other than the one held) push it the way the attacker faces, by strength × 0.0016,
+  with the hitbox's sound and no hitlag.
+
+The snapshot carries the fighter's motion id and held buttons for this (`motion`, `held`), and the host's
+`command_fighter` gained `SB_FC_ADDVEL` (add to its own speed). `examples/vine_swing.json` is Vine Swing: two jungle
+cliffs over a pit with a stone island in the middle, a soft platform over each cliff, and four vines (78, 66, 66 and
+78 long) hanging from a branch at y = 112.
+
+### Log
+
+A `log` shape (`{"type": "log"}`) is Log Roll's drum (melee-physics-stages `tools/physics_stages/log_roll.c`,
+`LogRoll.cs`), run by `gr_stagebuilder.c` (`step_log`) and drawn by the live pool, which rolls it about its centre
+and moves it by its bob. Its top surface moves at a speed (at most 2.56 units a frame) that carries everyone standing
+on it (the conveyor op). A fighter standing on it pushes the surface back by its ground speed × weight × 0.000176,
+so running right turns the top left and carries you back; the spin loses 1.5% a frame to friction. It sinks under
+the weight of whoever stands on it (about 3 units for a 100-weight fighter), a landing kicks it down by weight × fall
+speed, and it bobs on a 2-unit swell every 4 seconds, from 9 units below where it is drawn to 4 above. A hit that
+touches it changes the spin by its torque about the centre (strength as the pendulum counts it) and pushes it up or
+down, with the hit sound and no hitlag. `examples/log_roll.json` is Log Roll: a 112-wide wooden drum half-sunk in water,
+with a soft platform on each side. Not ported: Great Bay's splash where fighters cross the water line.
+
+### Sand
+
+A `sand` shape (`{"type": "sand", "pit"}`) is one segment of Quicksand Pit's sand (melee-physics-stages
+`tools/physics_stages/quicksand_pit.c`, `QuicksandPit.cs`), run by `gr_stagebuilder.c` (`step_sand`) and drawn by the
+live pool. All segments with the same `pit` (0 or 1, so two pits per stage) make one pit: they are sorted left to
+right and the points where neighbouring segments meet become nodes (at most 16 segments a pit), with the two outer
+nodes pinned level. A fighter standing on the sand presses the two nodes under it down by weight × 0.0056 a frame (at
+most 0.7), to 16 units deep; nodes nobody stands on rise back at full depth over 8 seconds, and every node is pulled
+8% a frame toward its neighbours, so the sand sinks into a bowl. Each segment is moved, turned and stretched to follow
+its two nodes, as a rope bridge plank does.
+
+On the sand a fighter keeps 86% of its ground speed a frame, down to 70% at full depth, and a jump off it loses up to
+45% of its height. After 75 frames on the sand (counting down twice as fast off it) a fighter standing, walking,
+crouching or landing is stuck: held where it was caught with no ground speed, and its rise capped to a hop (0.9 a
+frame), for 120 frames; each jump attempt cuts 20 off that, and a hit, a grab or rising 10 units above the sand frees
+it at once. It is then immune for 240 frames. A fighter knocked down on the sand is buried (the game's own pitfall
+states, so it mashes out as from Pitfall), and its facing, which the Bury states turn, is put back when it comes out.
+`examples/quicksand_pit.json` is Quicksand Pit: twelve sand segments in a stone block, with a soft metal platform
+over each side.
+
+### Crater
+
+`crater` shapes (`{"type": "crater"}`) are Crater Field's ground (melee-physics-stages
+`tools/physics_stages/crater_field.c`, `CraterField.cs`), run by `gr_stagebuilder.c` (`step_crater`) and drawn by the
+live pool. Every crater shape is a segment of the stage's one field (at most 48), sorted left to right; the points
+where neighbouring segments meet are nodes, and each can be dug as deep as the shallower segment beside it is tall.
+
+- **Digging.** A downward attack (angle 181 to 359, not the Sakurai angle) whose hitbox reaches within 2 units of the
+  ground, with strength (damage + base knockback × 0.10 + growth × 0.05) of 8 or more, digs a bowl half its strength
+  deep (at most 24) and 14 + 0.6 × depth wide either way, with its hit sound; that fighter's attacks dig again after 20
+  frames. A fighter falling onto the ground (its own and its knockback's speed, so meteors count) digs by weight ×
+  speed² over 540, × 0.016. The ground sinks toward what was dug at 2 units a frame and never rises by itself; a slope
+  limit (a step at most 1.5 × the node spacing) lowers the higher side, so craters widen as they deepen. Ground dug
+  deeper than 1.5 turns from grass to earth (a tint), and a segment dug as deep as it is tall is a hole: hidden, with
+  no collision.
+- **Buried items.** Six items (Mr. Saturn, crate, barrel, capsule, Goomba, ReDead or Octorok) are buried at random
+  spots across the field, 8 to 51 deep. Once the ground over one is dug down to it, it pops out 4 units above the
+  ground, rising at 2.2 (the game's item-drop spawner, so enemies work); one under a hole is lost. The spots come from
+  the stage's own random generator, saved in the stage state and seeded by the field's layout, so every client and
+  replay agrees.
+- **The switch.** The crater shape with `"switch": true` is the switch, not a segment. Any attack that touches it
+  (hitlag by its damage) refills the field: the ground rises back at 0.6 units a frame, holes close, and fighters up
+  to 40 units under the rising ground are lifted onto it. The switch is red when ready, grey and pressed down while
+  the field refills, and amber as it rises back over 150 frames; then a new set of items is buried away from the old
+  spots.
+
+`examples/crater_field.json` is Crater Field: forty 8-wide grass segments 126 deep between the side blast zones, with
+a metal platform over the middle carrying the switch. Each segment follows its two nodes by moving, turning and
+stretching (the old stage sheared it, so its sides stayed upright). Not ported: the outer walls that followed the end
+nodes (the end segments' own sides stand in for them) and Hyrule Temple's dynamics wind.
+
+### Bumper
+
+A `bumper` shape (`{"type": "bumper", "up"}`) is one of Smash Pinball's bumpers (melee-physics-stages
+`HsdTools/PinballStage`, whose bumpers and plunger pad were damage-floor lines set up by `tools/build_pinball_stage.py`).
+Its hit area is the capsule inscribed in the shape: a circle for a circle or a regular polygon, a bar with round ends
+for a slab. A fighter whose hurtbox touches it is hit as a stage hazard (`sb_pendulum_contact`, the same per-fighter
+callback the pendulum uses): 10% with growth 110 and set knockback 155, launched from the capsule's core through the
+contact point; with `"up": true` (the plunger pad) 6%, growth 100 and set knockback 185, straight up whichever way the
+fighter faces. A raised shield is left alone. It hits the same fighter again 20 frames later, and flashes white for 8
+frames after a hit (`set_tint`). `examples/smash_pinball.json` is Smash Pinball: a
+cabinet with a domed glass top, three octagonal bumpers, a plunger chute on the right where everyone starts with the
+pad at its bottom, two drop-through side platforms, return ramps either side of the centre drain, and two flippers
+that rise and sink over the drain (`move`). Differences: the flippers move on a fixed 8-second cycle instead of
+Fountain of Dreams' own platform timing, the hits use the normal element instead of the old fire sparks, and the
+stage spawns no Flipper items (the editor does not load `objects` yet).
+
+### Orb
+
+An `orb` shape (`{"type": "orb"}`) is Gravity Flip's switch (melee-physics-stages `tools/physics_stages/gravity_flip.c`,
+`GravityFlip.cs`), run by `gr_stagebuilder.c` (`step_orb`; one orb a stage). Build the stage as two copies facing each
+other across the horizontal line through the orb's centre. A hitbox that sweeps through the orb (from where it was
+last frame) gives its attacker hitlag for half its damage and, unless the orb is resting, charges it by its strength
+(damage + base knockback × 0.10 + growth × 0.05); each fighter's hits count again 20 frames later, and whoever charged
+it last owns it (`set_owner`: their colour on it). At 60 gravity reverses: every fighter that is not dead, reviving, on
+a ledge or in a grab is mirrored across the line (`SB_FC_MIRROR`: its height kept clear of the surface by its ECB plus
+1, its vertical speeds turned round, a standing one put in Fall with its ground speed), and the host draws the match
+upside down from then on (`set_view_flip`, which also mirrors the camera on the change and rumbles it for 30 frames),
+so everyone falls "up" onto the other copy on screen. The orb then rests 600 frames; its counter shows how full it is
+(white, in percent), then the seconds of rest left (amber). The next full charge turns everything back.
+
+In Melee Unlocked the upside-down view is the CObj flag `0x00100000` on the match camera, set every frame by the host;
+the decomp hook (`stagebuilder-native.patch`) negates that camera's view matrix y row and swaps front and back face
+culling while it draws. `examples/gravity_flip.json` is Gravity Flip: a stone block with a soft platform each side,
+the same hanging upside down above it (its platforms drawn only), and the orb between them. Differences: the flip
+sound is a common one instead of Brinstar Depths' rock sound, the orb shows its charge as a number instead of a ring,
+and the revive platform starts from the stage's respawn point as usual.
+
 ### Rope bridge
 
 A `bridge` shape (`{"type": "bridge", "chain"}`) is one plank of Rope Bridge (melee-physics-stages
@@ -509,8 +681,9 @@ pivot with it, and a stage from before has none. The baker uses it as the mover'
 translation), and the live pool turns the shape's centre about it along with the shape. Shapes with the same pivot
 and period turn as one body: `examples/barrel_roll.json` is Barrel Roll (melee-physics-stages
 `tools/physics_stages/barrel_roll.c`), a hollow square of four slabs with four platforms inside, turning once every
-1500 frames about (0, 100). The old stage's one-second delay and four-second ease-in are left out: the turn is a
-looping animation from frame 0, so rollback and in-between frames treat it like any other spin. Its lines are
+1500 frames about (0, 100). With `"ease": true` (flags bit1) the turn waits 60 frames, then speeds up evenly over 240
+frames to full speed, as the old stage did; the turn is still a pure function of the match frame (`sb_spin_turn`), so
+rollback and in-between frames treat it like any other spin. A baked spin turns at full speed from the start. Its lines are
 dynamic, so a slab re-sorts into floor, wall or ceiling as it turns, and a platform is solid only while it faces up.
 
 ### Worn crumble

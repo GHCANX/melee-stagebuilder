@@ -1,0 +1,32 @@
+{
+  "name": "Quicksand Pit",
+  "host": "battlefield",
+  "background": "sunset",
+  "music": "brinstar",
+  "title_card": true,
+  "blast": [-220, 220, 190, -120],
+  "camera": [-160, 160, 130, -70],
+  "camera_distance": [180, 1000],
+  "spawns": [[-80, 5], [80, 5], [-55, 5], [55, 5]],
+  "respawn": [0, 80],
+  "items": [[0, 10], [-80, 8], [80, 8], [-49, 42], [49, 42], [-25, 10], [25, 10], [0, 70]],
+  "shapes": [
+    {"kind": "slab", "solidity": "above", "texture": "sand", "x": -41.25, "y": -14, "w": 7.5, "h": 28, "behaviour": {"type": "sand"}},
+    {"kind": "slab", "solidity": "above", "texture": "sand", "x": -33.75, "y": -14, "w": 7.5, "h": 28, "behaviour": {"type": "sand"}},
+    {"kind": "slab", "solidity": "above", "texture": "sand", "x": -26.25, "y": -14, "w": 7.5, "h": 28, "behaviour": {"type": "sand"}},
+    {"kind": "slab", "solidity": "above", "texture": "sand", "x": -18.75, "y": -14, "w": 7.5, "h": 28, "behaviour": {"type": "sand"}},
+    {"kind": "slab", "solidity": "above", "texture": "sand", "x": -11.25, "y": -14, "w": 7.5, "h": 28, "behaviour": {"type": "sand"}},
+    {"kind": "slab", "solidity": "above", "texture": "sand", "x": -3.75, "y": -14, "w": 7.5, "h": 28, "behaviour": {"type": "sand"}},
+    {"kind": "slab", "solidity": "above", "texture": "sand", "x": 3.75, "y": -14, "w": 7.5, "h": 28, "behaviour": {"type": "sand"}},
+    {"kind": "slab", "solidity": "above", "texture": "sand", "x": 11.25, "y": -14, "w": 7.5, "h": 28, "behaviour": {"type": "sand"}},
+    {"kind": "slab", "solidity": "above", "texture": "sand", "x": 18.75, "y": -14, "w": 7.5, "h": 28, "behaviour": {"type": "sand"}},
+    {"kind": "slab", "solidity": "above", "texture": "sand", "x": 26.25, "y": -14, "w": 7.5, "h": 28, "behaviour": {"type": "sand"}},
+    {"kind": "slab", "solidity": "above", "texture": "sand", "x": 33.75, "y": -14, "w": 7.5, "h": 28, "behaviour": {"type": "sand"}},
+    {"kind": "slab", "solidity": "above", "texture": "sand", "x": 41.25, "y": -14, "w": 7.5, "h": 28, "behaviour": {"type": "sand"}},
+    {"kind": "box", "solidity": "solid", "texture": "stone", "x": -77.5, "y": -22.5, "w": 65, "h": 45},
+    {"kind": "box", "solidity": "solid", "texture": "stone", "x": 77.5, "y": -22.5, "w": 65, "h": 45},
+    {"kind": "box", "solidity": "solid", "texture": "stone", "x": 0, "y": -36.5, "w": 90, "h": 17},
+    {"kind": "slab", "solidity": "platform", "texture": "metal", "x": -49, "y": 34.75, "w": 38, "h": 2.5},
+    {"kind": "slab", "solidity": "platform", "texture": "metal", "x": 49, "y": 34.75, "w": 38, "h": 2.5}
+  ]
+}

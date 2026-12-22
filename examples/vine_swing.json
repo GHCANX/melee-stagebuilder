@@ -1,0 +1,31 @@
+{
+  "name": "Vine Swing",
+  "host": "battlefield",
+  "background": "sky",
+  "music": "yoshistory",
+  "title_card": true,
+  "blast": [-240, 240, 230, -110],
+  "camera": [-175, 175, 150, -60],
+  "camera_distance": [180, 1000],
+  "spawns": [[-100, 5], [100, 5], [-78, 5], [78, 5]],
+  "respawn": [0, 85],
+  "items": [[-100, 20], [100, 20], [-96, 50], [96, 50], [0, 10], [-75, 15], [75, 15], [0, 60]],
+  "shapes": [
+    {"kind": "box", "solidity": "solid", "texture": "dirt", "x": -96, "y": -65, "w": 68, "h": 130, "ledges": true},
+    {"kind": "box", "solidity": "solid", "texture": "dirt", "x": 96, "y": -65, "w": 68, "h": 130, "ledges": true},
+    {"kind": "box", "solidity": "deco", "texture": "grass", "x": -96, "y": -1.25, "w": 68, "h": 2.5, "z": 1},
+    {"kind": "box", "solidity": "deco", "texture": "grass", "x": 96, "y": -1.25, "w": 68, "h": 2.5, "z": 1},
+    {"kind": "box", "solidity": "solid", "texture": "stone", "x": 0, "y": -15, "w": 36, "h": 14, "ledges": true},
+    {"kind": "box", "solidity": "deco", "texture": "grass", "x": 0, "y": -9, "w": 36, "h": 2, "z": 1},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": -96, "y": 32.5, "w": 30, "h": 3},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 96, "y": 32.5, "w": 30, "h": 3},
+    {"kind": "box", "solidity": "deco", "texture": "wood", "x": 0, "y": 115.5, "w": 300, "h": 7, "z": -6},
+    {"kind": "box", "solidity": "deco", "texture": "wood", "x": -146, "y": -3, "w": 18, "h": 254, "z": -28},
+    {"kind": "box", "solidity": "deco", "texture": "wood", "x": 146, "y": -3, "w": 18, "h": 254, "z": -28},
+    {"kind": "box", "solidity": "deco", "texture": "grass", "x": 0, "y": 122, "w": 310, "h": 8, "z": -8},
+    {"kind": "box", "solidity": "deco", "texture": "grass", "x": -42, "y": 73.0, "w": 1.8, "h": 78, "behaviour": {"type": "vine"}},
+    {"kind": "box", "solidity": "deco", "texture": "grass", "x": -16, "y": 79.0, "w": 1.8, "h": 66, "behaviour": {"type": "vine"}},
+    {"kind": "box", "solidity": "deco", "texture": "grass", "x": 16, "y": 79.0, "w": 1.8, "h": 66, "behaviour": {"type": "vine"}},
+    {"kind": "box", "solidity": "deco", "texture": "grass", "x": 42, "y": 73.0, "w": 1.8, "h": 78, "behaviour": {"type": "vine"}}
+  ]
+}

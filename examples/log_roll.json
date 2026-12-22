@@ -1,0 +1,19 @@
+{
+  "name": "Log Roll",
+  "host": "battlefield",
+  "background": "sunset",
+  "music": "greatbay",
+  "title_card": true,
+  "blast": [-210, 210, 190, -125],
+  "camera": [-150, 150, 130, -60],
+  "camera_distance": [180, 1000],
+  "spawns": [[-28, 20], [28, 20], [-14, 24], [14, 24]],
+  "respawn": [0, 40],
+  "items": [[0, 60], [-74, 60], [74, 60], [-30, 30], [30, 30]],
+  "shapes": [
+    {"kind": "circle", "solidity": "solid", "texture": "wood", "x": 0, "y": -38, "w": 112, "h": 112, "behaviour": {"type": "log"}},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": -74, "y": 43.5, "w": 32, "h": 3},
+    {"kind": "slab", "solidity": "platform", "texture": "wood", "x": 74, "y": 43.5, "w": 32, "h": 3},
+    {"kind": "box", "solidity": "deco", "texture": "water", "x": 0, "y": -80, "w": 600, "h": 150, "z": 20}
+  ]
+}

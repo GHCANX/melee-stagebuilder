@@ -52,15 +52,21 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
   0x870  576   behaviours[48] (Phase 5; one per shape slot, 12 bytes each; all zero = none, so docs from
                before Phase 5 load unchanged):
                  +00 type u8      BEHAVIOURS: 0 none, 1 move, 2 spin, 3 crumble, 4 bounce, 5 conveyor,
-                                  6 breakable, 7 swing, 8 pendulum, 9 seesaw, 10 bridge, 11 cannon, 12 loop
-                 +01 flags u8     bit0 spin clockwise, bit1 spin eases in
+                                  6 breakable, 7 swing, 8 pendulum, 9 seesaw, 10 bridge, 11 cannon, 12 loop,
+                                  13 topple, 14 portal, 15 vine, 16 log, 17 sand,
+                                  18 crater, 19 bumper, 20 orb
+                 +01 flags u8     bit0 spin clockwise / topple falls right / portal mirrors /
+                                  crater switch / bumper up, bit1 spin eases in /
+                                  portal is an exit only
                  +02 period u16   frames per cycle (move, spin; 0 = 240 / 360); breakable, worn crumble: frames
-                                  until it returns (0 = 240); cannon: hold | flight << 8 (frames, 0 = 20 / 40)
+                                  until it returns (0 = 240); cannon: hold | flight << 8 (frames, 0 = 20 / 40);
+                                  topple: frames it lies down (0 = 1200)
                  +04 a f32        move: dx; spin: pivot x offset from the centre (0 = its centre); bounce: launch speed (0 = 4.5); conveyor: speed (+ = along +x);
                                   swing: angle either way (degrees, 0 = 45); pendulum: starting angle (degrees);
                                   seesaw: the stops, degrees either way (0 = 25); bridge: chain (0, 1);
                                   cannon: apex x offset from the centre; loop: width (+ left first);
-                                  crumble: frames of wear to fall (0 = the classic 90-frame crumble)
+                                  crumble: frames of wear to fall (0 = the classic 90-frame crumble);
+                                  topple: damage to topple it (0 = 30); portal: pair (0..7)
                  +08 b f32        move: dy; spin: pivot y offset; cannon: apex y offset; loop: height; swing, pendulum: length (centre to pivot; 0 = 40 / 58); crumble: wear
                                   per point of downward hit strength
   0xAB0  352   polygons[8], 44 bytes each (a shape of kind 4 "polygon" names entry (flags >> 4) & 7):
@@ -102,6 +108,40 @@ A "loop" shape {"type": "loop", "width", "height", "period"} travels a rectangle
 edge by "width" (+ left first, - right first), down by "height", back along the bottom and up again, once every
 "period" frames (0 = at 0.5 units a frame), as Randall does (Rope Bridge's cloud). Drawn by the native module's live
 pool; baked, it stays put.
+A "topple" shape {"type": "topple", "damage", "falls", "period"} is a pillar: hits damage it (strength as the
+pendulum counts it) and at "damage" (1..999 whole; 0 = 30) it tips over about its bottom corner on the "falls" side
+("left" or "right"; default left) until it lies a quarter turn over as a bridge, dropping fighters standing on it and
+launching anyone it sweeps through. "period" frames later (0 = 1200) it swings back up once nobody stands on it. A
+counter under it shows the damage left, then the seconds until it rises (Topple Towers; needs the native module).
+A "portal" shape {"type": "portal", "pair", "mirror", "exit"} links to the other portal with the same "pair" (0..7).
+Its mouth is the line through its centre along its width (turned by "rot"); a fighter whose feet cross it from its
+front (+y side before "rot") to its back comes out behind the other portal's mouth, as far along it, with its speed
+and knockback turned to match; "mirror": true on the exit flips it along the mouth, "exit": true makes a portal send
+nobody. A helpless fighter comes out able to act, and a fighter waits 30 frames before another trip (Portal Gap;
+needs the native module).
+A "vine" shape {"type": "vine"} hangs from the middle of its top edge, as long as it is tall (4..400; "rot" is where
+it starts, within 75 degrees), and swings as a pendulum. A fighter holding shield in the air (or air dodging) with a
+hand near it grabs it, swings on it, pumps with the stick and lets go with the swing's speed by jumping or pressing
+down, or when hit; attacks push it (Vine Swing; needs the native module).
+A "log" shape {"type": "log"} is a floating drum (best a solid circle) that turns about its centre: its top carries
+whoever stands on it, running on it spins it the other way, it keeps its spin and slows by friction, bobs on a swell,
+dips under weight and landings, and hits change its spin by their torque (Log Roll; needs the native module).
+"sand" shapes {"type": "sand", "pit"} are the segments of a quicksand pit ("pit" 0 or 1, at most 16 segments each),
+left to right, drawn level, best "above" slabs: their ends are nodes, the outer two pinned. Standing on the sand
+sinks it under your weight, slows you and weakens your jumps; stand on it 1.25 s and you are stuck for 2 s (mash jump
+to get out sooner), and knocked down on it you are buried; then you are safe from it for 4 s. Where nobody stands it
+rises back (Quicksand Pit; needs the native module).
+"crater" shapes {"type": "crater"} are the segments of a field of ground (at most 48), left to right, drawn level,
+best solid boxes as deep as they can be dug: downward attacks and hard landings dig craters into it, a segment dug
+through is a hole, and six items buried at random spots pop out when dug down to. A crater shape with "switch": true
+is the switch: hit it and the field refills (Crater Field; needs the native module).
+A "bumper" shape {"type": "bumper", "up"} is a pinball bumper, the capsule inscribed in its shape (best a circle): any
+fighter touching it is hit away from it (10%, set knockback 155), or with "up": true straight up (6%, 185) as a plunger
+pad; it flashes, and hits the same fighter again 20 frames later (Smash Pinball; needs the native module).
+An "orb" shape {"type": "orb"} (best a deco circle; one a stage) is Gravity Flip's switch: build the stage as two
+copies mirrored across the line through its centre. Hits charge it by strength; full, everyone is mirrored across
+that line and the match is drawn upside down, so they fall "up" onto the other copy; the next full charge turns it
+back. It then rests 10 s; its counter shows the charge, then the rest left (Gravity Flip; needs the native module).
 "breakable" behaviour: {"type": "breakable", "period"} (frames until it returns; 0 = 240). A "swing" shape
 {"type": "swing", "angle", "length", "period"} hangs from a pivot "length" units straight above its centre and swings
 "angle" degrees either way each "period" frames (defaults 45, 40, 180). A "pendulum" shape {"type": "pendulum",
@@ -153,9 +193,11 @@ LIGHTS = dict(day=[255, 255, 255], morning=[255, 236, 200], dusk=[255, 170, 125]
               cave=[150, 138, 120], ice=[185, 220, 255], toxic=[160, 240, 135], inferno=[255, 120, 90])
 FLAG_LEDGES, FLAG_MIRROR = 1, 2
 BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw", "bridge",
-              "cannon", "loop"]
+              "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater", "bumper", "orb"]
 # Behaviours only the native module runs (a .sbstage using one needs it).
-NATIVE_ONLY = {"pendulum", "seesaw", "bridge", "cannon", "loop"}
+NATIVE_ONLY = {"pendulum", "seesaw", "bridge", "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater", "bumper", "orb"}
+MAX_PORTAL_PAIR = 7        # gr_stagebuilder.h SB_PORTAL_MAX_PAIRS - 1
+MAX_TOPPLE_DAMAGE = 999.0  # gr_stagebuilder.h SB_TOPPLE_MAX_DAMAGE
 MAX_LOOP = 1000.0
 MAX_CANNON_FRAMES = 120
 HANG_BEHAVIOURS = (7, 8)   # swing, pendulum: "angle" (degrees) in a, "length" in b
@@ -260,6 +302,43 @@ def _behaviour(v, what, centre=(0.0, 0.0)):
             raise DocError(f"{what}: meteor 0..{MAX_METEOR:g} wear per point of hit strength")
         if a == 0.0 and b != 0.0:
             raise DocError(f"{what}: meteor needs a wear time")
+    elif ty == 13:
+        a = v.get("damage", 0)
+        if not (isinstance(a, (int, float)) and math.isfinite(a) and a == int(a) and 0 <= a <= MAX_TOPPLE_DAMAGE):
+            raise DocError(f"{what}: damage 0..{MAX_TOPPLE_DAMAGE:g} whole points (0 = 30)")
+        a = float(a)
+        falls = v.get("falls", "left")
+        if falls not in ("left", "right"):
+            raise DocError(f"{what}: falls 'left' or 'right'")
+        if v.get("clockwise"):
+            raise DocError(f"{what}: a topple takes falls, not clockwise")
+        flags = BHF_CW if falls == "right" else 0
+    elif ty == 17:
+        a = float(v.get("pit", 0))
+        if a not in (0.0, 1.0):
+            raise DocError(f"{what}: pit 0 or 1")
+        if v.get("clockwise"):
+            raise DocError(f"{what}: sand takes no clockwise")
+    elif ty == 19:
+        if v.get("clockwise"):
+            raise DocError(f"{what}: a bumper takes up, not clockwise")
+        flags = BHF_CW if v.get("up") else 0
+    elif ty == 18:
+        if v.get("clockwise"):
+            raise DocError(f"{what}: a crater takes switch, not clockwise")
+        flags = BHF_CW if v.get("switch") else 0
+    elif ty in (15, 16, 20):
+        if v.get("clockwise"):
+            raise DocError(f"{what}: a {BEHAVIOURS[ty]} takes no clockwise")
+        flags = 0
+    elif ty == 14:
+        a = v.get("pair", 0)
+        if not (isinstance(a, (int, float)) and math.isfinite(a) and a == int(a) and 0 <= a <= MAX_PORTAL_PAIR):
+            raise DocError(f"{what}: pair 0..{MAX_PORTAL_PAIR}")
+        a = float(a)
+        if v.get("clockwise"):
+            raise DocError(f"{what}: a portal takes mirror and exit, not clockwise")
+        flags = (BHF_CW if v.get("mirror") else 0) | (BHF_EASE if v.get("exit") else 0)
     elif ty == 12:
         a, b = float(v.get("width", 0)), float(v.get("height", 0))
         if not (math.isfinite(a) and math.isfinite(b) and abs(a) <= MAX_LOOP and abs(b) <= MAX_LOOP):
@@ -538,6 +617,23 @@ def unpack(b):
                 bh["chain"] = int(round(ba))
             elif ty == 12:
                 bh["width"], bh["height"] = round(ba, 4), round(bb, 4)
+            elif ty == 17 and ba:
+                bh["pit"] = int(round(ba))
+            elif ty == 18 and fl & BHF_CW:
+                bh["switch"] = True
+            elif ty == 19 and fl & BHF_CW:
+                bh["up"] = True
+            elif ty == 14:
+                bh["pair"] = int(round(ba))
+                if fl & BHF_CW:
+                    bh["mirror"] = True
+                if fl & BHF_EASE:
+                    bh["exit"] = True
+            elif ty == 13:
+                if ba:
+                    bh["damage"] = int(round(ba))
+                if fl & BHF_CW:
+                    bh["falls"] = "right"
             elif ty == 11:
                 bh.pop("period", None)
                 bh["apex"] = [round(x + ba, 4), round(y + bb, 4)]
