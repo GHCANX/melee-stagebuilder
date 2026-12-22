@@ -1,0 +1,22 @@
+{
+  "name": "Gravity Flip",
+  "host": "battlefield",
+  "background": "space",
+  "music": "brinstar",
+  "title_card": true,
+  "blast": [-225, 225, 285, -125],
+  "camera": [-165, 165, 240, -80],
+  "camera_distance": [180, 1000],
+  "spawns": [[-40, 10], [40, 10], [-14, 10], [14, 10]],
+  "respawn": [0, 60],
+  "items": [[-50, 10], [50, 10], [0, 10], [-39, 40], [39, 40], [0, 40]],
+  "shapes": [
+    {"kind": "box", "solidity": "solid", "texture": "stone", "x": 0, "y": -11, "w": 136, "h": 22},
+    {"kind": "slab", "solidity": "platform", "texture": "metal", "x": -39, "y": 28.5, "w": 34, "h": 3},
+    {"kind": "slab", "solidity": "platform", "texture": "metal", "x": 39, "y": 28.5, "w": 34, "h": 3},
+    {"kind": "box", "solidity": "solid", "texture": "stone", "x": 0, "y": 171, "w": 136, "h": 22},
+    {"kind": "slab", "solidity": "deco", "texture": "metal", "x": -39, "y": 131.5, "w": 34, "h": 3},
+    {"kind": "slab", "solidity": "deco", "texture": "metal", "x": 39, "y": 131.5, "w": 34, "h": 3},
+    {"kind": "circle", "solidity": "deco", "texture": "white", "x": 0, "y": 80, "w": 14, "h": 14, "behaviour": {"type": "orb"}}
+  ]
+}

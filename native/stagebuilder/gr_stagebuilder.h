@@ -36,6 +36,18 @@
  *     launch a fighter when they whip up, snap when strained, hang from their ends as a rope, then reel back.
  *   - Barrel cannons: catch an airborne fighter, hold it, then shoot it on a fixed arc to an apex and let go.
  *   - Loop shapes: travel a rectangle at a steady speed (Randall's path; Rope Bridge's cloud).
+ *   - Portal shapes: a fighter crossing one's mouth comes out of its pair, with its speed and knockback turned to
+ *     match (Portal Gap).
+ *   - Vine shapes: hang and swing as pendulums that fighters grab by shielding in the air, ride, pump and jump off
+ *     (Vine Swing).
+ *   - Log shapes: a floating drum that running on spins the other way and that carries whoever stands on it (Log Roll).
+ *   - Sand shapes: a quicksand pit whose segments sink under weight, slow fighters, trap and bury them (Quicksand Pit).
+ *   - Bumper shapes: pinball bumpers that knock away whoever touches them, or launch pads straight up (Smash Pinball).
+ *   - Orb shapes: a switch that hits charge; full, it reverses gravity by mirroring everyone across it (Gravity Flip).
+ *   - Crater shapes: a field of ground dug into craters by downward hits and hard landings, with buried items and a
+ *     switch that refills it (Crater Field).
+ *   - Topple shapes: pillars that hits damage until they tip over about their foot into a bridge, sweeping fighters
+ *     off, then swing back up (Topple Towers).
  *   - Pendulum shapes: a rigid pendulum that attacks push around and that hits fighters once it moves fast
  *     enough (Pendulum Pit's physics: tools/tetherball_physics/physics.c in melee-physics-stages).
  */
@@ -196,6 +208,229 @@
 #define SB_CANNON_RECATCH         60u
 #define SB_CANNON_SHOT_SFX        0x5B
 
+/* Topple, Topple Towers' pillars (melee-physics-stages tools/physics_stages/topple_towers.c, ToppleTowers.cs). Hits
+ * damage the standing shape (strength as the pendulum counts it); at half damage it cracks, and it darkens as it takes
+ * more. At param_a damage (0: SB_TOPPLE_DEFAULT_DAMAGE) it tips over about the bottom corner on the side it falls to
+ * (left; flags bit0 SB_TOPPLE_FLAG_RIGHT: right), faster the further it leans, without collision, until it lies a
+ * quarter turn over, where it is solid again. Fighters standing on it or hanging on its ledge drop off as it starts,
+ * and anyone it sweeps through is launched, once a fall. `period` frames later (0: SB_TOPPLE_DEFAULT_DOWN), once
+ * nobody stands on it, it swings back up, and it is solid again once nobody is in its space. A counter under it shows
+ * the damage it can still take (white) while it stands and the seconds until it rises (amber) while it lies. */
+#define SB_TOPPLE_FLAG_RIGHT      1u
+#define SB_TOPPLE_DEFAULT_DAMAGE  30.0f
+#define SB_TOPPLE_MAX_DAMAGE      999.0f
+#define SB_TOPPLE_DEFAULT_DOWN    1200u   /* 20 s */
+#define SB_TOPPLE_REACH           2.0f    /* a hitbox damages it within its radius + this */
+#define SB_TOPPLE_ATK_CD          15u
+#define SB_TOPPLE_OMEGA0          0.004f  /* radians per frame as it starts tipping, */
+#define SB_TOPPLE_FALL_G          0.0025f /* gaining this times (sin(lean) + SB_TOPPLE_KICK) each frame */
+#define SB_TOPPLE_KICK            0.15f
+#define SB_TOPPLE_RISE            (3.14159265f / 2.0f / 75.0f) /* back up in 75 frames */
+#define SB_TOPPLE_STAND_TOL       5.0f
+#define SB_TOPPLE_SWEEP_R         14.0f   /* a fighter this close to its middle line as it tips is launched */
+#define SB_TOPPLE_LAUNCH_BASE     50.0f   /* set knockback, plus per radian per frame of tipping speed, at most */
+#define SB_TOPPLE_LAUNCH_PER      800.0f
+#define SB_TOPPLE_LAUNCH_MAX      120.0f
+#define SB_TOPPLE_DARKEST         0.4f    /* tint at full damage */
+#define SB_TOPPLE_SFX_LAND        0x5D
+#define SB_TOPPLE_SFX_CRACK       0x5A
+
+/* Portal, Portal Gap's portals (melee-physics-stages tools/physics_stages/portal_gap.c, PortalGap.cs). A portal's
+ * mouth is the line through its centre along its width (its own x axis, turned by its rotation); its front is its
+ * own +y side. A fighter whose feet cross the mouth from the front to the back is sent to the other portal with the
+ * same pair (param_a, 0..SB_PORTAL_MAX_PAIRS-1): it comes out behind that portal's mouth, as far along it and
+ * SB_PORTAL_PAD further past it, its own speed and knockback turned the same way (into the mouth in, out of the back
+ * of the other), along the mouth mirrored when the exit has SB_PORTAL_FLAG_MIRROR. A helpless fighter (after an up-B)
+ * comes out able to act. An exit-only portal (SB_PORTAL_FLAG_EXIT) sends nobody. Then it waits SB_PORTAL_COOLDOWN
+ * frames before any portal takes it again; both portals pulse. Fighters on a ledge, grabbing, grabbed or reviving are
+ * left alone. */
+#define SB_PORTAL_FLAG_MIRROR     1u
+#define SB_PORTAL_FLAG_EXIT       2u
+#define SB_PORTAL_MAX_PAIRS       8u
+#define SB_PORTAL_PAD             4.0f
+#define SB_PORTAL_COOLDOWN        30u
+#define SB_PORTAL_FLASH           12u     /* frames a used portal pulses, */
+#define SB_PORTAL_FLASH_SCALE     0.25f   /* growing this much wider at first */
+#define SB_PORTAL_SPIN            0.05f   /* radians a frame a round portal turns (even pairs one way, odd the other) */
+#define SB_PORTAL_SFX             0x6F
+#define SB_PORTAL_MAX_JUMP        1000.0f /* a pair further apart than this either way sends nobody (the host's limit) */
+
+/* Vine, Vine Swing's vines (melee-physics-stages tools/physics_stages/vine_swing.c, VineSwing.cs). A vine shape hangs
+ * from the middle of its top edge (its pivot) and is as long as it is tall; it swings as a pendulum. Holding shield in
+ * the air (L or R held while jumping or falling, or an air dodge) with a hand near it grabs it: the fighter hangs from
+ * where it caught it and swings, pumping with the stick, and lets go with the swing's speed by jumping (keeping most
+ * of the swing, its double jump back) or pressing down, or when hit. Attacks that touch a vine push it. Common motion
+ * ids (ftCommon/forward.h) the vine reads from SbFighterSnapshot.motion: */
+#define SB_MS_JUMP_F              0x19u
+#define SB_MS_JUMP_AERIAL_F       0x1Bu
+#define SB_MS_JUMP_AERIAL_B       0x1Cu
+#define SB_MS_FALL                0x1Du
+#define SB_MS_FALL_AERIAL_B       0x22u
+#define SB_MS_DAMAGE_FALL         0x26u
+#define SB_MS_ATTACK_AIR_N        0x41u
+#define SB_MS_ATTACK_AIR_LW       0x45u
+#define SB_MS_ESCAPE_AIR          0xECu
+#define SB_MS_CHAR_SPECIFIC       0x155u  /* the first character-specific motion (Kirby's and Jigglypuff's extra jumps) */
+#define SB_VINE_NONE              0xFFu
+#define SB_VINE_G                 0.12f   /* gravity along the swing */
+#define SB_VINE_DAMP_RIDDEN       0.997f
+#define SB_VINE_DAMP_EMPTY        0.985f
+#define SB_VINE_PUMP              0.035f  /* tangential acceleration at full stick */
+#define SB_VINE_MAX_V             4.2f
+#define SB_VINE_MAX_ANGLE         (75.0f * 3.14159265f / 180.0f)
+#define SB_VINE_GRAB_R            9.0f    /* the hand this near the vine grabs it, */
+#define SB_VINE_R_MIN             16.0f   /* no closer to the pivot than this (half a short vine) */
+#define SB_VINE_THICK             2.0f    /* hits within their radius + this push it */
+#define SB_VINE_ATK_K             0.0016f /* radians per frame per point of strength */
+#define SB_VINE_DOWN              0.6f    /* stick down past this lets go */
+#define SB_VINE_UP                0.7f    /* stick up past this counts as a jump */
+#define SB_VINE_JUMP_KEEP         0.8f    /* share of the swing a jump off keeps */
+#define SB_VINE_JUMP_BOOST        0.6f
+#define SB_VINE_EMPTY_K           0.67f   /* an empty vine swings as a pendulum this share of its length */
+#define SB_VINE_REGRAB_CD         20u
+#define SB_VINE_ATK_CD            15u
+#define SB_VINE_MIN_LENGTH        4.0f
+#define SB_VINE_MAX_LENGTH        400.0f
+
+/* A vine's pivot: the middle of its top edge (x, y its centre, h its length, rot its drawn angle in radians). */
+static inline void sb_vine_pivot(float x, float y, float h, float rot, float* px, float* py) {
+    *px = x - 0.5f * h * sinf(rot);
+    *py = y + 0.5f * h * cosf(rot);
+}
+
+/* Log, Log Roll's drum (melee-physics-stages tools/physics_stages/log_roll.c, LogRoll.cs): a round shape floating
+ * half-sunk that turns about its centre. Its top surface moves at a speed that carries everyone standing on it, and
+ * fighters walking or running on it push it the other way (by their ground speed times weight), so running right
+ * turns the top left and carries you back; it keeps its spin and loses it to friction. It bobs on a swell, dips under
+ * weight and landings, and hits change its spin by the torque they put about its centre and push it up or down. */
+#define SB_LOG_SPRING             0.012f  /* toward the swell */
+#define SB_LOG_DAMP               0.90f
+#define SB_LOG_WEIGHT_K           0.00035f /* a 100-weight fighter sinks it about 3 units */
+#define SB_LOG_LAND_K             0.0012f /* landing kick per weight per unit of fall speed */
+#define SB_LOG_SWELL_AMP          2.0f
+#define SB_LOG_SWELL_FRAMES       240u
+#define SB_LOG_MAX_DIP            9.0f
+#define SB_LOG_MAX_RISE           4.0f
+#define SB_LOG_MAX_VY             1.2f
+#define SB_LOG_RUN_K              0.000176f /* surface push per unit of ground speed times weight */
+#define SB_LOG_FRICTION           0.015f  /* share of its spin lost a frame */
+#define SB_LOG_MAX_W              2.56f   /* top surface speed, units a frame */
+#define SB_LOG_SPIN_K             0.035f  /* surface speed per unit of hit strength (a sideways hit on its top) */
+#define SB_LOG_HIT_BOB_K          0.04f
+#define SB_LOG_HIT_CD             20u
+
+/* Sand, Quicksand Pit's sand (melee-physics-stages tools/physics_stages/quicksand_pit.c, QuicksandPit.cs). The sand
+ * shapes of one pit (param_a, 0 or 1; at most SB_SAND_MAX_SEGS) are its segments, left to right, drawn level; their
+ * ends are nodes, the outer two pinned. Fighters standing on the sand press its nodes down by weight (slower than
+ * gravity), are slowed more the deeper it is and lose part of a jump taken from it. After SB_SAND_TRAP_FRAMES on it
+ * standing, walking or landing, a fighter is stuck: held where it stands, jumps squashed to a hop, for
+ * SB_SAND_STUCK_FRAMES, each jump attempt cutting SB_SAND_MASH_CUT; a hit, a grab or getting clear frees it, then it
+ * is immune for SB_SAND_IMMUNE_FRAMES. Knocked down on the sand it is buried (the game's Bury states) until it mashes
+ * out, keeping its facing. Nodes nobody stands near rise back, smoothed into bowls. */
+#define SB_MAX_SANDS              2u
+#define SB_SAND_MAX_SEGS          16u
+#define SB_SAND_SINK_K            0.0056f /* node sink per weight per frame, */
+#define SB_SAND_MAX_SINK_V        0.70f   /* at most this a frame */
+#define SB_SAND_MAX_DEPTH         16.0f
+#define SB_SAND_RECOVER_V         (16.0f / 480.0f)
+#define SB_SAND_SMOOTH            0.08f
+#define SB_SAND_SLOW_BASE         0.86f   /* ground speed kept a frame on level sand, */
+#define SB_SAND_SLOW_DEPTH        0.16f   /* less this at full depth */
+#define SB_SAND_JUMP_LOSS         0.45f   /* share of a jump lost at full depth */
+#define SB_SAND_TRAP_FRAMES       75u
+#define SB_SAND_IMMUNE_FRAMES     240u
+#define SB_SAND_DRAIN             2u      /* the trap count drains this fast off the sand */
+#define SB_SAND_STUCK_HOP_V       0.9f    /* fastest rise while stuck */
+#define SB_SAND_HOP_TOL           10.0f   /* this far above the sand frees it */
+#define SB_SAND_STUCK_FRAMES      120u
+#define SB_SAND_MASH_CUT          20u
+
+/* Crater, Crater Field's ground (melee-physics-stages tools/physics_stages/crater_field.c, CraterField.cs). Every
+ * crater shape without the switch flag (at most SB_CRATER_MAX_SEGS) is a segment of the one field, left to right; their
+ * ends are nodes. Downward attacks that touch the ground (angle 181..359, strength over SB_CRATER_HIT_MIN) and hard
+ * landings (weight x falling speed squared over SB_CRATER_IMPACT_E) dig a bowl around where they land; nothing is
+ * ever raised but by the switch, and a slope limit widens craters as they deepen. A segment dug as deep as it is tall
+ * is a hole. SB_CRATER_BURIED items are buried at random spots and depths (the stage's own seeded RNG, so the same on
+ * every client) and pop out once the ground over one is dug down to it. The crater shape with the switch flag is the
+ * switch: an attack on it refills the field, lifting fighters caught under the rising ground, then buries a new set. */
+#define SB_CRATER_MAX_SEGS        48u
+#define SB_CRATER_FLAG_SWITCH     0x01u
+#define SB_CRATER_DIG_SPEED       2.0f    /* the ground sinks at most this a frame toward what was dug */
+#define SB_CRATER_MAX_STEP_K      1.5f    /* steepest step between nodes, times their spacing (56 degrees) */
+#define SB_CRATER_R_BASE          14.0f   /* crater radius: this */
+#define SB_CRATER_R_PER           0.6f    /* plus this times its depth */
+#define SB_CRATER_HIT_MIN         8.0f    /* weakest attack that digs (damage + bkb x 0.10 + kbg x 0.05) */
+#define SB_CRATER_HIT_K           0.5f    /* depth dug per strength */
+#define SB_CRATER_MAX_DIG         24.0f   /* deepest one dig */
+#define SB_CRATER_HIT_TOL         2.0f    /* a hitbox's bottom this far above the ground still touches it */
+#define SB_CRATER_IMPACT_E        540.0f  /* landing energy (weight x speed^2) that digs, */
+#define SB_CRATER_IMPACT_K        0.016f  /* depth per energy over it */
+#define SB_CRATER_NEAR_TOL        6.0f    /* how near the ground a landing counts */
+#define SB_CRATER_DUG_LEVEL       1.5f    /* dug deeper than this: earth instead of grass */
+#define SB_CRATER_DIG_CD          20u     /* frames after a fighter's dig before its attacks dig again */
+#define SB_CRATER_POP_VY          2.2f    /* a revealed item's upward speed */
+#define SB_CRATER_POP_Y           4.0f    /* and how far above the ground it appears */
+#define SB_CRATER_REFILL_V        0.6f    /* the ground's rise a frame while it refills */
+#define SB_CRATER_PUSH_TOL        40.0f   /* fighters this far under the rising ground are lifted onto it */
+#define SB_CRATER_SW_MIN          0.35f   /* a pressed switch's height */
+#define SB_CRATER_SW_CD           150u    /* frames the switch takes to rise back after a refill */
+#define SB_CRATER_BURIED          6u      /* items buried a pattern */
+#define SB_CRATER_BUR_DMIN        8u      /* buried this deep, */
+#define SB_CRATER_BUR_DRANGE      44u     /* plus up to this */
+#define SB_CRATER_BUR_SEP         10u     /* spots at least this many 256ths of the field apart */
+#define SB_CRATER_VY_MAX          100.0f
+#define SB_CRATER_EARTH_TINT      0x01A8784Eu
+#define SB_CRATER_SW_READY_TINT   0x01EB3228u
+#define SB_CRATER_SW_DOWN_TINT    0x01828282u
+#define SB_CRATER_SW_CD_TINT      0x01E6AA32u
+
+/* Bumper, Smash Pinball's bumpers and plunger pad (melee-physics-stages HsdTools/PinballStage, the damage-floor hits
+ * of tools/build_pinball_stage.py). A bumper is the capsule inscribed in its shape (a circle for a circle, a rounded
+ * bar for a slab); a fighter's hurtbox touching it is hit as a stage hazard, away from it, or straight up with the up
+ * flag (the plunger pad). It flashes when it hits; each fighter is hit again by it SB_BUMPER_COOLDOWN frames later. */
+#define SB_BUMPER_FLAG_UP         0x01u
+#define SB_BUMPER_DAMAGE          10
+#define SB_BUMPER_KBG             110
+#define SB_BUMPER_WDSK            155
+#define SB_BUMPER_UP_DAMAGE       6
+#define SB_BUMPER_UP_KBG          100
+#define SB_BUMPER_UP_WDSK         185
+#define SB_BUMPER_COOLDOWN        20u
+#define SB_BUMPER_FLASH           8u
+#define SB_BUMPER_FLASH_TINT      0x01FFFFFFu
+
+/* Orb, Gravity Flip's switch (melee-physics-stages tools/physics_stages/gravity_flip.c, GravityFlip.cs). The stage
+ * is two copies facing each other across the horizontal line through the orb's centre. Hits on the orb (a circle, its
+ * hitbox swept from last frame) charge it by strength; at SB_ORB_CHARGE every fighter is mirrored across that line
+ * (SB_FC_MIRROR), and the host draws the match upside down from then on (set_view_flip), so everyone falls "up" onto
+ * the other copy on screen. The next full charge turns it back. The orb then rests SB_ORB_COOLDOWN frames. */
+#define SB_ORB_CHARGE             60.0f
+#define SB_ORB_LAG_K              0.5f    /* hitlag as for half the hit's damage */
+#define SB_ORB_HIT_CD             20u
+#define SB_ORB_COOLDOWN           600u
+#define SB_ORB_QUAKE              30u
+#define SB_ORB_FLIP_SFX           0x5D
+#define SB_ORB_ECB_PAD            1.0f    /* clearance kept from the surface a fighter is mirrored to */
+#define SB_MS_WAIT                0x0Eu   /* Wait .. KneeBend: standing, walking, dashing, running */
+#define SB_MS_KNEE_BEND           0x18u
+#define SB_MS_JUMP_B              0x1Au
+#define SB_MS_SQUAT               0x27u   /* Squat .. Landing */
+#define SB_MS_LANDING             0x2Au
+#define SB_MS_DOWN_BOUND_U        0xB7u   /* DownBoundU, DownWaitU, DownDamageU */
+#define SB_MS_DOWN_DAMAGE_U       0xB9u
+#define SB_MS_DOWN_BOUND_D        0xBFu   /* DownBoundD, DownWaitD, DownDamageD */
+#define SB_MS_DOWN_DAMAGE_D       0xC1u
+#define SB_MS_BURY                0x126u  /* Bury, BuryWait, BuryJump */
+#define SB_MS_BURY_WAIT           0x127u
+#define SB_MS_BURY_JUMP           0x128u
+
+/* A counter's value (SbHostOps.set_counter): 0 none; else tenths of a second ("2.0" .. "0.1") in the yellow of a worn
+ * crumble, or with SB_COUNTER_WHOLE a whole number 1..99; SB_COUNTER_WHITE and SB_COUNTER_AMBER pick its colour. */
+#define SB_COUNTER_VALUE          0x03FFu
+#define SB_COUNTER_WHOLE          0x8000u
+#define SB_COUNTER_WHITE          0x4000u
+#define SB_COUNTER_AMBER          0x2000u
+
 #define SB_HDR_FLAG_TITLE_CARD 0x0001u
 #define SB_NO_INDEX            0xFFFFu
 
@@ -213,7 +448,15 @@ typedef enum SbBehaviourKind {
     SB_BH_BRIDGE    = 10,
     SB_BH_CANNON    = 11,
     SB_BH_LOOP      = 12, /* drawn by the live pool along its path (a looping animation, like move) */
-    SB_BH_COUNT     = 13,
+    SB_BH_TOPPLE    = 13,
+    SB_BH_PORTAL    = 14,
+    SB_BH_VINE      = 15,
+    SB_BH_LOG       = 16,
+    SB_BH_SAND      = 17,
+    SB_BH_CRATER    = 18,
+    SB_BH_BUMPER    = 19,
+    SB_BH_ORB       = 20,
+    SB_BH_COUNT     = 21,
 } SbBehaviourKind;
 
 typedef enum SbObjectKind {
@@ -227,6 +470,9 @@ typedef enum SbPhase {
     SB_PHASE_GONE    = 2,
     SB_PHASE_FALLING = 3, /* worn crumble: falling without collision, still drawn */
     SB_PHASE_GROWING = 4, /* worn crumble: back and solid, unfolding to its full width */
+    SB_PHASE_TIPPING = 5, /* topple: falling over about its foot, without collision */
+    SB_PHASE_DOWN    = 6, /* topple: lying flat, solid, until it rises */
+    SB_PHASE_RISING  = 7, /* topple: swinging back up without collision */
 } SbPhase;
 
 typedef struct SbBehaviourDesc {
@@ -310,6 +556,38 @@ typedef struct SbBridgeState {
     uint8_t  pad2[2];
 } SbBridgeState;
 
+/* A quicksand pit: its segments (behaviour indices, left to right), its nodes' rest positions and depths below them,
+ * and per fighter slot the frames on the sand, of immunity and stuck, whether it was on the sand last frame, how deep
+ * it was there, where a stuck fighter is held, and its bury state (0, 1 in Bury or BuryWait, 2 in BuryJump) and the
+ * facing saved as it was buried. */
+typedef struct SbSandState {
+    uint8_t  n;
+    uint8_t  pad[3];
+    uint8_t  member[SB_SAND_MAX_SEGS];
+    float    rx[SB_SAND_MAX_SEGS + 1], ry[SB_SAND_MAX_SEGS + 1], d[SB_SAND_MAX_SEGS + 1];
+    uint16_t trap[SB_PEND_SLOTS], immune[SB_PEND_SLOTS], stuck[SB_PEND_SLOTS];
+    uint8_t  on_sand[SB_PEND_SLOTS], buried[SB_PEND_SLOTS];
+    int8_t   face[SB_PEND_SLOTS];
+    float    last_frac[SB_PEND_SLOTS], pin_x[SB_PEND_SLOTS];
+} SbSandState;
+
+/* Crater Field's ground: its segments (behaviour indices, left to right), the switch (behaviour index + 1, 0 none),
+ * its nodes' rest positions, how deep each can be dug (the shallower segment beside it), how deep it is and is being
+ * dug to, the holes (bit k: segment k), per fighter slot its vertical speed last frame while airborne and its dig
+ * cooldown, whether it refills and the switch's cooldown, the RNG and the buried items (kind | 0x80 while buried). */
+typedef struct SbCraterState {
+    uint8_t  n, sw, regen, sw_cd;
+    uint8_t  member[SB_CRATER_MAX_SEGS];
+    float    rx[SB_CRATER_MAX_SEGS + 1], ry[SB_CRATER_MAX_SEGS + 1], dmax[SB_CRATER_MAX_SEGS + 1];
+    float    d[SB_CRATER_MAX_SEGS + 1], tgt[SB_CRATER_MAX_SEGS + 1];
+    uint64_t holes;
+    float    last_vy[SB_PEND_SLOTS];
+    uint8_t  cd[SB_PEND_SLOTS];
+    uint32_t rng;
+    uint8_t  bur_xb[SB_CRATER_BURIED], bur_depth[SB_CRATER_BURIED], bur_kind[SB_CRATER_BURIED];
+    uint8_t  pad[2];
+} SbCraterState;
+
 typedef struct SbObjectState {
     SbObjectDesc desc;
     void*    live_gobj;  /* spawned flipper or item HSD_GObj* (NULL if waiting to respawn) */
@@ -326,6 +604,26 @@ typedef struct SbStageState {
     SbBehaviourState behaviours[SB_MAX_BEHAVIOURS];
     SbObjectState    objects[SB_MAX_OBJECTS];
     SbBridgeState    bridges[SB_MAX_BRIDGES];
+    /* Portals: per fighter slot, where its feet were last frame (seen: valid) and the frames until a portal takes it
+     * again. */
+    float    portal_lx[SB_PEND_SLOTS], portal_ly[SB_PEND_SLOTS];
+    uint8_t  portal_seen[SB_PEND_SLOTS];
+    uint8_t  portal_cd[SB_PEND_SLOTS];
+    /* Vines: per fighter slot, the vine it holds (SB_VINE_NONE: none), the frames until it can grab one again and
+     * until its attacks push one again, its grip's distance from the pivot and its hand's height above its feet. */
+    uint8_t  vine_of[SB_PEND_SLOTS];
+    uint8_t  vine_cd[SB_PEND_SLOTS];
+    uint8_t  vine_atk_cd[SB_PEND_SLOTS];
+    float    vine_r[SB_PEND_SLOTS];
+    float    vine_hand[SB_PEND_SLOTS];
+    SbSandState sands[SB_MAX_SANDS];
+    SbCraterState crater;
+    /* Gravity Flip's orb: its charge, rest and rumble frames, whether gravity is reversed, who charged it last and
+     * per fighter slot the frames until its hits count again. */
+    float    orb_charge;
+    uint16_t orb_cooldown;
+    uint8_t  orb_quake, orb_flipped, orb_owner;
+    uint8_t  orb_cd[SB_PEND_SLOTS];
 } SbStageState;
 
 typedef struct SbHitboxSnapshot {
@@ -364,6 +662,11 @@ typedef struct SbFighterSnapshot {
     uint32_t pressed;     /* buttons pressed this frame (the game's HSD_Pad bits) */
     float    stick_x, stick_y; /* control stick, -1..1 */
     float    percent;
+    /* Appended. */
+    uint16_t motion;      /* its motion state id (SB_MS_*) */
+    uint32_t held;        /* buttons held (the game's HSD_Pad bits) */
+    /* Appended. */
+    float    kb_vel_y;    /* its knockback's vertical speed (a meteor's slam into the ground) */
 } SbFighterSnapshot;
 
 /* What a stage does to a fighter (SbHostOps.command_fighter); flags says which fields apply, in this order. */
@@ -373,6 +676,14 @@ typedef struct SbFighterSnapshot {
 #define SB_FC_FACING  0x08u /* face facing (+1 right, -1 left) */
 #define SB_FC_JUMPS   0x10u /* jumps used at most jumps (gives back its double jump) */
 #define SB_FC_SLOW    0x20u /* its own and ground speed times scale this frame (quicksand) */
+#define SB_FC_TURN    0x40u /* its own speed and its knockback (x, y) times the matrix turn (x' = t0 x + t1 y,
+                             * y' = t2 x + t3 y; portals) */
+#define SB_FC_REFRESH 0x80u /* if helpless (FallSpecial), put it in Fall, keeping its own speed and knockback exactly */
+#define SB_FC_ADDVEL  0x100u /* add vx, vy to its own speed (after the rest; a jump off a vine) */
+#define SB_FC_BURY    0x200u /* bury it (the game's pitfall entry; grounded only) */
+#define SB_FC_MODEL_FACING 0x400u /* turn its model to its facing (after FACING; out of a bury, which faces the camera) */
+#define SB_FC_MIRROR  0x800u /* mirror it across y = dy / 2 (its height kept clear of the surface by its ECB plus vx), its
+                              * vertical speeds turned round; standing, it falls, its ground speed kept (gravity flip) */
 #define SB_PAD_A      0x0100u /* HSD_Pad bits the stages read */
 #define SB_PAD_B      0x0200u
 #define SB_PAD_X      0x0400u
@@ -388,6 +699,8 @@ typedef struct SbFighterCommand {
     float    scale;
     uint8_t  jumps;
     uint8_t  pad[3];
+    /* Appended. */
+    float    turn[4];
 } SbFighterCommand;
 
 /* One of a fighter's hurtboxes: a capsule from a to b in world units. */
@@ -399,6 +712,8 @@ typedef struct SbHurtCapsule {
  * reads it (mirrored by the victim's facing), knockback growth and set knockback. */
 typedef struct SbStageHit {
     int32_t damage, angle, kbg, wdsk;
+    /* Appended: a sound the host plays with the hit (0: only the hit's own). */
+    int32_t sfx;
 } SbStageHit;
 
 typedef struct SbItemStatus {
@@ -420,7 +735,8 @@ typedef struct SbHostOps {
     void  (*update_title_card)(void* ctx, const char* name, uint8_t alpha, bool visible);
     /* Pendulum: turn the shape about its pivot (px, py) by theta radians (counter-clockwise). */
     void  (*set_joint_rotation)(void* ctx, uint16_t jobj_idx, float px, float py, float theta);
-    /* A fighter's hitbox hit a stage object: hitlag for it (as for a hit on an item) and the hitbox's hit sound. */
+    /* A fighter's hitbox hit a stage object: hitlag for it (as for a hit on an item; lag_damage 0: none) and the
+     * hitbox's hit sound. */
     void  (*attacker_hit)(void* ctx, void* fighter_gobj, uint8_t hitbox, int32_t lag_damage);
     /* A stage object hit a raised shield at (x, y): shield damage, pushback away from push_dir (-1 or +1). */
     void  (*shield_hit)(void* ctx, void* fighter_gobj, int32_t damage, float push_dir, float x, float y);
@@ -443,6 +759,12 @@ typedef struct SbHostOps {
     void  (*set_camera)(void* ctx, uint8_t idx, bool active, float x, float y, float ext);
     /* Move, stop, turn or slow a fighter (SbFighterCommand). */
     void  (*command_fighter)(void* ctx, void* fighter_gobj, const SbFighterCommand* cmd);
+    /* Appended. An item dropped as the game drops one (enemies too: the item-drop spawner) at (x, y), rising at vy;
+     * NULL when the item limit is reached (asked again later). */
+    void* (*spawn_drop)(void* ctx, uint8_t item_kind, float x, float y, float vy);
+    /* Appended. Gravity Flip: draw the match upside down across y = axis2 / 2 (flipped), every frame; on a change the
+     * host mirrors the camera there too. quake: frames of rumble left. */
+    void  (*set_view_flip)(void* ctx, bool flipped, float axis2, uint8_t quake);
 } SbHostOps;
 
 #define SB_MAX_CAMERAS 4u
@@ -522,6 +844,14 @@ static inline void sb_loop_offset(float a, float b, uint16_t period, uint32_t fr
     if (d < w) { *dx = sx * (w - d); *dy = sy * h; return; }
     d -= w;
     *dy = sy * (h - (d < h ? d : h));
+}
+
+/* A topple shape's pivot: the bottom corner on the side it falls to (w, h, rot: the shape's size and rotation in
+ * radians; right: it falls to the right, clockwise). */
+static inline void sb_topple_pivot(float x, float y, float w, float h, float rot, bool right, float* px, float* py) {
+    float lx = (right ? 0.5f : -0.5f) * w, ly = -0.5f * h, c = cosf(rot), s = sinf(rot);
+    *px = x + lx * c - ly * s;
+    *py = y + lx * s + ly * c;
 }
 
 /* Pendulum hurt test, for the host's per-fighter stage hazard callback: whether a pendulum moving fast enough

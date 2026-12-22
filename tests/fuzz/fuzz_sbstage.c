@@ -77,7 +77,7 @@ static void hop_rot(void* c, uint16_t j, float px, float py, float th) {
 }
 static void hop_attacker(void* c, void* f, uint8_t h, int32_t lag) {
     (void)c; (void)f;
-    if (h >= SB_MAX_HITBOXES || lag < 1 || lag > 10000) { fprintf(stderr, "attacker hit %u %d\n", h, lag); abort(); }
+    if (h >= SB_MAX_HITBOXES || lag < 0 || lag > 10000) { fprintf(stderr, "attacker hit %u %d\n", h, lag); abort(); }
 }
 static void hop_shield(void* c, void* f, int32_t dmg, float dir, float x, float y) {
     (void)c; (void)f; float v[3] = { dir, x, y }; need_finite("shield", 3, v);
@@ -127,7 +127,10 @@ static void hop_scale(void* c, uint16_t j, float sx) {
 }
 static void hop_counter(void* c, uint16_t j, uint16_t v) {
     (void)c;
-    if (v > 99u) { fprintf(stderr, "counter %u\n", v); abort(); }
+    if ((v & SB_COUNTER_VALUE) > 99u || (v & ~(SB_COUNTER_VALUE | SB_COUNTER_WHOLE | SB_COUNTER_WHITE | SB_COUNTER_AMBER))) {
+        fprintf(stderr, "counter %u\n", v);
+        abort();
+    }
     int i = shape_of(j);
     if (s_live && i >= 0) s_live->counter[i] = v;
 }
@@ -137,19 +140,31 @@ static void hop_camera(void* c, uint8_t idx, bool active, float x, float y, floa
 }
 static void hop_command(void* c, void* f, const SbFighterCommand* cmd) {
     (void)c;
-    float v[6] = { cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->facing, cmd->scale };
-    need_finite("command", 6, v);
-    if (!f || cmd->flags > 0x3Fu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
+    float v[10] = { cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->facing, cmd->scale, cmd->turn[0], cmd->turn[1], cmd->turn[2],
+                    cmd->turn[3] };
+    need_finite("command", 10, v);
+    for (int i = 0; i < 4; i++)
+        if (fabsf(cmd->turn[i]) > 1.001f) { fprintf(stderr, "turn %f\n", cmd->turn[i]); abort(); }
+    if (!f || cmd->flags > 0xFFFu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
         fabsf(cmd->vy) > 50.0f || cmd->scale < 0.0f || cmd->scale > 1.0f) {
         fprintf(stderr, "command %x %f %f %f %f %f\n", cmd->flags, cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->scale);
         abort();
     }
 }
+static void* hop_drop(void* c, uint8_t kind, float x, float y, float vy) {
+    (void)c; (void)kind; float v[3] = { x, y, vy }; need_finite("drop", 3, v);
+    return NULL; /* the item limit: the field asks again later */
+}
+static void hop_view(void* c, bool flipped, float axis2, uint8_t quake) {
+    (void)c; (void)flipped; need_finite("view", 1, &axis2);
+    if (fabsf(axis2) > 40000.0f || quake > 30u) { fprintf(stderr, "view %f %u\n", axis2, quake); abort(); }
+}
 static const SbHostOps k_host = { .apply_conveyor = hop_conveyor, .set_joint_hidden = hop_hidden, .set_joint_offset = hop_offset,
                                   .set_joint_rotation = hop_rot, .attacker_hit = hop_attacker, .shield_hit = hop_shield,
                                   .set_owner = hop_owner, .set_tint = hop_tint, .set_solid = hop_solid,
                                   .play_sound = hop_sound, .set_joint_scale = hop_scale, .set_counter = hop_counter,
-                                  .set_camera = hop_camera, .command_fighter = hop_command };
+                                  .set_camera = hop_camera, .command_fighter = hop_command,
+                                  .spawn_drop = hop_drop, .set_view_flip = hop_view };
 
 static const SbLivePoolOps k_ops = { op_slot, op_coll, op_cursor, op_tri, op_tex, op_owner, op_depth,
                                      op_outline, op_ledges, op_oneway, op_tint };
@@ -230,6 +245,32 @@ static const char k_rich[] =
     "   \"behaviour\": {\"type\": \"cannon\", \"apex\": [-25, 65], \"hold\": 3, \"flight\": 9}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"cloud\", \"x\": 32, \"y\": -51, \"w\": 24, \"h\": 3,\n"
     "   \"behaviour\": {\"type\": \"loop\", \"width\": 64, \"height\": -25, \"period\": 7}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"solid\", \"texture\": \"stone\", \"x\": 6, \"y\": 4, \"w\": 12, \"h\": 60,\n"
+    "   \"behaviour\": {\"type\": \"topple\", \"damage\": 3, \"falls\": \"right\", \"period\": 9}},\n"
+    "  {\"kind\": \"circle\", \"solidity\": \"deco\", \"texture\": \"lava\", \"x\": -20, \"y\": -10, \"w\": 44, \"h\": 44,\n"
+    "   \"behaviour\": {\"type\": \"portal\", \"pair\": 1}},\n"
+    "  {\"kind\": \"circle\", \"solidity\": \"deco\", \"texture\": \"water\", \"x\": 20, \"y\": 30, \"w\": 44, \"h\": 44, \"rot\": 90,\n"
+    "   \"behaviour\": {\"type\": \"portal\", \"pair\": 1, \"mirror\": true}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"deco\", \"texture\": \"grass\", \"x\": 12, \"y\": 60, \"w\": 2, \"h\": 66, \"rot\": 20,\n"
+    "   \"behaviour\": {\"type\": \"vine\"}},\n"
+    "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"wood\", \"x\": -40, \"y\": -30, \"w\": 40, \"h\": 40,\n"
+    "   \"behaviour\": {\"type\": \"log\"}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"above\", \"texture\": \"sand\", \"x\": 50, \"y\": -20, \"w\": 8, \"h\": 3,\n"
+    "   \"behaviour\": {\"type\": \"sand\"}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"above\", \"texture\": \"sand\", \"x\": 58, \"y\": -20, \"w\": 8, \"h\": 3,\n"
+    "   \"behaviour\": {\"type\": \"sand\"}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"solid\", \"texture\": \"grass\", \"x\": -34, \"y\": -40, \"w\": 8, \"h\": 40,\n"
+    "   \"behaviour\": {\"type\": \"crater\"}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"solid\", \"texture\": \"grass\", \"x\": -26, \"y\": -40, \"w\": 8, \"h\": 40,\n"
+    "   \"behaviour\": {\"type\": \"crater\"}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"deco\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 10, \"h\": 9,\n"
+    "   \"behaviour\": {\"type\": \"crater\", \"switch\": true}},\n"
+    "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"tile\", \"x\": 28, \"y\": 40, \"w\": 21, \"h\": 21,\n"
+    "   \"behaviour\": {\"type\": \"bumper\"}},\n"
+    "  {\"kind\": \"slab\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 30, \"w\": 18, \"h\": 2, \"rot\": 30,\n"
+    "   \"behaviour\": {\"type\": \"bumper\", \"up\": true}},\n"
+    "  {\"kind\": \"circle\", \"solidity\": \"deco\", \"texture\": \"white\", \"x\": 30, \"y\": 38, \"w\": 14, \"h\": 14,\n"
+    "   \"behaviour\": {\"type\": \"orb\"}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"
@@ -405,6 +446,7 @@ int main(int argc, char** argv) {
                     ? (int32_t)(0x8000u | (ed->doc.shape_count - 2u)) : -1;
                 ft[0].weight = (f & 32) ? 1e30f : 100.0f;
                 ft[0].vel_y = (f & 1) ? -9.0f : (float)f;
+                ft[0].kb_vel_y = (f & 16) ? -1e30f : (f & 8) ? -12.0f : 0.0f; /* meteors into the crater field */
                 ft[0].idle = (f & 4) != 0;
                 ft[0].hitboxes[0].angle = (f & 2) ? 270 : 45;
                 ft[1].grounded = (f & 8) != 0;
@@ -417,6 +459,11 @@ int main(int argc, char** argv) {
                 ft[1].busy = (f % 17) == 0;
                 ft[1].damaged = (f % 23) == 0;
                 ft[0].mid_y = ft[0].y;
+                /* vines: shield held while jumping or falling (grab), riding, jumping off */
+                ft[1].motion = (uint16_t)((f & 3) == 0 ? 0x19u : (f & 3) == 1 ? 0x1Du : (f & 3) == 2 ? 0x1Bu : 0x155u);
+                ft[1].held = (f & 1) ? 0x40u : 0x400u;
+                ft[1].stick_x = (f & 8) ? 1.0f : -1.0f;
+                ft[1].stick_y = (f % 11) == 0 ? -1.0f : 0.0f;
                 sb_step_frame(&st, ft, 2, &k_host, NULL);
                 if (sb_pendulum_contact(&st, (uint8_t)(f % 12), 3, false, f & 1 ? 1.0f : -1.0f, &cap, 1, &hit) &&
                     (hit.damage < 0 || hit.damage > 10000 || hit.angle < 0 || hit.angle >= 361 || hit.kbg < 0 ||
