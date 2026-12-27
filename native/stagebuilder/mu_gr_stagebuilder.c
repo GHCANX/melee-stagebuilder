@@ -1383,11 +1383,29 @@ static void sb_drop_fighters_from_group(uint16_t g) {
     if (joints && joints[g].inner) mpJointHide(g);
 }
 
+/* A slot a shape takes up again: its corners are put where they go at once. The game moves whoever is near a line along
+ * with it, and this line has not moved here from where it was last, or from below the stage: it was not there. */
+static void sb_slot_appears(SbRuntimeCtx* rc, uint16_t slot) {
+    CollJoint* joints = mpGetGroundCollJoint();
+    CollVtx* verts = mpGetGroundCollVtx();
+    HSD_JObj* j = rc->box_j[slot];
+    if (s_play_legacy || !joints || !verts || !j || rc->pool_group_base == SB_NO_INDEX) return;
+    MapJoint* mj = joints[rc->pool_group_base + slot].inner;
+    float c = cosf(j->rotate.z), s = sinf(j->rotate.z);
+    for (int i = 0; mj && i < mj->vtx_count; i++) {
+        CollVtx* v = &verts[mj->vtx_start + i];
+        float x = v->x0 * j->scale.x, y = v->x4 * j->scale.y;
+        v->pos.x = j->translate.x + x * c - y * s;
+        v->pos.y = j->translate.y + x * s + y * c;
+    }
+}
+
 static void pool_set_slot_owner(void* ctx, uint16_t slot, uint16_t shape) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
     if (slot >= rc->box_slots) return;
     if (rc->slot_owner[slot] != SB_POOL_NO_OWNER && rc->slot_owner[slot] != shape && rc->pool_group_base != SB_NO_INDEX)
         sb_drop_fighters_from_group((uint16_t)(rc->pool_group_base + slot));
+    if (shape != SB_POOL_NO_OWNER && rc->slot_owner[slot] != shape) sb_slot_appears(rc, slot);
     rc->slot_owner[slot] = shape;
 }
 
@@ -1413,6 +1431,7 @@ static void pool_set_outline(void* ctx, uint8_t idx, const float* xy, uint8_t m,
     if (n < 3 || n != (int)rc->live.outline_verts) return;
     uint16_t owner = visible ? shape : SB_POOL_NO_OWNER;
     if (rc->outline_owner[idx] != SB_POOL_NO_OWNER && rc->outline_owner[idx] != owner) sb_drop_fighters_from_group(g);
+    bool appears = visible && rc->outline_owner[idx] != owner && !s_play_legacy; /* as sb_slot_appears */
     rc->outline_owner[idx] = owner;
     float lo_x = 1e9f, lo_y = 1e9f, hi_x = -1e9f, hi_y = -1e9f;
     for (int i = 0; i < n; i++) {
@@ -1427,6 +1446,10 @@ static void pool_set_outline(void* ctx, uint8_t idx, const float* xy, uint8_t m,
         }
         verts[mj->vtx_start + i].x0 = x; /* untransformed (file) position */
         verts[mj->vtx_start + i].x4 = y;
+        if (appears) {
+            verts[mj->vtx_start + i].pos.x = x;
+            verts[mj->vtx_start + i].pos.y = y;
+        }
         if (x < lo_x) lo_x = x;
         if (x > hi_x) hi_x = x;
         if (y < lo_y) lo_y = y;
@@ -1710,6 +1733,11 @@ static void sb_pool_sync(SbRuntimeCtx* rc) {
     sb_live_pool_sync_live(&rc->editor, rc->box_slots, rc->tri_slots, &k_pool_ops, rc, NULL, &rc->live);
     sb_apply_one_way(rc);
     sb_link_floors(rc);
+    if (rc->play_frame == 60u && !rc->editor.active && rc->box_slots && rc->box_j[0]) { /* are shapes drawn where the effects work? */
+        HSD_JObj* j = rc->box_j[0];
+        OSReport("sb_play: first shape at (%d, %d), drawn at (%d, %d), width x%d/1000\n", (int)j->translate.x, (int)j->translate.y,
+                 (int)j->mtx[0][3], (int)j->mtx[1][3], (int)(1000.0f * sb_bone_scale(j) / j->scale.x));
+    }
     rc->pool_synced = true;
 }
 

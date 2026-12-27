@@ -33,11 +33,19 @@ typedef struct PoolWriter {
     uint8_t solidity; /* SbSolidity of the shape being written (SB_SOLID_FULL for drafts and markers) */
     uint32_t tint;    /* colour of the slots being written (0: the plain material) */
     const struct SbPoolSkin* skin; /* of the box slots being written (NULL: plain) */
+    bool     split;       /* playing: slots that collide are handed out from the front, drawn-only ones from the back */
+    uint16_t box_back;    /* and how many from the back */
+    uint8_t  mode;        /* SB_POOL_DRAW, or what is left out of a shape's drawing */
 } PoolWriter;
 
-/* What collides of a slot drawn without collision: nothing of a decoration's (a box slot always has its lines). */
+/* A fighter stands on a slot, so while the stage is played a shape's colliding slots and loops must stay its own: a shape
+ * that is gone for now keeps them (SB_POOL_RESERVE: taken, parked, nothing drawn), and one that is drawn away from where
+ * it is solid is written twice, first as collision alone (SB_POOL_SOLID_ONLY). */
+enum { SB_POOL_DRAW = 0, SB_POOL_RESERVE = 1, SB_POOL_SOLID_ONLY = 2 };
+
+/* What collides of a slot drawn without collision: nothing, while the stage plays (a box slot always has its lines). */
 static void put_one_way(PoolWriter* pw, bool outline, uint16_t idx, bool coll) {
-    uint8_t off = pw->solidity == SB_SOLID_DECO ? (uint8_t)SB_SOLID_DECO : (uint8_t)SB_SOLID_FULL;
+    uint8_t off = pw->split || pw->solidity == SB_SOLID_DECO ? (uint8_t)SB_SOLID_DECO : (uint8_t)SB_SOLID_FULL;
     if (pw->ops->set_one_way) pw->ops->set_one_way(pw->ctx, outline, idx, coll ? pw->solidity : off);
 }
 
@@ -62,9 +70,25 @@ static void put_depth(PoolWriter* pw, bool tri, uint16_t slot) {
     if (pw->ops->set_slot_tint) pw->ops->set_slot_tint(pw->ctx, tri, slot, pw->tint);
 }
 
+static void park_slot(PoolWriter* pw, uint16_t slot) {
+    const SbLivePoolOps* ops = pw->ops;
+    if (ops->set_slot_transform) ops->set_slot_transform(pw->ctx, slot, 0.0f, -9500.0f, 1.0f, 1.0f, 0.0f, false);
+    if (ops->set_slot_coll_enabled) ops->set_slot_coll_enabled(pw->ctx, slot, false);
+    if (ops->set_slot_owner) ops->set_slot_owner(pw->ctx, slot, SB_POOL_NO_OWNER);
+    if (ops->set_ledges) ops->set_ledges(pw->ctx, false, slot, false);
+    if (ops->set_one_way) ops->set_one_way(pw->ctx, false, slot, (uint8_t)SB_SOLID_FULL);
+}
+
+static bool boxes_left(const PoolWriter* pw) { return pw->box_used + pw->box_back < pw->box_cap; }
+
 static void put_block(PoolWriter* pw, float x, float y, float w, float h, float rot_rad, bool coll) {
-    if (pw->box_used >= pw->box_cap) return;
-    uint16_t slot = pw->box_used++;
+    static const struct SbPoolSkin unseen = { 1.0f, 1.0f, 0.0f, 0.0f, 0.0f };
+    if (!boxes_left(pw) || (pw->mode != SB_POOL_DRAW && !coll)) return;
+    uint16_t slot = pw->split && !coll ? (uint16_t)(pw->box_cap - ++pw->box_back) : pw->box_used++;
+    if (pw->mode == SB_POOL_RESERVE) {
+        park_slot(pw, slot);
+        return;
+    }
     if (pw->ops->set_slot_transform) pw->ops->set_slot_transform(pw->ctx, slot, x, y, w, h, rot_rad, true);
     if (pw->ops->set_slot_texture) pw->ops->set_slot_texture(pw->ctx, false, slot, pw->texture);
     if (pw->ops->set_slot_coll_enabled) pw->ops->set_slot_coll_enabled(pw->ctx, slot, coll);
@@ -72,7 +96,7 @@ static void put_block(PoolWriter* pw, float x, float y, float w, float h, float 
     if (pw->ops->set_ledges) pw->ops->set_ledges(pw->ctx, false, slot, pw->ledges && coll);
     put_one_way(pw, false, slot, coll);
     put_depth(pw, false, slot);
-    if (pw->ops->set_slot_skin) pw->ops->set_slot_skin(pw->ctx, slot, pw->skin);
+    if (pw->ops->set_slot_skin) pw->ops->set_slot_skin(pw->ctx, slot, pw->mode == SB_POOL_SOLID_ONLY ? &unseen : pw->skin);
 }
 
 static void put_bar(PoolWriter* pw, float ax, float ay, float bx, float by, bool coll) {
@@ -85,7 +109,7 @@ static void put_bar(PoolWriter* pw, float ax, float ay, float bx, float by, bool
 
 /* A right triangle with its right angle at (px, py) and legs u, v (perpendicular). */
 static void put_right_tri(PoolWriter* pw, float px, float py, float ux, float uy, float vx, float vy) {
-    if (pw->tri_used >= pw->tri_cap || !pw->ops->set_tri_transform) return;
+    if (pw->mode != SB_POOL_DRAW || pw->tri_used >= pw->tri_cap || !pw->ops->set_tri_transform) return;
     if (ux * vy - uy * vx < 0.0f) { /* the unit triangle's +y leg is 90 degrees counter-clockwise of its +x leg */
         float tx = ux, ty = uy;
         ux = vx; uy = vy; vx = tx; vy = ty;
@@ -249,6 +273,13 @@ static bool put_outline_loop(PoolWriter* pw, const float pts[][2], uint8_t n) {
     if (!pw->ops->set_outline || pw->outline_used >= pw->outline_cap || n < 3u || n > m ||
         m > SB_POOL_MAX_OUTLINE_VERTS) {
         return false;
+    }
+    if (pw->mode == SB_POOL_RESERVE) {
+        uint8_t slot = pw->outline_used++;
+        if (pw->ops->set_ledges) pw->ops->set_ledges(pw->ctx, true, slot, false);
+        if (pw->ops->set_one_way) pw->ops->set_one_way(pw->ctx, true, slot, (uint8_t)SB_SOLID_FULL);
+        pw->ops->set_outline(pw->ctx, slot, NULL, 0u, SB_POOL_NO_OWNER, false);
+        return true;
     }
     float loop[SB_POOL_MAX_OUTLINE_VERTS][2];
     float area = 0.0f;
@@ -603,8 +634,8 @@ static bool put_conveyor(PoolWriter* pw, const SbEdShape* s, float x, float y, f
 
 /* A bending field of ground (Crater Field's, a quicksand pit): n segments between nodes at x, their tops at y, each
  * reaching down to its bottom, which never moves. Its surface is one unbroken line: outline loops that share their end
- * nodes, only the field's own ends keeping walls. Filled with a box a segment, level neighbours joined, and a triangle
- * on each sloped one. dug: per segment, whether it shows bare earth (NULL: never). */
+ * nodes, solid from above; a field solid from every side also gets walls at its own ends. Filled with a box a segment,
+ * level neighbours joined, and a triangle on each sloped one. dug: per segment, whether it shows bare earth (NULL: never). */
 #define SB_POOL_FIELD_MAX 64u
 static void put_field(PoolWriter* pw, const float* x, const float* y, const float* bottom, uint8_t n, const bool* dug,
                       uint32_t earth) {
@@ -632,9 +663,18 @@ static void put_field(PoolWriter* pw, const float* x, const float* y, const floa
             pts[m][0] = x[at]; pts[m++][1] = low;
             pts[m][0] = x[first]; pts[m++][1] = low;
             bool end = first == 0u || at >= n;
-            pw->solidity = mode == SB_SOLID_FULL && !end ? (uint8_t)SB_SOLID_ABOVE : mode;
+            pw->solidity = mode == SB_SOLID_FULL ? (uint8_t)SB_SOLID_ABOVE : mode;
             pw->ledges = ledges && end;
             put_outline_loop(pw, pts, m);
+        }
+        pw->solidity = mode;
+        pw->ledges = false;
+        for (uint32_t k = 0; mode == SB_SOLID_FULL && k < 2u; k++) { /* its walls: an unseen box under each end */
+            uint32_t i = k ? n - 1u : 0u;
+            float w = x[i + 1] - x[i], h = (y[i] < y[i + 1] ? y[i] : y[i + 1]) - 0.5f - bottom[i];
+            pw->mode = SB_POOL_SOLID_ONLY;
+            put_block(pw, (x[i] + x[i + 1]) * 0.5f, bottom[i] + h * 0.5f, w, h, 0.0f, true);
+            pw->mode = SB_POOL_DRAW;
         }
     } else if (mode != SB_SOLID_DECO) { /* no loops: a bar a segment, its top on the surface */
         for (uint32_t k = 0; k < n; k++) {
@@ -747,7 +787,7 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
             local[i][1] = s->h * 0.5f * sinf(a);
         }
         n = 16;
-    } else if (solid || pw->tri_cap == 0u) {
+    } else if (solid || pw->tri_cap == 0u || (pw->split && s->behav_kind == SB_BH_CRUMBLE && boxes_left(pw))) {
         put_block(pw, sx, sy, s->w, s->h, rot, coll);
         if (coll && pw->solidity == SB_SOLID_BELOW && pw->ledges) {
             float hw = s->w * 0.5f, hh = s->h * 0.5f;
@@ -798,7 +838,8 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
     if (!ed || !ops) return 0u;
     PoolWriter pw = { ops, ctx, box_capacity, 0u, ops->set_tri_transform ? tri_capacity : 0u, 0u,
                       (uint8_t)SB_POOL_EDIT_TEXTURE, SB_POOL_NO_OWNER, 0.0f, SB_POOL_DRAFT_DEPTH,
-                      live ? live->outlines : 0u, 0u, live ? live->outline_verts : 0u, false, (uint8_t)SB_SOLID_FULL, 0u, NULL };
+                      live ? live->outlines : 0u, 0u, live ? live->outline_verts : 0u, false, (uint8_t)SB_SOLID_FULL, 0u, NULL,
+                      false, 0u, (uint8_t)SB_POOL_DRAW };
     if (ed->active) {
         for (uint8_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
             const SbPlayerState* pl = &ed->players[p];
@@ -807,12 +848,19 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         }
     }
     bool playing = !ed->active;
+    pw.split = playing && live;
     for (uint16_t i = 0; i < ed->doc.shape_count && i < SB_ED_MAX_SHAPES; i++) {
         /* In playtest, a crumbled or broken shape is gone (its slots stay hidden, and with them its collision)
          * and a crumbling one shakes or falls by its offset. */
-        if (playing && live && (live->hidden >> i) & 1u) continue;
         /* A baked shape left as baked is drawn (and collides) as baked: the pool only draws it once changed. */
         if (sb_editor_shape_pristine(ed, i)) continue;
+        bool gone = playing && live && ((live->hidden >> i) & 1u), ghost = playing && live && ((live->ghost >> i) & 1u);
+        if (gone || ghost) { /* its slots stay its own until it is back */
+            pw.mode = SB_POOL_RESERVE;
+            put_shape(&pw, &ed->doc.shapes[i], true, live->frame, 0.0f, 0.0f, 0.0f, false);
+            pw.mode = SB_POOL_DRAW;
+            if (gone) continue;
+        }
         float ox = (playing && live) ? live->offset[i][0] : 0.0f, oy = (playing && live) ? live->offset[i][1] : 0.0f;
         pw.owner = i;
         pw.tint = (playing && live && (live->tint[i] >> 24) == 1u) ? live->tint[i] : 0u;
@@ -820,7 +868,15 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         const SbEdShape* sh = &ed->doc.shapes[i];
         SbEdShape scaled;
         float k = (playing && live) ? live->scale_x[i] : 0.0f;
-        if (k == k && k > 0.0f && k != 1.0f) { /* narrowed or stretched about its centre */
+        bool narrowed = k == k && k > 0.0f && k != 1.0f;
+        if (playing && live && !ghost && sh->behav_kind == SB_BH_CRUMBLE && (narrowed || pw.tint || ox != 0.0f || oy != 0.0f)) {
+            /* A crumble shakes and unfolds to look at only: until it falls its floor is whole and where it was. */
+            pw.mode = SB_POOL_SOLID_ONLY;
+            put_shape(&pw, sh, true, live->frame, 0.0f, 0.0f, 0.0f, false);
+            pw.mode = SB_POOL_DRAW;
+            ghost = true;
+        }
+        if (narrowed) { /* narrowed or stretched about its centre */
             if (k < 0.01f) k = 0.01f;
             if (k > 4.0f) k = 4.0f;
             scaled = *sh;
@@ -835,7 +891,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
             sh = &scaled;
         }
         put_shape(&pw, sh, playing, live ? live->frame : 0u, (playing && live) ? live->angle[i] : 0.0f,
-                  ox, oy, playing && live && ((live->ghost >> i) & 1u));
+                  ox, oy, ghost);
     }
     if (playing && live) {
         /* Worn crumbles' countdowns, under each shape where it rests, in front, after every shape. */
@@ -869,13 +925,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
             put_fill(&pw, d, 4);
         }
     }
-    for (uint16_t i = pw.box_used; i < box_capacity; i++) {
-        if (ops->set_slot_transform) ops->set_slot_transform(ctx, i, 0.0f, -9500.0f, 1.0f, 1.0f, 0.0f, false);
-        if (ops->set_slot_coll_enabled) ops->set_slot_coll_enabled(ctx, i, false);
-        if (ops->set_slot_owner) ops->set_slot_owner(ctx, i, SB_POOL_NO_OWNER);
-        if (ops->set_ledges) ops->set_ledges(ctx, false, i, false);
-        if (ops->set_one_way) ops->set_one_way(ctx, false, i, (uint8_t)SB_SOLID_FULL);
-    }
+    for (uint16_t i = pw.box_used; i + pw.box_back < box_capacity; i++) park_slot(&pw, i);
     if (ops->set_tri_transform) {
         for (uint16_t i = pw.tri_used; i < pw.tri_cap; i++) {
             ops->set_tri_transform(ctx, i, 0.0f, -9500.0f, 1.0f, 1.0f, 0.0f, false);
@@ -895,7 +945,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         }
     }
     if (tris_used) *tris_used = pw.tri_used;
-    return pw.box_used;
+    return (uint16_t)(pw.box_used + pw.box_back);
 }
 
 uint16_t sb_live_pool_sync(const SbEditor* ed, uint16_t pool_capacity,

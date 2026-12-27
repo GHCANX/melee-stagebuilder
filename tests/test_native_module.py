@@ -3170,7 +3170,8 @@ class NativeModuleTests(unittest.TestCase):
                                              "w": 300, "h": 48, "ledges": True, "behaviour": {"type": "crater"}}]}
         box, tri, loops = self._pool(doc, SbPoolLive(ground=self.lib.sb_test_ground(state, 0)))
         self._check_surface(loops, nodes, lambda y: y)
-        self.assertEqual([lp["mode"] for lp in loops], [1] + [3] * (len(loops) - 2) + [1])  # walls at its own ends only
+        self.assertEqual([lp["mode"] for lp in loops], [3] * len(loops))  # its own ends' walls are unseen boxes
+        self.assertEqual([b["mode"] for b in box if b["mode"] != 0], [1, 1])
         self.assertEqual([bool(lp["ledges"]) for lp in loops], [True] + [False] * (len(loops) - 2) + [True])
         self.assertLessEqual(len(box), 56)
         self.assertTrue(all(abs(b["y"] - b["h"] / 2 + 48.0) < 1e-3 for b in box))
@@ -3178,7 +3179,7 @@ class NativeModuleTests(unittest.TestCase):
         # undug: a single box
         flat = self._field_state(lambda f: [self._crater_fighter(x=9999.0)], one, 1)
         box, tri, loops = self._pool(doc, SbPoolLive(ground=self.lib.sb_test_ground(flat, 0)))
-        self.assertEqual((len(box), len(tri)), (1, 0))
+        self.assertEqual((len([b for b in box if b["mode"] == 0]), len(tri)), (1, 0))  # and the two unseen walls
 
     def test_liquids_conveyors_and_fallen_towers_in_the_pool(self):
         """Water is see-through strips riding waves over a see-through body, joined end to end and moving; lava the same
@@ -3284,6 +3285,85 @@ class NativeModuleTests(unittest.TestCase):
         # hostile numbers stay in range
         wild, _ = self._resave(dict(doc, spawns=[[1e30, -1e30]] * 6, blast=[1], items=[[k, k] for k in range(500)]))
         self.assertEqual((wild["spawns"][0], wild["blast"]), ([2000, -2000], [-240, 240, 200, -140]))
+
+    def test_floors_stay_put_while_the_stage_plays(self):
+        """What a fighter stands on keeps its own pool slot and place for the whole match: Crumble Tiles' row while tiles
+        wear, shake, fall, are gone and unfold (each tile whole and still until the frame it falls), and Quicksand Pit's
+        stone while the sand beside it bends."""
+        def play(name, fighters, frames):
+            with open(os.path.join(REPO, "examples", name + ".json")) as f:
+                doc = json.load(f)
+            path = os.path.join(self.tmp, "play.json")
+            with open(path, "w") as f:
+                json.dump(doc, f)
+            ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+            self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+            sbb = ctypes.create_string_buffer(65536)
+            n = self.lib.sb_editor_build_sbb2(ed, sbb, 65536)
+            state = ctypes.create_string_buffer(65536)
+            self.lib.sb_load_table(state, sbb, n)
+            live, falling = SbPoolLive(outlines=6, outline_verts=16), set()
+            H, F = dict(SbHostOps._fields_), dict(SbLivePoolOps._fields_)
+            shape = lambda j: j & 0x7FFF
+
+            def offset(_c, j, x, y):
+                live.offset[shape(j)][0], live.offset[shape(j)][1] = x, y
+
+            def flag(field, on, j):
+                v = getattr(live, field)
+                setattr(live, field, v | (1 << shape(j)) if on else v & ~(1 << shape(j)))
+
+            def solid(_c, j, on):
+                flag("ghost", not on, j)
+                (falling.discard if on else falling.add)(shape(j))
+            host = SbHostOps(set_joint_offset=H["set_joint_offset"](offset), set_solid=H["set_solid"](solid),
+                             set_joint_hidden=H["set_joint_hidden"](lambda _c, j, h: flag("hidden", h, j)),
+                             set_joint_scale=H["set_joint_scale"](lambda _c, j, k: live.scale_x.__setitem__(shape(j), k)),
+                             set_tint=H["set_tint"](lambda _c, j, k: live.tint.__setitem__(shape(j), k)))
+            slots, shaken, out = {}, [False], []
+            ops = SbLivePoolOps(
+                set_slot_transform=F["set_slot_transform"](lambda c, k, x, y, w, h, r, v: slots.setdefault(k, {}).update(r=(x, y, w, h), on=v)),
+                set_tri_transform=F["set_tri_transform"](lambda *a: None),
+                set_slot_owner=F["set_slot_owner"](lambda c, k, o: slots[k].update(o=o)),
+                set_one_way=F["set_one_way"](lambda c, o, k, m: None if o else slots[k].update(m=m)),
+                set_outline=F["set_outline"](lambda *a: None), set_slot_coll_enabled=F["set_slot_coll_enabled"](lambda *a: None))
+            self.lib.sb_test_ground.restype = ctypes.c_void_p
+            self.lib.sb_test_ground.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            live.sands = self.lib.sb_test_ground(state, 1)
+            self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                        ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                        ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+            for f in range(frames):
+                live.frame = f
+                self.lib.sb_live_pool_sync_live(ed, 64, 112, ctypes.byref(ops), None, None, ctypes.byref(live))
+                floors = {k: (v["o"], v["r"]) for k, v in slots.items() if v["on"] and v["m"] != 0}
+                shaken[0] |= any(v["on"] and v["m"] == 0 and v["o"] != 0xFFFF and live.offset[v["o"]][0] for v in slots.values())
+                out.append((floors, set(falling)))
+                fts = fighters(f)
+                self.lib.sb_step_frame(state, (SbFighterSnapshot * len(fts))(*fts), len(fts), ctypes.byref(host), None)
+            return doc, out, shaken[0]
+
+        # one fighter wears a middle tile (shape 9) to its fall, then leaves; another stands on the next one throughout
+        def two(f):
+            a = SbFighterSnapshot(gobj=1, x=-12.0, y=0.0, grounded=f < 130, floor_group=0x8009 if f < 130 else -1, slot=0, weight=100.0)
+            if f >= 130:
+                a.x, a.y = 0.0, 300.0
+            return [a, SbFighterSnapshot(gobj=2, x=110.0, y=0.0, grounded=True, floor_group=0x8001, slot=1, weight=100.0)]
+        doc, out, shaken = play("crumble_tiles", two, 760)
+        first = out[0][0]
+        self.assertTrue(shaken)
+        self.assertEqual({len(fl) for _, fl in out}, {0, 1})
+        self.assertEqual(out[-1][1], set())  # it came back
+        for floors, falling in out:
+            self.assertEqual(floors, {k: v for k, v in first.items() if v[0] not in falling})
+        spans = sorted((r[0] - r[2] / 2, r[0] + r[2] / 2) for _, r in first.values() if abs(r[1] + r[3] / 2) < 1e-3)
+        for a, b in zip(spans, spans[1:]):
+            self.assertAlmostEqual(a[1], b[0], places=3)  # cliff to cliff without a gap
+
+        heavy = lambda f: [SbFighterSnapshot(gobj=1, x=-30.0 + (f % 60), y=0.0, grounded=f % 200 < 120, floor_group=0x8000,
+                                             slot=0, weight=120.0)]
+        doc, out, _ = play("quicksand_pit", heavy, 400)
+        self.assertEqual(len({tuple(sorted(fl.items())) for fl, _ in out}), 1)
 
     def test_example_stages_start_six(self):
         """The stages Melee Unlocked ships give the game six start points, a left one then its mirror image, apart."""
@@ -3828,8 +3908,8 @@ class NativeModuleTests(unittest.TestCase):
         live.scale_x[0] = 0.5
         live.counter[0] = 20  # "2.0"
         nb, nt = sync()
-        tile = [boxes[i] for i in range(nb) if owners.get(i) == 0]
-        self.assertAlmostEqual(tile[0][2], 12.0, places=4)
+        tile = [boxes[i] for i in sorted(owners) if owners[i] == 0]
+        self.assertEqual([round(b[2], 4) for b in tile], [24.0, 12.0])  # its floor whole, what is seen of it narrower
         yellow = [i for (tri, i), rgb in tints.items() if tri and rgb == 0x01FFE66E and tris[i][5]]
         self.assertEqual(len(yellow), 2 * (5 + 6 + 1))  # "2" five segments, "0" six, the point: two each
         self.assertTrue(all(tris[i][1] < -3.0 for i in yellow))  # under the tile
@@ -4045,10 +4125,10 @@ class NativeModuleTests(unittest.TestCase):
         live.ghost = 1  # shape 0 falling: drawn, collides with nothing
         live.offset[0][1] = -30.0
         nb, nt = sync()
-        self.assertFalse(any(coll.get(i) for i in range(nb) if owners.get(i) == 0))
-        drawn = [tris[i] for i in range(nt) if tris[i][2]]
+        self.assertFalse(any(coll.get(i) for i in owners if owners[i] == 0))
+        drawn = [boxes[i] for i in owners if owners[i] == 0 and boxes[i][2]]
         self.assertTrue(any(y < -30.0 for _x, y, _v in drawn))  # its fill fell with it
-        self.assertTrue(any(coll[i] for i in range(nb) if owners.get(i) == 1))  # the other one is still solid
+        self.assertTrue(any(coll[i] for i in owners if owners[i] == 1))  # the other one is still solid
 
     def test_spin_about_a_shared_pivot(self):
         """A spin's pivot loads and saves in world units (kept as the offset from the shape's centre), hostile values fall back to the centre, and the live pool turns the shape about the pivot, so

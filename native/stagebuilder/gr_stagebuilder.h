@@ -202,7 +202,7 @@
  * fixed arc (the same for every character) to the apex (param_a, param_b: offset from the centre) in `flight` frames
  * (period: hold | flight << 8; 0: 20 and 40), where it is let go drifting on with its double jump back. A hit, a grab
  * or a ledge ends the ride. */
-#define SB_CANNON_CATCH           5.0f
+#define SB_CANNON_CATCH           3.0f
 #define SB_CANNON_PIN             6.0f
 #define SB_CANNON_DEFAULT_HOLD    20u
 #define SB_CANNON_DEFAULT_FLIGHT  40u
