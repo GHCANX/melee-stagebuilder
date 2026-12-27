@@ -461,7 +461,8 @@ low in each corner aimed up at the plank.
 
 A `cannon` shape (`{"type": "cannon", "apex": [x, y], "hold", "flight"}`) is one of Seesaw's barrels (seesaw.c,
 Seesaw.cs), run by `gr_stagebuilder.c` (`step_cannon`). An airborne fighter (not on a ledge, grabbing, grabbed or
-reviving) whose middle (`mid_y`) comes within the shape's half size + 5 of its centre is caught: put in Fall and held
+reviving) whose body, a line from its feet to its head, comes within `SB_CANNON_CATCH` (3) units of the barrel as drawn,
+turned with it, is caught (standing on it counts): put in Fall and held
 6 units below the centre with no speed for `hold` frames (default 20), then shot (sound 0x5B) along a fixed arc, the
 same for every character, that tops out at `apex` after `flight` frames (default 40). There it is let go drifting 0.6
 units a frame toward the apex side, with its double jump given back, and can't be caught again for 60 frames. A hit,
@@ -712,7 +713,10 @@ the 11 ledge states after it) and facing. While it wears, the time left (tenths 
 "2.0" .. "0.1", at most "9.9") shows in yellow seven-segment digits 7.5 units under it (`set_counter`, drawn by the live
 pool after every shape); it tumbles 0.04 radians a frame as it falls (every other tile the other way,
 `set_joint_rotation`), and when it comes back it unfolds from a tenth of its width over 20 frames (`set_joint_scale`,
-`SbPoolLive.scale_x`), during which nothing wears it. Its state lives in the module's match state, so rollback
+`SbPoolLive.scale_x`), during which nothing wears it. Only what is drawn shakes and unfolds: its floor is whole and still
+from the frame it is back until the frame it falls, and while the stage plays no shape's floor ever moves to another
+pool slot (`sb_live_pool.c`: colliding slots count from the front, drawn ones from the back, and a hidden shape keeps
+its own), so the rest of the row stays put when a tile goes or comes back. Its state lives in the module's match state, so rollback
 restores it. Baked tiles (not edited in the game) only hide and show.
 
 ### Swing and pendulum
