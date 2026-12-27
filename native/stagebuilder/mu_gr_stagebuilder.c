@@ -57,6 +57,7 @@
 #include <sysdolphin/baselib/jobj.h>
 #include <sysdolphin/baselib/memory.h>
 #include <sysdolphin/baselib/sislib.h>
+#include <sysdolphin/baselib/displayfunc.h>
 #include <sysdolphin/baselib/dobj.h>
 #include <sysdolphin/baselib/mobj.h>
 #include <sysdolphin/baselib/tobj.h>
@@ -159,9 +160,56 @@ static int s_session; /* a Stage Builder session is on (sb_session_begin, below)
  * keeps its own VS rules; the editor stays shut and nothing is saved. */
 static char s_play_path[160];
 
-void sb_play_begin(const char* path) { snprintf(s_play_path, sizeof(s_play_path), "%s", path ? path : ""); }
+/* A replay recorded before stages kept their own scale, points and limits (sb_play_legacy): played as it was then. */
+static int s_play_legacy;
+/* Where the match's stage starts and respawns players and drops items, from its file (sb_stage_point). */
+static struct { int on; float spawns[6][2]; float respawn[2]; int items; float item_pts[SB_ED_MAX_ITEM_SPAWNS][2]; } s_points;
+
+void sb_play_begin(const char* path) {
+    snprintf(s_play_path, sizeof(s_play_path), "%s", path ? path : "");
+    s_play_legacy = 0;
+    s_points.on = 0;
+}
+void sb_play_legacy(int on) { s_play_legacy = on; }
 void sb_play_end(void) { s_play_path[0] = '\0'; }
 int sb_play_active(void) { return s_play_path[0] != '\0'; }
+
+static void sb_points_load(const SbEdDoc* d) {
+    for (uint32_t i = 0; i < 6u; i++) sb_editor_spawn(d, i, s_points.spawns[i]);
+    memcpy(s_points.respawn, d->respawn, sizeof(s_points.respawn));
+    s_points.items = d->item_pt_count < SB_ED_MAX_ITEM_SPAWNS ? (int)d->item_pt_count : (int)SB_ED_MAX_ITEM_SPAWNS;
+    memcpy(s_points.item_pts, d->item_pts, sizeof(s_points.item_pts));
+    s_points.on = 1;
+}
+
+/* The game's stage points by number (Ground_801C2D24): 0..3 starts, 4..7 respawns, 8 and 9 between two of those, 0x7F
+ * and on items. 1: *out is the custom stage's; 0: it has none there; -1: not a custom stage's match, or no say. */
+int sb_stage_point(int type, Vec3* out) {
+    const float* p = NULL;
+    if (!s_points.on || !(s_play_path[0] || s_session)) return -1;
+    if (type >= 0 && type < 4) p = s_points.spawns[type];
+    else if (type >= 4 && type <= 9) p = s_points.respawn;
+    else if (type >= 0x7F && type < 0x94 && s_points.items) {
+        if (type - 0x7F >= s_points.items) return 0;
+        p = s_points.item_pts[type - 0x7F];
+    }
+    if (!p) return -1;
+    out->x = p[0];
+    out->y = p[1];
+    out->z = 0.0f;
+    return 1;
+}
+
+/* Where place (0..5) starts: in turn, left and right; with per_side, two teams of that many, the first on the left. */
+int sb_spawn_point(int place, int per_side, Vec3* out) {
+    if (!s_points.on || !(s_play_path[0] || s_session) || place < 0) return 0;
+    if (per_side > 0) place = place / per_side + 2 * (place % per_side);
+    place %= 6;
+    out->x = s_points.spawns[place][0];
+    out->y = s_points.spawns[place][1];
+    out->z = 0.0f;
+    return 1;
+}
 
 /* FNV-1a over the stage the in-game editor holds: the layer is written again only when this changes. */
 static uint32_t sb_doc_hash(const SbEdDoc* d) {
@@ -987,6 +1035,10 @@ static void host_command_fighter(void* ctx, void* fighter_gobj, const SbFighterC
     if (f & SB_FC_FACING) fp->facing_dir = cmd->facing < 0.0f ? -1.0f : 1.0f;
     /* the model's turn is TopN's rotation Y, facing x pi/2 (as every motion change sets it); a bury faces the camera */
     if (f & SB_FC_MODEL_FACING) ftPartSetRotY(fp, 0, fp->facing_dir * (3.14159265f / 2.0f));
+    if (f & SB_FC_LEAN) { /* TopN about its feet, after the facing's turn; every motion change sets it back to 0 */
+        float a = cmd->scale == cmd->scale ? cmd->scale : 0.0f;
+        ftPartSetRotZ(fp, 0, a < -1.6f ? -1.6f : a > 1.6f ? 1.6f : a);
+    }
     if ((f & SB_FC_JUMPS) && fp->x1968_jumpsUsed > cmd->jumps) fp->x1968_jumpsUsed = cmd->jumps;
     if (f & SB_FC_SLOW) {
         float k = cmd->scale == cmd->scale ? cmd->scale : 1.0f;
@@ -1113,9 +1165,9 @@ static float sb_bone_scale(HSD_JObj* bone) {
     return sqrtf(a * a + b * b + c * c);
 }
 
-/* A pendulum touching one of the fighter's hurtboxes (sb_pendulum_contact) fills *hit. */
-static bool sb_pend_hurt(SbRuntimeCtx* rc, Fighter* fp, uint8_t slot, bool any, SbStageHit* hit) {
-    if (!any) return false;
+/* A pendulum (sb_pendulum_contact), lava or a ram (sb_hazard_contact) touching one of the fighter's hurtboxes fills *hit. */
+static bool sb_pend_hurt(SbRuntimeCtx* rc, Fighter* fp, uint8_t slot, bool any, bool hazard, SbStageHit* hit) {
+    if (!any && !hazard) return false;
     SbHurtCapsule caps[15];
     uint32_t n = 0;
     for (int i = 0; i < fp->hurt_capsules_len && i < 15; i++) {
@@ -1131,7 +1183,9 @@ static bool sb_pend_hurt(SbRuntimeCtx* rc, Fighter* fp, uint8_t slot, bool any, 
         caps[n].radius = hc->scale * sb_bone_scale(hc->bone);
         n++;
     }
-    if (!sb_pendulum_contact(&rc->state, slot, fp->player_idx, fp->x221B_b0, fp->facing_dir, caps, n, hit)) return false;
+    bool on_ledge = fp->motion_id >= ftCo_MS_CliffCatch && fp->motion_id <= ftCo_MS_CliffCatch + 11;
+    if (!(any && sb_pendulum_contact(&rc->state, slot, fp->player_idx, fp->x221B_b0, fp->facing_dir, caps, n, hit)) &&
+        !(hazard && sb_hazard_contact(&rc->state, slot, on_ledge, fp->facing_dir, caps, n, hit))) return false;
     if (hit->sfx > 0) lbAudioAx_800237A8(hit->sfx, 127, 64); /* Pendulum Pit's home-run bat smash; bumpers: none */
     return true;
 }
@@ -1145,13 +1199,15 @@ static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
     /* The game has one stage hazard slot (ft_804D6570): pendulums, bumpers, seesaws, rope bridges and topples share it. */
     uint8_t slot = sb_fighter_slot(fp);
     SbStageHit hit;
-    bool any = false, seesaw = false;
+    bool any = false, seesaw = false, hazard = false;
     for (uint16_t i = 0; i < rc->state.behav_count; i++) {
         uint8_t k = rc->state.behaviours[i].desc.kind;
         if (k == SB_BH_PENDULUM || k == SB_BH_BUMPER) any = true; /* both hit hurtboxes through sb_pendulum_contact */
         if (k == SB_BH_SEESAW || k == SB_BH_BRIDGE || k == SB_BH_TOPPLE) seesaw = true; /* all launch through sb_seesaw_launch */
+        if (k == SB_BH_LAVA || k == SB_BH_RAM) hazard = true;
     }
-    if (!(seesaw && sb_seesaw_launch(&rc->state, slot, &hit)) && !sb_pend_hurt(rc, fp, slot, any, &hit)) return false;
+    memset(&hit, 0, sizeof(hit));
+    if (!(seesaw && sb_seesaw_launch(&rc->state, slot, &hit)) && !sb_pend_hurt(rc, fp, slot, any, hazard, &hit)) return false;
     lbColl_80008D30_arg1* d = &s_pend_hit[slot];
     memset(d, 0, sizeof(*d));
     d->state = HitCapsule_Enabled;
@@ -1159,7 +1215,10 @@ static bool sb_pend_device(Ground_GObj* gobj, Fighter_GObj* fobj, Vec3* arg) {
     d->kb_angle = hit.angle;
     d->unkC = (u32)hit.kbg;   /* knockback growth */
     d->unk10 = (u32)hit.wdsk; /* set knockback */
-    d->unk14 = 0u;            /* base knockback */
+    d->unk14 = (u32)hit.bkb;  /* base knockback */
+    d->element = (u32)hit.element;
+    d->sfx_severity = hit.snd_severity;
+    d->sfx_kind = (enum_t)hit.snd_kind;
     *(void**)arg = d;
     return true;
 }
@@ -1262,6 +1321,48 @@ static void pool_set_slot_texture(void* ctx, bool tri, uint16_t slot, uint8_t te
     HSD_TObj* t = sb_slot_tobj(j);
     if (!t || texture >= SB_TEXTURES || !rc->palette[texture]) return;
     t->imagedesc = rc->palette[texture]; /* what texture animation does; the image is shared, nothing to free */
+}
+
+/* A box slot's skin, over what sb_slot_tile gave it. The bake's slots are opaque: a see-through one joins the game's
+ * translucent pass, blended over what is behind it and leaving the depth buffer alone, and its parents are marked so
+ * that the pass reaches it. */
+static void pool_set_slot_skin(void* ctx, uint16_t slot, const struct SbPoolSkin* skin) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    HSD_JObj* j = slot < rc->box_slots ? rc->box_j[slot] : NULL;
+    if (!j || (j->flags & (JOBJ_PTCL | JOBJ_SPLINE))) return;
+    HSD_TObj* t = sb_slot_tobj(j);
+    float u = 0.0f, v = 0.0f, alpha = skin ? skin->alpha : 1.0f;
+    if (t && skin) { /* the texture matrix takes (uv - translate) / scale */
+        u = -skin->move_u * skin->scale_u;
+        v = -skin->move_v * skin->scale_v;
+    }
+    if (t && (t->translate.x != u || t->translate.y != v || (skin && (t->scale.x != skin->scale_u || t->scale.y != skin->scale_v)))) {
+        t->translate.x = u;
+        t->translate.y = v;
+        if (skin) {
+            t->scale.x = skin->scale_u;
+            t->scale.y = skin->scale_v;
+        }
+        t->flags |= TEX_MTX_DIRTY;
+    }
+    HSD_DObj* d = j->u.dobj;
+    if (!d || !d->mobj || !d->mobj->mat) return;
+    bool clear = alpha < 0.999f, was = (d->mobj->rendermode & RENDER_XLU) != 0u;
+    if (clear) d->mobj->mat->alpha = alpha;
+    if (clear == was) return;
+    d->flags &= ~((u32)HSD_TRSP_ALL << DOBJ_TRSP_SHIFT);
+    j->flags &= ~((u32)HSD_TRSP_ALL << JOBJ_TRSP_SHIFT);
+    if (clear) {
+        d->mobj->rendermode |= RENDER_BLENDING;
+        d->flags |= (u32)HSD_TRSP_XLU << DOBJ_TRSP_SHIFT;
+        j->flags |= JOBJ_XLU;
+        for (HSD_JObj* p = j->parent; p; p = p->parent) p->flags |= JOBJ_ROOT_XLU;
+    } else {
+        d->mobj->rendermode &= ~(u32)RENDER_BLENDING;
+        d->mobj->mat->alpha = 1.0f;
+        d->flags |= (u32)HSD_TRSP_OPA << DOBJ_TRSP_SHIFT;
+        j->flags |= (u32)HSD_TRSP_OPA << JOBJ_TRSP_SHIFT;
+    }
 }
 
 /* Outline loops share one always-visible joint, so the game never hides their lines: parking a loop moves
@@ -1391,7 +1492,8 @@ static void sb_apply_one_way(SbRuntimeCtx* rc) {
                 if (!ml) continue;
                 u32 kind = cl->flags & LINE_FLAG_KIND;
                 bool on = true;
-                if (mode == SB_SOLID_PLATFORM || mode == SB_SOLID_ABOVE) on = (kind & CollLine_Floor) != 0u;
+                if (mode == SB_SOLID_DECO) on = false; /* drawn only */
+                else if (mode == SB_SOLID_PLATFORM || mode == SB_SOLID_ABOVE) on = (kind & CollLine_Floor) != 0u;
                 else if (mode == SB_SOLID_BELOW) on = (kind & CollLine_Ceiling) != 0u;
                 else if (mode == SB_SOLID_TOPBOTTOM) on = (kind & (CollLine_Floor | CollLine_Ceiling)) != 0u;
                 u32 f = on ? (cl->flags | LINE_FLAG_ENABLED) : (cl->flags & ~(u32)LINE_FLAG_ENABLED);
@@ -1401,6 +1503,53 @@ static void sb_apply_one_way(SbRuntimeCtx* rc) {
                 if (lf != ml->lo_flags) ml->lo_flags = lf;
                 cl->flags = drop ? (cl->flags | LINE_FLAG_PLATFORM) : (cl->flags & ~(u32)LINE_FLAG_PLATFORM);
             }
+        }
+    }
+}
+
+#define SB_LINK_EPS 0.5f  /* floors whose ends are this close meet */
+#define SB_LINK_MAX 512u
+
+/* Floors of different shapes that meet end to end become one: the game walks from line to line only where they are
+ * linked, and checks a fall against each on its own, so at a seam between two shapes a fighter could stop or slip
+ * through. Each line has a second link for this (MapLine.next_id1, prev_id1), used while the other line is on and still
+ * touching; a baked stage leaves it unset. Redone each frame, as shapes move, crumble and go. */
+static void sb_link_floors(SbRuntimeCtx* rc) {
+    CollJoint* joints = mpGetGroundCollJoint();
+    CollLine* lines = mpGetGroundCollLine();
+    CollVtx* vtx = mpGetGroundCollVtx();
+    if (s_play_legacy || rc->pool_group_base == SB_NO_INDEX || !joints || !lines || !vtx) return;
+    static struct { s16 line; u16 group; } open[SB_LINK_MAX];
+    uint32_t n = 0;
+    uint16_t groups = (uint16_t)(rc->box_slots + rc->live.outlines);
+    for (uint16_t gi = 0; gi < groups; gi++) {
+        uint16_t g = (uint16_t)(rc->pool_group_base + gi);
+        MapJoint* mj = joints[g].inner;
+        if (!mj) continue;
+        for (int r = 0; r < MapLineGroup_Count; r++) {
+            for (int k = 0; k < mj->ranges[r].count; k++) {
+                int id = mj->ranges[r].start + k;
+                MapLine* ml = lines[id].x0;
+                if (!ml) continue;
+                ml->next_id1 = ml->prev_id1 = -1;
+                uint16_t owner = gi < rc->box_slots ? rc->slot_owner[gi] : rc->outline_owner[gi - rc->box_slots];
+                u32 f = lines[id].flags;
+                if (owner == SB_POOL_NO_OWNER || !(f & CollLine_Floor) || !(f & LINE_FLAG_ENABLED) || (f & LINE_FLAG_HIDDEN)) continue;
+                if (n < SB_LINK_MAX) { open[n].line = (s16)id; open[n].group = g; n++; }
+            }
+        }
+    }
+    for (uint32_t a = 0; a < n; a++) {
+        MapLine* la = lines[open[a].line].x0;
+        const CollVtx* end = &vtx[la->v1_idx];
+        for (uint32_t b = 0; b < n; b++) {
+            if (open[a].group == open[b].group) continue;
+            MapLine* lb = lines[open[b].line].x0;
+            const CollVtx* start = &vtx[lb->v0_idx];
+            if (lb->prev_id1 != -1 || fabsf(end->pos.x - start->pos.x) > SB_LINK_EPS || fabsf(end->pos.y - start->pos.y) > SB_LINK_EPS) continue;
+            la->next_id1 = open[b].line;
+            lb->prev_id1 = open[a].line;
+            break;
         }
     }
 }
@@ -1509,6 +1658,7 @@ static const SbLivePoolOps k_pool_ops = {
     .set_ledges            = pool_set_ledges,
     .set_one_way           = pool_set_one_way,
     .set_slot_tint         = pool_set_slot_tint,
+    .set_slot_skin         = pool_set_slot_skin,
 };
 
 /* Clears the effects' playtest state, keeping the outline capacity read from the baked file. */
@@ -1555,8 +1705,11 @@ static void sb_apply_baked(SbRuntimeCtx* rc) {
 static void sb_pool_sync(SbRuntimeCtx* rc) {
     sb_apply_baked(rc);
     rc->live.frame = rc->play_frame;
+    rc->live.ground = &rc->state.crater;
+    rc->live.sands = rc->state.sands;
     sb_live_pool_sync_live(&rc->editor, rc->box_slots, rc->tri_slots, &k_pool_ops, rc, NULL, &rc->live);
     sb_apply_one_way(rc);
+    sb_link_floors(rc);
     rc->pool_synced = true;
 }
 
@@ -1814,7 +1967,7 @@ static void sb_proc(HSD_GObj* gobj) {
 #define SB_SESSION_STAGE "Mods/StageBuilder/session_stage.txt"
 #define SB_SESSION_DEFAULT_STAGE 31
 
-void sb_session_begin(void) { s_session = 1; }
+void sb_session_begin(void) { s_session = 1; s_play_legacy = 0; s_points.on = 0; }
 void sb_session_end(void) { s_session = 0; s_play_path[0] = '\0'; } /* back in the menus: no custom stage either */
 int sb_session_active(void) { return s_session; }
 
@@ -1923,7 +2076,12 @@ static void sb_attach_common(int mover_map_id, int host, unsigned flags, bool al
         if (s_session) sb_editor_load_preset(&rc->editor, SB_PRESET_STARTER);
     }
     bool baked_loaded = !rc->play && sb_editor_load_baked(&rc->editor, SB_BASE_STAGE) > 0;
-    if (rc->play || s_session) sb_apply_doc_ranges(&rc->editor.doc);
+    if (rc->play && s_play_legacy) sb_editor_default_points(&rc->editor.doc);
+    s_points.on = 0;
+    if (rc->play || s_session) {
+        sb_apply_doc_ranges(&rc->editor.doc);
+        if (!s_play_legacy) sb_points_load(&rc->editor.doc);
+    }
     rc->run_host = (uint8_t)((unsigned)host % SB_HOST_COUNT);
     rc->sync_mover = (flags & SB_ATTACH_SYNC) ? 1u : 0u;
 
@@ -1933,6 +2091,17 @@ static void sb_attach_common(int mover_map_id, int host, unsigned flags, bool al
         if (g == ctrl || g->classifier != HSD_GOBJ_CLASS_STAGE || g->user_data_kind != 3) continue;
         Ground* gp = GET_GROUND(g);
         if (gp && gp->map_id == mover_map_id) { rc->mover_gobj = g; break; }
+    }
+    /* The gobj hangs under the host stage's own scale (gr/ground.c Ground_GetStageGObj), which would draw and collide the
+     * shapes smaller than the stage says while the effects work at the sizes and places it says. A stage from a file
+     * is played at its own size; a baked one is baked for that scale. */
+    if (rc->mover_gobj && (rc->play || s_session) && !baked_loaded && !s_play_legacy) {
+        HSD_JObj* scaler = GET_JOBJ(rc->mover_gobj);
+        if (scaler) {
+            OSReport("sb_attach: host scale %d/1000 -> 1\n", (int)(scaler->scale.x * 1000.0f));
+            scaler->scale.x = scaler->scale.y = scaler->scale.z = 1.0f;
+            HSD_JObjSetMtxDirty(scaler);
+        }
     }
     if (rc->mover_gobj && (flags & SB_ATTACH_BIND)) {
         /* A host whose code never binds this gobj's collision links: bind them here (as Ground_JObjInline1). */

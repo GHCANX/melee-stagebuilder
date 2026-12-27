@@ -130,6 +130,7 @@ static const char* sb_parse_float(const char* p, float* out) {
 #define SB_LOAD_PERIOD_MAX 65535.0f /* behaviour period, frames */
 #define SB_LOAD_SCALE_MIN  0.25f    /* prop scale */
 #define SB_LOAD_SCALE_MAX  8.0f
+#define SB_LOAD_Z_MAX      200.0f   /* depth offset, either way (stagedoc) */
 #define SB_LOAD_RESPAWN_MAX 1092.0f /* item respawn, seconds (65535 frames) */
 #define SB_LOAD_POLY_AREA_MIN 0.5f /* a polygon smaller than this (square units) is a line, not a shape */
 
@@ -149,7 +150,8 @@ static const char* const k_textures[] = {
 };
 static const char* const k_behaviours[] = {
     "none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw", "bridge",
-    "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater", "bumper", "orb"
+    "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater", "bumper", "orb",
+    "lava", "water", "ram"
 };
 static const char* const k_props[] = {
     "tree", "bush", "rock", "crate", "pipe", "column", "flag", "torch"
@@ -223,6 +225,29 @@ bool sb_poly_crosses(const float pts[][2], uint8_t n) {
     return false;
 }
 
+void sb_editor_default_points(SbEdDoc* d) {
+    static const float spawns[4][2] = { { -60.0f, 10.0f }, { 60.0f, 10.0f }, { -20.0f, 10.0f }, { 20.0f, 10.0f } };
+    static const float camera[4] = { -170.0f, 170.0f, 130.0f, -70.0f }, blast[4] = { -240.0f, 240.0f, 200.0f, -140.0f };
+    memcpy(d->spawns, spawns, sizeof(spawns));
+    d->spawn_count = 4u;
+    d->respawn[0] = 0.0f; d->respawn[1] = 80.0f;
+    memcpy(d->camera, camera, sizeof(camera));
+    memcpy(d->blast, blast, sizeof(blast));
+}
+
+void sb_editor_spawn(const SbEdDoc* d, uint32_t place, float out[2]) {
+    place %= 6u;
+    if (place < 4u) { out[0] = d->spawns[place][0]; out[1] = d->spawns[place][1]; return; }
+    if (place < d->spawn_count) { out[0] = d->spawns56[place - 4u][0]; out[1] = d->spawns56[place - 4u][1]; return; }
+    const float* a = d->spawns[place - 4u];
+    const float* b = d->spawns[place - 2u];
+    if (fabsf(a[1] - b[1]) < 1.0f && fabsf(a[0] - b[0]) > 16.0f) { /* between its side's two, on the same floor */
+        out[0] = (a[0] + b[0]) * 0.5f; out[1] = a[1];
+    } else {
+        out[0] = a[0]; out[1] = a[1];
+    }
+}
+
 static void add_preset_shape(SbEdDoc* d, uint8_t kind, uint8_t sol, uint8_t tex, uint8_t flags,
                              float x, float y, float w, float h) {
     if (d->shape_count >= SB_ED_MAX_SHAPES) return;
@@ -244,6 +269,7 @@ void sb_editor_load_preset(SbEditor* ed, uint8_t preset) {
     d->spawns[1][0] =  50.0f; d->spawns[1][1] = 10.0f;
     d->spawns[2][0] = -20.0f; d->spawns[2][1] = 10.0f;
     d->spawns[3][0] =  20.0f; d->spawns[3][1] = 10.0f;
+    d->spawn_count = 4u;
     d->respawn[0] = 0.0f; d->respawn[1] = 80.0f;
     d->camera[0] = -170.0f; d->camera[1] = 170.0f; d->camera[2] = 130.0f; d->camera[3] = -70.0f;
     d->blast[0]  = -224.0f; d->blast[1]  = 224.0f; d->blast[2]  = 200.0f; d->blast[3]  = -108.0f;
@@ -325,15 +351,7 @@ void sb_editor_init(SbEditor* ed, const char* name) {
     for (uint32_t i = 0; i < SB_ED_MAX_ITEMS; i++) ed->doc.item_rates[i] = -1;
     ed->doc.title_card = 1;
 
-    ed->doc.spawns[0][0] = -60.0f; ed->doc.spawns[0][1] = 10.0f;
-    ed->doc.spawns[1][0] =  60.0f; ed->doc.spawns[1][1] = 10.0f;
-    ed->doc.spawns[2][0] = -20.0f; ed->doc.spawns[2][1] = 10.0f;
-    ed->doc.spawns[3][0] =  20.0f; ed->doc.spawns[3][1] = 10.0f;
-    ed->doc.respawn[0] = 0.0f; ed->doc.respawn[1] = 80.0f;
-    ed->doc.camera[0] = -170.0f; ed->doc.camera[1] = 170.0f;
-    ed->doc.camera[2] =  130.0f; ed->doc.camera[3] = -70.0f;
-    ed->doc.blast[0]  = -240.0f; ed->doc.blast[1]  = 240.0f;
-    ed->doc.blast[2]  =  200.0f; ed->doc.blast[3]  = -140.0f;
+    sb_editor_default_points(&ed->doc);
 
     add_preset_shape(&ed->doc, 0, 1, 0, 1, 0.0f, -15.0f, 180.0f, 30.0f);
 }
@@ -377,6 +395,7 @@ bool sb_editor_mirror_selected(SbEditor* ed, uint8_t port) {
             copy.behav_kind == SB_BH_CANNON || copy.behav_kind == SB_BH_LOOP) /* a cannon's apex, a loop's way */
             copy.behav_a = -copy.behav_a;
         if (copy.behav_kind == SB_BH_TOPPLE) copy.behav_cw ^= SB_TOPPLE_FLAG_RIGHT; /* it falls the other way */
+        if (copy.behav_kind == SB_BH_RAM) copy.behav_cw ^= SB_RAM_FLAG_LEFT;
         uint16_t idx = ed->doc.shape_count++;
         ed->doc.shapes[idx] = copy;
         pl->sel_kind = SB_SEL_SHAPE;
@@ -433,8 +452,10 @@ static void hit_test_player(SbEditor* ed, uint8_t port, float x, float y) {
             }
         }
     }
-    for (int i = 0; i < 4; i++) {
-        if (fabsf(ed->doc.spawns[i][0] - x) <= 8.0f && fabsf(ed->doc.spawns[i][1] - y) <= 8.0f) {
+    for (int i = 0; i < (int)ed->doc.spawn_count && i < 6; i++) {
+        float sp[2];
+        sb_editor_spawn(&ed->doc, (uint32_t)i, sp);
+        if (fabsf(sp[0] - x) <= 8.0f && fabsf(sp[1] - y) <= 8.0f) {
             pl->sel_kind = SB_SEL_SPAWN; pl->sel_index = i; return;
         }
     }
@@ -492,8 +513,10 @@ static bool cursor_over_selection(const SbEditor* ed, const SbPlayerState* pl) {
         if (i < 0 || i >= (int32_t)ed->doc.item_pt_count) return false;
         return fabsf(ed->doc.item_pts[i][0] - x) <= 8.0f + m && fabsf(ed->doc.item_pts[i][1] - y) <= 8.0f + m;
     case SB_SEL_SPAWN:
-        if (i < 0 || i >= 4) return false;
-        return fabsf(ed->doc.spawns[i][0] - x) <= 8.0f + m && fabsf(ed->doc.spawns[i][1] - y) <= 8.0f + m;
+        if (i < 0 || i >= (int32_t)ed->doc.spawn_count) return false;
+        float sp[2];
+        sb_editor_spawn(&ed->doc, (uint32_t)i, sp);
+        return fabsf(sp[0] - x) <= 8.0f + m && fabsf(sp[1] - y) <= 8.0f + m;
     case SB_SEL_RESPAWN:
         return fabsf(ed->doc.respawn[0] - x) <= 8.0f + m && fabsf(ed->doc.respawn[1] - y) <= 8.0f + m;
     default:
@@ -902,8 +925,9 @@ static void step_one_player(SbEditor* ed, uint8_t port, const SbEditorInput* in)
             ed->doc.objects[pl->sel_index].x = gx; ed->doc.objects[pl->sel_index].y = gy;
         } else if (pl->sel_kind == SB_SEL_ITEM_PT && pl->sel_index < (int32_t)ed->doc.item_pt_count) {
             ed->doc.item_pts[pl->sel_index][0] = gx; ed->doc.item_pts[pl->sel_index][1] = gy;
-        } else if (pl->sel_kind == SB_SEL_SPAWN && pl->sel_index < 4) {
-            ed->doc.spawns[pl->sel_index][0] = gx; ed->doc.spawns[pl->sel_index][1] = gy;
+        } else if (pl->sel_kind == SB_SEL_SPAWN && pl->sel_index >= 0 && pl->sel_index < 6) {
+            float* sp = pl->sel_index < 4 ? ed->doc.spawns[pl->sel_index] : ed->doc.spawns56[pl->sel_index - 4];
+            sp[0] = gx; sp[1] = gy;
         } else if (pl->sel_kind == SB_SEL_RESPAWN) {
             ed->doc.respawn[0] = gx; ed->doc.respawn[1] = gy;
         }
@@ -1035,7 +1059,7 @@ static bool sb_native_behaviour(uint8_t k) {
     return (k >= SB_BH_CRUMBLE && k <= SB_BH_BREAKABLE) || k == SB_BH_PENDULUM || k == SB_BH_SEESAW || k == SB_BH_BRIDGE ||
            k == SB_BH_CANNON || k == SB_BH_TOPPLE || k == SB_BH_PORTAL ||
            k == SB_BH_VINE || k == SB_BH_LOG || k == SB_BH_SAND || k == SB_BH_CRATER || k == SB_BH_BUMPER ||
-           k == SB_BH_ORB;
+           k == SB_BH_ORB || k == SB_BH_LAVA || k == SB_BH_RAM; /* water is only drawn */
 }
 
 int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
@@ -1073,8 +1097,17 @@ int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
         put_be16(out + off + 6, s->behav_period);
         put_bef32(out + off + 8, s->x);
         put_bef32(out + off + 12, s->y);
-        put_bef32(out + off + 16, s->w);
-        put_bef32(out + off + 20, s->h);
+        float w = s->w, h = s->h;
+        if (s->kind == 4u) { /* a polygon has no size of its own: the box about its centre that holds its corners */
+            w = h = 0.0f;
+            for (uint8_t p = 0; p < s->poly_count && p < SB_ED_MAX_POLY_PTS; p++) {
+                float ex = 2.0f * fabsf(s->poly_pts[p][0]), ey = 2.0f * fabsf(s->poly_pts[p][1]);
+                if (ex > w) w = ex;
+                if (ey > h) h = ey;
+            }
+        }
+        put_bef32(out + off + 16, w);
+        put_bef32(out + off + 20, h);
         put_bef32(out + off + 24, s->rot_deg * 3.14159265f / 180.0f);
         put_bef32(out + off + 28, s->behav_a);
         put_bef32(out + off + 32, s->behav_b);
@@ -1136,9 +1169,13 @@ static int save_json_to(const SbEditor* ed, const char* path) {
     }
     fprintf(f, "  \"blast\": [%.2f, %.2f, %.2f, %.2f],\n", d->blast[0], d->blast[1], d->blast[2], d->blast[3]);
     fprintf(f, "  \"camera\": [%.2f, %.2f, %.2f, %.2f],\n", d->camera[0], d->camera[1], d->camera[2], d->camera[3]);
-    fprintf(f, "  \"spawns\": [[%.2f, %.2f], [%.2f, %.2f], [%.2f, %.2f], [%.2f, %.2f]],\n",
-            d->spawns[0][0], d->spawns[0][1], d->spawns[1][0], d->spawns[1][1],
-            d->spawns[2][0], d->spawns[2][1], d->spawns[3][0], d->spawns[3][1]);
+    fprintf(f, "  \"spawns\": [");
+    for (uint32_t i = 0; i < 4u || (i < d->spawn_count && i < 6u); i++) {
+        float sp[2];
+        sb_editor_spawn(d, i, sp);
+        fprintf(f, "%s[%.2f, %.2f]", i ? ", " : "", sp[0], sp[1]);
+    }
+    fprintf(f, "],\n");
     fprintf(f, "  \"respawn\": [%.2f, %.2f],\n", d->respawn[0], d->respawn[1]);
     fprintf(f, "  \"items\": [");
     for (uint16_t i = 0; i < d->item_pt_count; i++) {
@@ -1165,6 +1202,7 @@ static int save_json_to(const SbEditor* ed, const char* path) {
             if (steps < 1) steps = 1;
             if (steps * 5 != (int)SB_ED_DEFAULT_DEPTH) fprintf(f, ", \"depth\": %d", steps * 5);
         }
+        if (s->z != 0.0f) fprintf(f, ", \"z\": %.2f", s->z);
         if (s->flags & SB_SHAPE_LEDGES) fprintf(f, ", \"ledges\": true");
         if (s->flags & SB_SHAPE_MIRROR) fprintf(f, ", \"mirror\": true");
         if (s->baked && ed->baked_count) fprintf(f, ", \"baked\": %u", (unsigned)(s->baked - 1u));
@@ -1190,6 +1228,7 @@ static int save_json_to(const SbEditor* ed, const char* path) {
             else if (s->behav_kind == SB_BH_SAND && s->behav_a >= 0.5f) fprintf(f, ", \"pit\": %d", (int)(s->behav_a + 0.5f));
             else if (s->behav_kind == SB_BH_CRATER && (s->behav_cw & SB_CRATER_FLAG_SWITCH)) fprintf(f, ", \"switch\": true");
             else if (s->behav_kind == SB_BH_BUMPER && (s->behav_cw & SB_BUMPER_FLAG_UP)) fprintf(f, ", \"up\": true");
+            else if (s->behav_kind == SB_BH_RAM && (s->behav_cw & SB_RAM_FLAG_LEFT)) fprintf(f, ", \"dir\": \"left\"");
             else if (s->behav_kind == SB_BH_TOPPLE) {
                 if (s->behav_a >= 1.0f) fprintf(f, ", \"damage\": %.0f", s->behav_a);
                 if (s->behav_cw & SB_TOPPLE_FLAG_RIGHT) fprintf(f, ", \"falls\": \"right\"");
@@ -1326,6 +1365,9 @@ static bool parse_shape(const char* item, SbEdShape* s) {
     json_extract_num(item, "w", &s->w);
     json_extract_num(item, "h", &s->h);
     json_extract_num(item, "rot", &s->rot_deg);
+    /* How far in front of (+) or behind (-) the fighters' plane: a backdrop's -20, a portal's face over its rim. */
+    json_extract_num(item, "z", &s->z);
+    s->z = s->z == s->z ? sb_clampf(s->z, -SB_LOAD_Z_MAX, SB_LOAD_Z_MAX) : 0.0f;
     s->x = sb_coord(s->x);
     s->y = sb_coord(s->y);
     s->w = sb_clampf(s->w, SB_LOAD_SIZE_MIN, SB_LOAD_SIZE_MAX);
@@ -1473,7 +1515,13 @@ static bool parse_shape(const char* item, SbEdShape* s) {
             s->behav_a = s->behav_b = 0.0f;
             s->behav_cw = (json_extract_bool(bh, "switch", &bval) && bval) ? SB_CRATER_FLAG_SWITCH : 0u;
         }
-        else if (s->behav_kind == SB_BH_VINE || s->behav_kind == SB_BH_LOG || s->behav_kind == SB_BH_ORB) {
+        else if (s->behav_kind == SB_BH_RAM) {
+            /* dir: which way it knocks fighters, "left" or "right" (stagedoc.normalize) */
+            s->behav_a = s->behav_b = 0.0f;
+            s->behav_cw = (json_extract_str(bh, "dir", tmp, sizeof(tmp)) && strcmp(tmp, "left") == 0) ? SB_RAM_FLAG_LEFT : 0u;
+        }
+        else if (s->behav_kind == SB_BH_VINE || s->behav_kind == SB_BH_LOG || s->behav_kind == SB_BH_ORB ||
+                 s->behav_kind == SB_BH_LAVA || s->behav_kind == SB_BH_WATER) {
             s->behav_a = s->behav_b = 0.0f; /* nothing to set: it hangs from its top edge, as long as it is tall */
             s->behav_cw = 0u;
         }
@@ -1532,6 +1580,57 @@ static bool sb_load_shape_ok(const SbEdShape* s) {
     return fabsf(area) * 0.5f >= SB_LOAD_POLY_AREA_MIN;
 }
 
+/* A top-level "key": [numbers], nested one level for points, into out[0..cap): how many, 0 without one. An object's own
+ * "respawn" is a number, so the first list after the name is the stage's. */
+static uint32_t json_numbers(const char* buf, const char* key, float* out, uint32_t cap) {
+    char pat[48];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    for (const char* p = strstr(buf, pat); p; p = strstr(p + 1, pat)) {
+        const char* c = p + strlen(pat);
+        while (*c == ' ' || *c == ':' || *c == '\n' || *c == '\r' || *c == '\t') c++;
+        if (*c != '[') continue;
+        uint32_t n = 0;
+        int depth = 1;
+        c++;
+        while (*c && depth > 0 && n < cap) {
+            if (*c == '[') { depth++; c++; continue; }
+            if (*c == ']') { depth--; c++; continue; }
+            if (*c == '-' || (*c >= '0' && *c <= '9')) {
+                float v = 0.0f;
+                const char* e = sb_parse_float(c, &v);
+                if (!e || e == c) return n;
+                out[n++] = v == v ? sb_clampf(v, -2000.0f, 2000.0f) : 0.0f;
+                c = e;
+                continue;
+            }
+            c++;
+        }
+        return n;
+    }
+    return 0;
+}
+
+/* The stage's own points and limits. What a file leaves out, or has too few numbers for, stays the default. */
+static void load_points(SbEdDoc* d, const char* buf) {
+    float v[2 * SB_ED_MAX_ITEM_SPAWNS];
+    uint32_t n = json_numbers(buf, "spawns", v, 12u) / 2u;
+    if (n >= 4u) {
+        memcpy(d->spawns, v, sizeof(d->spawns));
+        memcpy(d->spawns56, v + 8, (n - 4u) * 2u * sizeof(float));
+        d->spawn_count = (uint8_t)n;
+    }
+    if (json_numbers(buf, "respawn", v, 2u) == 2u) memcpy(d->respawn, v, sizeof(d->respawn));
+    if (json_numbers(buf, "camera", v, 4u) == 4u) memcpy(d->camera, v, sizeof(d->camera));
+    if (json_numbers(buf, "blast", v, 4u) == 4u) memcpy(d->blast, v, sizeof(d->blast));
+    if (json_numbers(buf, "camera_distance", v, 2u) == 2u) {
+        d->cam_dist[0] = (int32_t)v[0];
+        d->cam_dist[1] = (int32_t)v[1];
+        d->has_cam_dist = 1u;
+    }
+    d->item_pt_count = (uint16_t)(json_numbers(buf, "items", v, 2u * SB_ED_MAX_ITEM_SPAWNS) / 2u);
+    memcpy(d->item_pts, v, (size_t)d->item_pt_count * 2u * sizeof(float));
+}
+
 int sb_editor_load_json(SbEditor* ed, const char* path) {
     if (!ed || !path) return -1;
     SB_FILE* f = sb_fopen(path, "rb");
@@ -1551,6 +1650,7 @@ int sb_editor_load_json(SbEditor* ed, const char* path) {
     if (json_extract_str(buf, "light", tmp, sizeof(tmp)) && (idx = find_name_idx(tmp, k_lights, 8)) >= 0) ed->doc.light = (uint8_t)idx;
     bool tc = true;
     if (json_extract_bool(buf, "title_card", &tc)) ed->doc.title_card = tc ? 1u : 0u;
+    load_points(&ed->doc, buf);
     json_extract_str(buf, "bake_id", ed->layer_bake_id, sizeof(ed->layer_bake_id));
 
     const char* shapes_sec = strstr(buf, "\"shapes\"");
@@ -2096,7 +2196,8 @@ bool sb_editor_shape_pristine(const SbEditor* ed, uint16_t i) {
     if (s->behav_kind == SB_BH_PENDULUM || s->behav_kind == SB_BH_SEESAW || s->behav_kind == SB_BH_BRIDGE ||
         s->behav_kind == SB_BH_LOOP || s->behav_kind == SB_BH_TOPPLE || s->behav_kind == SB_BH_PORTAL ||
         s->behav_kind == SB_BH_VINE || s->behav_kind == SB_BH_LOG || s->behav_kind == SB_BH_SAND ||
-        s->behav_kind == SB_BH_CRATER || s->behav_kind == SB_BH_BUMPER || s->behav_kind == SB_BH_ORB) return false; /* a loop is never baked as it moves */
+        s->behav_kind == SB_BH_CRATER || s->behav_kind == SB_BH_BUMPER || s->behav_kind == SB_BH_ORB ||
+        s->behav_kind == SB_BH_LAVA || s->behav_kind == SB_BH_WATER || s->behav_kind == SB_BH_RAM) return false; /* a loop is never baked as it moves */
     /* nor a worn crumble: it darkens and falls without collision, which only the pool can draw */
     if (s->behav_kind == SB_BH_CRUMBLE && s->behav_a >= 1.0f) return false;
     /* the first shape carrying this tag is the baked one; a copy (pasted, mirrored) is a new shape */
@@ -2280,7 +2381,7 @@ static const char* const k_texture_names[] = {
 };
 static const char* const k_effect_names[] = { "None", "Move", "Spin", "Crumble", "Bounce", "Conveyor", "Breakable",
                                               "Swing", "Pendulum", "Seesaw", "Bridge", "Cannon", "Loop", "Topple", "Portal", "Vine", "Log", "Sand",
-                                              "Crater", "Bumper", "Orb" };
+                                              "Crater", "Bumper", "Orb", "Lava", "Water", "Ram" };
 static const char* const k_host_names[SB_HOST_COUNT] = {
     "Battlefield", "Final Dest", "Dream Land", "Yoshi's Story", "Fountain"
 };

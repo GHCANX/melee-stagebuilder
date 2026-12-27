@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NATIVE = os.path.join(REPO, "native", "stagebuilder")
@@ -47,11 +48,16 @@ class FuzzSbStage(unittest.TestCase):
     def test_hostile_stage_files(self):
         iters = os.environ.get("SB_FUZZ_ITERS", "20000")
         env = dict(os.environ, ASAN_OPTIONS="detect_leaks=0", UBSAN_OPTIONS="print_stacktrace=1")
-        for seed in _seeds():
+
+        def run(seed):
+            work = tempfile.mkdtemp(dir=self.tmp)  # the harness writes fuzz.sbstage and Mods/ here
+            return subprocess.run([self.exe, str(seed), iters], cwd=work, capture_output=True, text=True, env=env, timeout=600)
+
+        seeds = list(_seeds())
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+            results = list(pool.map(run, seeds))
+        for seed, r in zip(seeds, results):
             with self.subTest(seed=seed):
-                work = tempfile.mkdtemp(dir=self.tmp)  # the harness writes fuzz.sbstage and Mods/ here
-                r = subprocess.run([self.exe, str(seed), iters], cwd=work, capture_output=True, text=True,
-                                   env=env, timeout=600)
                 self.assertEqual(r.returncode, 0, f"seed {seed}: rerun with tests/fuzz/fuzz_sbstage.c {seed} {iters}\n"
                                  + (r.stdout + r.stderr)[-4000:])
                 self.assertIn("loaded", r.stdout)

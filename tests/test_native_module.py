@@ -38,6 +38,9 @@ SB_BH_SAND = 17
 SB_BH_CRATER = 18
 SB_BH_BUMPER = 19
 SB_BH_ORB = 20
+SB_BH_LAVA = 21
+SB_BH_WATER = 22
+SB_BH_RAM = 23
 SB_OBJ_FLIPPER = 0
 SB_OBJ_ITEM = 1
 SB_NO_INDEX = 0xFFFF
@@ -72,6 +75,23 @@ def compile_native_lib(tmp_dir):
         os.path.join(NATIVE_DIR, "sb_editor.c"),
         os.path.join(NATIVE_DIR, "sb_live_pool.c"),
     ]
+    # what the tests read out of SbStageState: the crater field and the quicksand pits (nodes x, height, depth)
+    peek = os.path.join(tmp_dir, "peek.c")
+    with open(peek, "w", encoding="utf-8") as f:
+        f.write("""#include "%s/gr_stagebuilder.h"
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+void* sb_test_ground(SbStageState* s, int sand) { return sand ? (void*)s->sands : (void*)&s->crater; }
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+int sb_test_node(SbStageState* s, int sand, int i, float* o) {
+    if (sand) { o[0] = s->sands[0].rx[i]; o[1] = s->sands[0].ry[i]; o[2] = s->sands[0].d[i]; return s->sands[0].n; }
+    o[0] = s->crater.rx[i]; o[1] = s->crater.ry[i]; o[2] = s->crater.d[i]; return s->crater.n;
+}
+""" % NATIVE_DIR.replace("\\", "/"))
+    srcs.append(peek)
     is_win = platform.system() == "Windows"
     ext = ".dll" if is_win else ".so"
     out_path = os.path.join(tmp_dir, "gr_stagebuilder" + ext)
@@ -146,7 +166,8 @@ class SbHurtCapsule(ctypes.Structure):
 
 class SbStageHit(ctypes.Structure):
     _fields_ = [("damage", ctypes.c_int32), ("angle", ctypes.c_int32), ("kbg", ctypes.c_int32), ("wdsk", ctypes.c_int32),
-                ("sfx", ctypes.c_int32)]
+                ("sfx", ctypes.c_int32), ("bkb", ctypes.c_int32), ("element", ctypes.c_int32),
+                ("snd_severity", ctypes.c_int32), ("snd_kind", ctypes.c_int32)]
 
 
 class SbItemStatus(ctypes.Structure):
@@ -209,6 +230,11 @@ class SbHud(ctypes.Structure):
                 ("kb_sel", ctypes.c_uint8), ("kb_pad", ctypes.c_uint8 * 2), ("kb", SbHudKey * 48)]
 
 
+class SbPoolSkin(ctypes.Structure):
+    _fields_ = [("scale_u", ctypes.c_float), ("scale_v", ctypes.c_float), ("move_u", ctypes.c_float),
+                ("move_v", ctypes.c_float), ("alpha", ctypes.c_float)]
+
+
 class SbLivePoolOps(ctypes.Structure):
     _fields_ = [
         ("set_slot_transform", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_bool)),
@@ -223,6 +249,7 @@ class SbLivePoolOps(ctypes.Structure):
         ("set_ledges", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_bool)),
         ("set_one_way", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_uint8)),
         ("set_slot_tint", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_bool, ctypes.c_uint16, ctypes.c_uint32)),
+        ("set_slot_skin", ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint16, ctypes.POINTER(SbPoolSkin))),
     ]
 
 
@@ -230,7 +257,7 @@ class SbPoolLive(ctypes.Structure):
     _fields_ = [("frame", ctypes.c_uint32), ("hidden", ctypes.c_uint64), ("offset", (ctypes.c_float * 2) * 64),
                 ("outlines", ctypes.c_uint8), ("outline_verts", ctypes.c_uint8), ("angle", ctypes.c_float * 64),
                 ("tint", ctypes.c_uint32 * 64), ("ghost", ctypes.c_uint64), ("scale_x", ctypes.c_float * 64),
-                ("counter", ctypes.c_uint16 * 64)]
+                ("counter", ctypes.c_uint16 * 64), ("ground", ctypes.c_void_p), ("sands", ctypes.c_void_p)]
 
 
 ED_BUF_SIZE = 1024 * 1024  # generously sized for SbEditor (includes 16-deep undo/redo stacks)
@@ -2158,7 +2185,16 @@ class NativeModuleTests(unittest.TestCase):
         log = self._cannon_run([cannon], lambda f: [fighter(damaged=f >= 10)] if f < 30 else None)
         self.assertEqual(max(e[0] for e in log), 9)  # hit: the ride ends
         far = self._cannon_run([cannon], lambda f: [fighter(x=-120.0)] if f < 5 else None)
-        self.assertFalse(far)  # out of reach (its half size 13 + 5)
+        self.assertFalse(far)
+        # The barrel as drawn is what catches: touching any side of it, turned as it is, and nothing past 5 from it
+        a = math.radians(-25.62)
+        tilted = cannon[:9] + (a,) + cannon[10:]
+        for ux, uy, half in ((1, 0, 11.0), (-1, 0, 11.0), (0, 1, 13.0), (0, -1, 13.0)):
+            for gap, want in ((1.0, True), (12.0, False)):
+                lx, ly = ux * (half + gap), uy * (half + gap)
+                x, y = -165.0 + lx * math.cos(a) - ly * math.sin(a), -75.0 + lx * math.sin(a) + ly * math.cos(a)
+                log = self._cannon_run([tilted], lambda f: [fighter(x=x, y=y, mid_y=y)] if f < 3 else None)
+                self.assertEqual(bool(log), want, (ux, uy, gap))
 
     def test_barrel_cannon_hostile_values_and_editor(self):
         """Hostile cannon values stay finite and in range, two cannons never hold one fighter, and a cannon saves and
@@ -2414,39 +2450,54 @@ class NativeModuleTests(unittest.TestCase):
     ]
 
     def test_portal_physics(self):
-        """Portal Gap's portals: feet crossing a portal's mouth from its front to its back come out behind its pair's
-        mouth as far along it (4 further past), speed and knockback turned to match: the pit portal drops a fighter
-        in from above with the same speed, the side portals send one flying out of the far side still moving
-        outward (x mirrored). One sound, a pulse on both, 30 frames before another trip; an exit-only portal sends
-        nobody, and nobody busy or crossing the other way goes."""
-        FC = 0x02 | 0x40 | 0x80  # shift, turn, refresh (a helpless fighter can act again)
-        path = {1: (-90.0, -45.0), 2: (-90.0, -52.0)}
-        log = self._portal_run(self.PORTALS, lambda f: [SbFighterSnapshot(
-            gobj=1, x=path.get(f, (-90.0, -52.0 - f))[0], y=path.get(f, (-90.0, -52.0 - f))[1], slot=0)], frames=40)
-        cmds = [e for e in log if e[1] == "cmd"]
-        self.assertEqual(cmds, [(2, "cmd", 1, FC, 98.0, 146.0, (1.0, 0.0, 0.0, 1.0))])  # to (8, 94) under the exit
-        self.assertEqual([e for e in log if e[1] == "sound"], [(2, "sound", 0x6F)])
+        """Portal Gap's portals: a fighter whose body touches any part of a portal's face, from either side, comes out of
+        its pair where it went in (kept inside the rim), speed and knockback turned to match and its double jump back:
+        one sound, a pulse on both. It cannot go again until it has come clear of every portal and 12 frames passed. An
+        exit-only portal sends nobody, and nobody busy, out of reach or put down somewhere else in one frame goes."""
+        FC = 0x02 | 0x10 | 0x40 | 0x80  # shift, jumps, turn, refresh (a helpless fighter can act again)
+        two_way = [e[:1] + (e[1] & 1,) + e[2:] for e in self.PORTALS]
+        cmds = lambda log: [e for e in log if e[1] == "cmd"]
+        at = lambda x, y, **kw: SbFighterSnapshot(**dict(dict(gobj=1, x=x, y=y, mid_y=y + 6.0, slot=0), **kw))
+        # Falling into the pit portal: out of the top one, once, and on down out of it without going back
+        def fall(f, pos=[0.0, 0.0]):
+            if f == 1:
+                pos[:] = [-90.0, -10.0]
+            pos[1] -= 3.0
+            return [at(pos[0], pos[1])]
+        log = self._portal_run(two_way, fall, frames=20)
+        first = cmds(log)[0]
+        self.assertEqual((first[2], first[3], first[6]), (1, FC, (1.0, 0.0, 0.0, 1.0)))
+        y = -10.0 - 3.0 * first[0]
+        self.assertTrue(-28.0 <= y + 12.0 + 3.0 and y <= -28.0 + 3.0, y)  # its feet reach the rim (top at -28)
+        self.assertLess(math.hypot(-90.0 + first[4] - 0.0, y + first[5] + 6.0 - 100.0), 22.0)  # inside the pair's face
+        self.assertEqual(len(cmds(log)), 1)
+        self.assertEqual([e for e in log if e[1] == "sound"], [(first[0], "sound", 0x6F)])
         pulses = [e for e in log if e[1] == "scale" and e[2] == 0x8000]
         self.assertAlmostEqual(pulses[0][3], 1.25, places=4)
-        self.assertEqual(pulses[-1][3], 1.0)
         self.assertEqual(len([e for e in log if e[1] == "scale" and e[2] == 0x8001]), len(pulses))  # its pair too
         self.assertFalse([e for e in log if e[1] == "scale" and e[2] in (0x8002, 0x8003)])
-
-        # Flying left out of the left side: out of the right side at the same height, still moving outward
-        log = self._portal_run(self.PORTALS, lambda f: [SbFighterSnapshot(gobj=2, x=-100.0 - 8.0 * (f - 1), y=30.0,
-                                                                           slot=3)], frames=2)
-        self.assertEqual([e for e in log if e[1] == "cmd"], [(2, "cmd", 2, FC, 220.0, 0.0, (-1.0, 0.0, 0.0, 1.0))])
-        # The cooldown: a fighter sent through can't go again for 30 frames
-        xs = {1: -100.0, 2: -108.0}
-        log = self._portal_run(self.PORTALS, lambda f: [SbFighterSnapshot(
-            gobj=2, x=xs.get(f, -100.0 if f % 2 else -108.0), y=30.0, slot=3)], frames=40)
-        self.assertEqual([e[0] for e in log if e[1] == "cmd"], [2, 32])  # 30 frames on, the next crossing
-        # Nobody goes the other way, through an exit, out of reach of the mouth, or while busy
-        for script in (lambda f: [SbFighterSnapshot(gobj=3, x=-108.0 + 8.0 * (f - 1), y=30.0, slot=0)],
-                       lambda f: [SbFighterSnapshot(gobj=3, x=0.0, y=105.0 - 10.0 * f, slot=0)],
-                       lambda f: [SbFighterSnapshot(gobj=3, x=-100.0 - 8.0 * (f - 1), y=60.0, slot=0)],
-                       lambda f: [SbFighterSnapshot(gobj=3, x=-100.0 - 8.0 * (f - 1), y=30.0, slot=0, busy=True)]):
-            self.assertFalse([e for e in self._portal_run(self.PORTALS, script, frames=3) if e[1] == "cmd"])
+        # Every portal, touched anywhere on its face from any side, sends to its pair
+        for k, e in enumerate(two_way):
+            q = two_way[k ^ 1]
+            for deg in range(0, 360, 30):
+                a = math.radians(deg)
+                spot = lambda d: (e[5] + d * math.cos(a), e[6] - 6.0 + d * math.sin(a))
+                log = self._portal_run(two_way, lambda f: [at(*spot(e[7] * 0.5 + 25.0 - 6.0 * f))], frames=6)
+                got = cmds(log)
+                self.assertEqual(len(got), 1, (k, deg))
+                sx, sy = spot(e[7] * 0.5 + 25.0 - 6.0 * got[0][0])
+                self.assertLessEqual(math.hypot(sx + got[0][4] - q[5], sy + got[0][5] + 6.0 - q[6]), q[7] * 0.5, (k, deg))
+        # Flying left into the left side: out of the right side, still moving outward
+        log = self._portal_run(two_way, lambda f: [at(-60.0 - 8.0 * f, 20.0, gobj=2, slot=3)], frames=3)
+        self.assertEqual([e[6] for e in cmds(log)], [(-1.0, 0.0, 0.0, 1.0)])
+        # It stays put in the pair until it has left it; then, and 12 frames on, it can go back
+        seq = {f: (105.0, 19.0) if f < 40 or f > 45 else (60.0, 0.0) for f in range(1, 61)}
+        self.assertEqual([e[0] for e in cmds(self._portal_run(two_way, lambda f: [at(*seq[f])], frames=60))], [1, 46])
+        # An exit-only portal, a miss, a busy fighter, one moved there in one frame
+        for entries, script in ((self.PORTALS, lambda f: [at(0.0, 110.0 - 5.0 * f)]),
+                                (two_way, lambda f: [at(-60.0 - 8.0 * f, 60.0)]),
+                                (two_way, lambda f: [at(-60.0 - 8.0 * f, 20.0, busy=True)])):
+            self.assertFalse(cmds(self._portal_run(entries, script, frames=6)))
 
     def test_portal_hostile_values_and_editor(self):
         """Hostile portal values send nobody anywhere wild, a lone or too distant portal sends nobody, and a portal
@@ -2547,11 +2598,11 @@ class NativeModuleTests(unittest.TestCase):
 
     def test_vine_physics(self):
         """Vine Swing's vines: shield held in the air with a hand near a vine grabs it where the hand is (Fall, moved
-        so the hand is on the vine, jumps back to one); the rider is held on the swinging vine with its swing speed
+        so its middle is on the vine, jumps back to one); the rider is held along the swinging vine with its swing speed
         each frame and pumps it with the stick; a jump off adds most of the swing and a boost, stick down drops with
         the swing, a hit lets go; it can't grab again for 20 frames. Attacks push a vine, and an empty vine swings
         back toward hanging."""
-        FALL, SHIFT, VEL, JUMPS, ADDVEL = 0x01, 0x02, 0x04, 0x10, 0x100
+        FALL, SHIFT, VEL, JUMPS, ADDVEL, LEAN = 0x01, 0x02, 0x04, 0x10, 0x100, 0x1000
         L, X = 0x40, 0x400
         MS_JUMPF, MS_JUMPAERIALF, MS_FALL = 0x19, 0x1B, 0x1D
         pos = {"x": 3.0, "y": 50.0}
@@ -2565,17 +2616,24 @@ class NativeModuleTests(unittest.TestCase):
         log = self._vine_run([self.VINE], lambda f: [rider(f, MS_JUMPF if f == 1 else MS_FALL, held=L if f == 1 else 0,
                                                             stick_x=1.0 if f > 1 else 0.0)], frames=40)
         cmds = [e for e in log if e[1] == "cmd"]
-        self.assertEqual(cmds[0][:6], (1, "cmd", 7, FALL | SHIFT | VEL | JUMPS, -3.0, 0.0))  # its hand to the vine
-        self.assertTrue(all(c[3] == SHIFT | VEL for c in cmds[1:]))
+        self.assertEqual(cmds[0][:4], (1, "cmd", 7, FALL | SHIFT | VEL | JUMPS | LEAN))
+        self.assertTrue(all(c[3] == SHIFT | VEL | LEAN for c in cmds[1:]))
         thetas = [e[5] for e in log if e[1] == "rot"]
         self.assertGreater(thetas[5], 0.0)  # swung right by its speed and the stick
         self.assertGreater(thetas[-1], thetas[5])
         self.assertTrue(all(abs(t) <= math.radians(75) + 1e-6 for t in thetas))
-        # Held on the vine: its hand at the grip, 46 from the pivot, at the angle reached last frame
-        t9 = thetas[8]
-        c10 = [c for c in cmds if c[0] == 10][0]
-        self.assertAlmostEqual(pos["x"] + c10[4], 46.0 * math.sin(t9), places=2)
-        self.assertAlmostEqual(pos["y"] + c10[5], 112.0 - 46.0 * math.cos(t9) - 16.0, places=2)
+        # Held on the vine as drawn that frame: its middle 54 from the pivot, its feet 8 further along the vine, once the
+        # game has moved it by the speed it was given
+        for c, t in list(zip(cmds, thetas))[1:]:
+            self.assertAlmostEqual(pos["x"] + c[4] + c[6], 62.0 * math.sin(t), places=2)
+            self.assertAlmostEqual(pos["y"] + c[5] + c[7], 112.0 - 62.0 * math.cos(t), places=2)
+        self.assertTrue(all(math.hypot(c[6], c[7]) <= 2.0 * 62.0 / 54.0 + 0.01 for c in cmds))  # no faster than 2 at its middle
+        # Pumped for ten seconds with the swing it still leaves gently
+        stick = lambda f: 1.0 if (f // 90) % 2 == 0 else -1.0
+        long = self._vine_run([self.VINE], lambda f: [rider(f, MS_JUMPF if f == 1 else MS_JUMPAERIALF if f == 600 else MS_FALL,
+                                                             held=L if f == 1 else 0, stick_x=stick(f))], frames=600)
+        off = [e for e in long if e[1] == "cmd" and e[0] == 600][0]
+        self.assertLessEqual(math.hypot(off[6], off[7] - 0.4), 1.2 + 0.01)
 
         # A jump off keeps most of the swing, with a boost and the double jump back; no regrab for 20 frames
         log = self._vine_run([self.VINE], lambda f: [rider(f, MS_JUMPF if f == 1 else MS_JUMPAERIALF if f == 6 else MS_FALL,
@@ -2583,14 +2641,14 @@ class NativeModuleTests(unittest.TestCase):
         off = [e for e in log if e[1] == "cmd" and e[0] == 6][0]
         self.assertEqual(off[3], ADDVEL | JUMPS)
         self.assertGreater(off[6], 0.0)
-        self.assertGreater(off[7], 0.5)
+        self.assertGreater(off[7], 0.35)
         regrab = [e[0] for e in log if e[1] == "cmd" and e[3] & FALL]
         self.assertEqual(regrab[0], 1)
         self.assertTrue(all(f >= 26 for f in regrab[1:]))  # held L in Fall all along: not back for 20 frames
         # Stick down drops with the swing; a hit lets go with no command
         log = self._vine_run([self.VINE], lambda f: [rider(f, MS_JUMPF if f == 1 else MS_FALL, held=L if f == 1 else 0,
                                                             stick_y=-1.0 if f == 4 else 0.0)], frames=5)
-        self.assertEqual([e[3] for e in log if e[1] == "cmd" and e[0] == 4], [VEL])
+        self.assertEqual([e[3] for e in log if e[1] == "cmd" and e[0] == 4], [VEL | LEAN])
         self.assertFalse([e for e in log if e[1] == "cmd" and e[0] == 5])
         log = self._vine_run([self.VINE], lambda f: [rider(f, MS_JUMPF if f == 1 else MS_FALL, held=L if f == 1 else 0,
                                                             damaged=f == 4)], frames=5)
@@ -2845,6 +2903,19 @@ class NativeModuleTests(unittest.TestCase):
     CRATER = [(SB_BH_CRATER, 0, 0x8000 + k, 0x8000 + k, 0, -36.0 + 8.0 * k, -30.0, 8.0, 60.0, 0.0, 0.0, 0.0)
               for k in range(10)] + [(SB_BH_CRATER, 1, 0x8040, 0x8040, 0, 0.0, 54.5, 10.0, 9.0, 0.0, 0.0, 0.0)]
 
+    def _nodes(self, state, sand=False):
+        """(x, height, depth) of every node of the crater field or the first quicksand pit."""
+        o = (ctypes.c_float * 3)()
+        n = self.lib.sb_test_node(state, int(sand), 0, o)
+        out = []
+        for i in range(n + 1 if n else 0):
+            self.lib.sb_test_node(state, int(sand), i, o)
+            out.append(tuple(o))
+        return out
+
+    def _dug(self, log, frame):
+        return next(e[2] for e in log if e[0] == frame and e[1] == "nodes")
+
     def _crater_run(self, script, frames=60, entries=None, drop=True):
         state = ctypes.create_string_buffer(65536)
         blob = pack_sbb2("Crater", entries or self.CRATER, [], title_card=False)
@@ -2875,6 +2946,7 @@ class NativeModuleTests(unittest.TestCase):
             fts = script(f)
             arr = (SbFighterSnapshot * max(1, len(fts)))(*fts)
             self.lib.sb_step_frame(state, arr, len(fts), ctypes.byref(ops), None)
+            log.append((f, "nodes", self._nodes(state)))
         return log
 
     @staticmethod
@@ -2887,41 +2959,49 @@ class NativeModuleTests(unittest.TestCase):
         return ft
 
     def test_crater_digs(self):
-        """Crater Field's ground: a downward attack that touches it digs a bowl (strength x 0.5 deep, at most 24),
-        the ground sinks toward it at 2 a frame, and the fighter's attacks don't dig again for 20 frames; upward,
-        Sakurai-angle and weak attacks dig nothing; a hard landing digs by weight x speed^2; dug past 1.5 it turns to
-        earth, and a segment dug as deep as it is tall is a hole (no collision, hidden)."""
+        """Crater Field's ground: cut into thin segments whatever it is drawn with, it dents where a fighter jumps or
+        lands; a downward attack that touches it digs a bowl (strength x 0.5 deep, at most 24), the ground sinks toward
+        it at 2 a frame, and the fighter's attacks don't dig again for 20 frames; upward, Sakurai-angle and weak attacks
+        dig nothing; a hard landing digs by weight x speed^2. Only the surface near it moves, in small steps, and 4 of
+        the field are always left."""
         spike = dict(x=0.0, y=-20.0, radius=3.0, damage=14.0, angle=270, kbg=0, bkb=0, index=2)  # reaches down
-        log = self._crater_run(lambda f: [self._crater_fighter(hit=spike if f <= 30 else None)], frames=30)
+        stand = lambda f, **kw: [self._crater_fighter(**kw)]
+        log = self._crater_run(lambda f: stand(f, hit=spike if f <= 30 else None), frames=30)
         hits = [e for e in log if e[1] == "hit"]
         self.assertEqual([(e[0], e[3], e[4]) for e in hits], [(1, 2, 0), (21, 2, 0)])  # its sound, then 20 frames
-        off = {(e[0], e[2]): e[4] for e in log if e[1] == "off"}
-        self.assertAlmostEqual(off[(1, 0x8004)], -2.0, places=4)  # node at x 0 down 2: segment 4 (-8..0) by half
-        self.assertAlmostEqual(off[(4, 0x8004)] + off[(4, 0x8005)], 2 * off[(4, 0x8004)], places=4)  # symmetric bowl
-        self.assertLess(off[(20, 0x8004)], -5.0)
-        tints = {e[2]: e[3] for e in log if e[1] == "tint" and e[0] == 20}
-        self.assertEqual(tints[0x8004], 0x01A8784E)
-        self.assertEqual(tints[0x8000], 0)
-        self.assertEqual(tints[0x8040], 0x01EB3228)  # the switch is up and ready
+        nodes = self._dug(log, 20)
+        self.assertGreaterEqual(len(nodes), 40)  # the 10 shapes cut to 2 wide
+        self.assertAlmostEqual(max(d for _, _, d in self._dug(log, 1)), 2.0, places=4)
+        deep = max(nodes, key=lambda nd: nd[2])
+        self.assertAlmostEqual(deep[0], 0.0, places=4)
+        self.assertAlmostEqual(deep[2], 7.0, places=4)
+        self.assertTrue(all(d == 0.0 for x, _, d in nodes if abs(x) > 14.0 + 0.6 * 7.0))  # the rest holds still
+        self.assertTrue(all(abs(a[2] - b[2]) < 1.6 for a, b in zip(nodes, nodes[1:])))  # smooth
         for hb in (dict(spike, angle=90), dict(spike, angle=361), dict(spike, damage=7.0)):
-            log = self._crater_run(lambda f: [self._crater_fighter(hit=hb)], frames=10)
+            log = self._crater_run(lambda f: stand(f, hit=hb), frames=10)
             self.assertFalse([e for e in log if e[1] == "hit"])
-            self.assertTrue(all(e[4] == 0.0 for e in log if e[1] == "off" and e[2] != 0x8040))
-        # A hard landing: falling at 6, then on the ground
-        slam = lambda f: [self._crater_fighter(x=20.0, y=4.0, grounded=False, vel_y=-6.0) if f == 1 else
-                          self._crater_fighter(x=20.0, y=0.0)]
-        off = {(e[0], e[2]): e[4] for e in self._crater_run(slam, frames=30) if e[1] == "off"}
-        self.assertLess(off[(30, 0x8007)], -10.0)
-        soft = lambda f: [self._crater_fighter(x=20.0, y=1.0, grounded=False, vel_y=-2.0) if f == 1 else
-                          self._crater_fighter(x=20.0, y=0.0)]
-        self.assertTrue(all(e[4] == 0.0 for e in self._crater_run(soft, frames=10) if e[1] == "off" and e[2] != 0x8040))
-        # Dug through: a hole
+            self.assertTrue(all(d == 0.0 for _, _, d in self._dug(log, 10)))
+        # A jump dents it where it was, gently; walking off or being hit up does not
+        def hop(f, **kw):
+            return stand(f, x=-20.0) if f < 5 else stand(f, x=-20.0, y=2.0 * (f - 4), grounded=False, vel_y=2.0, **kw)
+        nodes = self._dug(self._crater_run(hop, frames=12), 12)
+        self.assertAlmostEqual(max(d for _, _, d in nodes), 1.6, places=3)
+        self.assertTrue(all(d == 0.0 for x, _, d in nodes if abs(x + 20.0) >= 10.0))
+        self.assertTrue(all(d == 0.0 for _, _, d in self._dug(self._crater_run(lambda f: hop(f, damaged=f >= 5), frames=12), 12)))
+        # Landings: a hard one digs deep, an ordinary one a little
+        def land(vy):
+            return lambda f: stand(f, x=20.0, y=4.0, grounded=False, vel_y=vy) if f == 1 else stand(f, x=20.0)
+        self.assertGreater(max(d for _, _, d in self._dug(self._crater_run(land(-6.0), frames=30), 30)), 20.0)
+        self.assertAlmostEqual(max(d for _, _, d in self._dug(self._crater_run(land(-2.0), frames=30), 30)), 1.0, places=3)
+        # A shallow field is never dug through
         shallow = [(k, fl, g, j, p, x, -5.0, w, 10.0, r, a, b) if k == SB_BH_CRATER and not fl else (k, fl, g, j, p, x, y, w, h, r, a, b)
                    for k, fl, g, j, p, x, y, w, h, r, a, b in self.CRATER]
-        log = self._crater_run(lambda f: [self._crater_fighter(hit=spike)], frames=60, entries=shallow)
-        self.assertIn(("group", 0x8004, False), [e[1:] for e in log])
-        self.assertIn(("hide", 0x8004, True), [e[1:] for e in log])
-        self.assertNotIn(("group", 0x8000, False), [e[1:] for e in log])
+        log = self._crater_run(lambda f: stand(f, hit=spike), frames=90, entries=shallow)
+        self.assertAlmostEqual(max(d for _, _, d in self._dug(log, 90)), 6.0, places=4)
+        # One wide shape digs just as smoothly
+        one = [(SB_BH_CRATER, 0, 0x8000, 0x8000, 0, 0.0, -24.0, 300.0, 48.0, 0.0, 0.0, 0.0)]
+        nodes = self._dug(self._crater_run(lambda f: stand(f, hit=spike), frames=20, entries=one), 20)
+        self.assertEqual(len(nodes), 57)
 
     def test_crater_buried_items_and_switch(self):
         """Six items are buried at seeded random spots and depths (8..51; the same on every load) and pop out, rising
@@ -2956,7 +3036,7 @@ class NativeModuleTests(unittest.TestCase):
         lifts = [e for e in log if e[1] == "cmd" and e[2] == 5]
         self.assertTrue(lifts and all(e[3] & 0x02 and e[5] > 0.0 for e in lifts))
         off = {(e[0], e[2]): e[4] for e in log if e[1] == "off"}
-        done = min(f for f in range(41, 401) if all(off[(f, 0x8000 + k)] == 0.0 for k in range(10)))
+        done = min(f for f in range(41, 401) if all(d == 0.0 for _, _, d in self._dug(log, f)))
         self.assertEqual(tint[done + 1], 0x01E6AA32)  # amber, rising
         self.assertAlmostEqual(off[(done + 1, 0x8040)], -0.65 * 9.0 * (149 / 150), places=3)
         self.assertEqual(tint[done + 151], 0x01EB3228)
@@ -2973,6 +3053,8 @@ class NativeModuleTests(unittest.TestCase):
                                                                    weight=v, grounded=bool(f % 3), hit=hit, slot=200)],
                                    frames=120, entries=bad)
             for e in log:
+                if e[1] == "nodes":
+                    self.assertTrue(all(math.isfinite(v) for nd in e[2] for v in nd))
                 if e[1] in ("off", "cmd", "drop"):
                     self.assertTrue(all(math.isfinite(x) for x in e[3:]), e)
         doc = {"name": "Crater", "shapes": [{"kind": "box", "solidity": "solid", "texture": "grass", "x": -4 + 8 * k,
@@ -2993,6 +3075,238 @@ class NativeModuleTests(unittest.TestCase):
         self.assertEqual([s["behaviour"] for s in stagedoc.unpack(stagedoc.pack(saved))["shapes"]], want)
         with self.assertRaises(stagedoc.DocError):
             stagedoc.pack({"name": "x", "shapes": [dict(doc["shapes"][0], behaviour={"type": "crater", "clockwise": True})]})
+
+    def _pool(self, doc, live, boxes=64, tris=112):
+        """What the live pool draws of a stage document in playtest: box slots, triangles and outline loops."""
+        path = os.path.join(self.tmp, "pool.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        box, tri, loops, F = {}, {}, {}, dict(SbLivePoolOps._fields_)
+        put = lambda d, k, **kw: d.setdefault(k, {}).update(kw)
+        slot = lambda t, k, **kw: put(tri if t else box, k, **kw)
+        ops = SbLivePoolOps(
+            set_slot_transform=F["set_slot_transform"](lambda c, k, x, y, w, h, r, v: put(box, k, x=x, y=y, w=w, h=h, r=r, on=v)),
+            set_tri_transform=F["set_tri_transform"](lambda c, k, x, y, w, h, r, v: put(tri, k, x=x, y=y, w=w, h=h, r=r, on=v)),
+            set_slot_owner=F["set_slot_owner"](lambda c, k, o: put(box, k, owner=o)),
+            set_slot_texture=F["set_slot_texture"](lambda c, t, k, x: slot(t, k, tex=x)),
+            set_slot_tint=F["set_slot_tint"](lambda c, t, k, x: slot(t, k, tint=x)),
+            set_slot_depth=F["set_slot_depth"](lambda c, t, k, z, d: slot(t, k, z=z, depth=d)),
+            set_one_way=F["set_one_way"](lambda c, o, k, m: put(loops if o else box, k, mode=m)),
+            set_ledges=F["set_ledges"](lambda c, o, k, m: put(loops if o else box, k, ledges=m)),
+            set_outline=F["set_outline"](lambda c, k, xy, m, o, v: put(
+                loops, k, pts=[(xy[2 * n], xy[2 * n + 1]) for n in range(m)] if v else [], owner=o, on=v)),
+            set_slot_skin=F["set_slot_skin"](lambda c, k, sk: put(
+                box, k, skin=tuple(getattr(sk.contents, f[0]) for f in SbPoolSkin._fields_) if sk else None)),
+            set_slot_coll_enabled=F["set_slot_coll_enabled"](lambda *a: None),
+            set_cursor_pos=F["set_cursor_pos"](lambda *a: None))
+        self.lib.sb_live_pool_sync_live.argtypes = [ctypes.c_void_p, ctypes.c_uint16, ctypes.c_uint16,
+                                                    ctypes.POINTER(SbLivePoolOps), ctypes.c_void_p,
+                                                    ctypes.POINTER(ctypes.c_uint16), ctypes.POINTER(SbPoolLive)]
+        self.lib.sb_live_pool_sync_live.restype = ctypes.c_uint16
+        live.outlines, live.outline_verts = 6, 16
+        self.lib.sb_live_pool_sync_live(ed, boxes, tris, ctypes.byref(ops), None, None, ctypes.byref(live))
+        on = lambda d: [v for _, v in sorted(d.items()) if v.get("on")]
+        return on(box), on(tri), on(loops)
+
+    def _field_state(self, kind, entries, steps):
+        state = ctypes.create_string_buffer(65536)
+        blob = pack_sbb2("Field", entries, [], title_card=False)
+        self.lib.sb_load_table(state, blob, len(blob))
+        for f in range(1, steps + 1):
+            fts = kind(f)
+            self.lib.sb_step_frame(state, (SbFighterSnapshot * len(fts))(*fts), len(fts), ctypes.byref(SbHostOps()), None)
+        self.lib.sb_test_ground.restype = ctypes.c_void_p
+        self.lib.sb_test_ground.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        return state
+
+    def _check_surface(self, loops, nodes, top):
+        """The loops' floors run along the nodes from end to end with no gap: each starts where the last one ended."""
+        floors = []
+        for lp in loops:  # as far as it runs right: the rest are walls, with a short loop's spare points on them
+            pts = lp["pts"]
+            floors.append(pts[:next(k + 1 for k in range(len(pts) - 1) if pts[k + 1][0] <= pts[k][0])])
+        self.assertEqual(floors[0][0][0], nodes[0][0])
+        self.assertEqual(floors[-1][-1][0], nodes[-1][0])
+        for a, b in zip(floors, floors[1:]):
+            self.assertEqual(a[-1], b[0])
+        height = {round(x, 3): top(y) - d for x, y, d in nodes}
+        for f in floors:
+            for (x, y), (x2, _) in zip(f, f[1:]):
+                self.assertLess(x, x2)
+            for x, y in f:
+                self.assertAlmostEqual(y, height[round(x, 3)], places=3)
+
+    def test_bending_ground_is_one_surface(self):
+        """Quicksand Pit's sand and Crater Field's ground bend as one unbroken surface: solid from above along every
+        node, filled to a bottom that never moves, inside the pool's slots at any depth."""
+        n = 12
+        entries = [(SB_BH_SAND, 0, 0x8000 + k, 0x8000 + k, 0, -41.25 + 7.5 * k, -14.0, 7.5, 28.0, 0.0, 0.0, 0.0) for k in range(n)]
+        doc = {"name": "Sand", "shapes": [{"kind": "slab", "solidity": "above", "texture": "sand", "x": -41.25 + 7.5 * k,
+                                           "y": -14, "w": 7.5, "h": 28, "behaviour": {"type": "sand"}} for k in range(n)]}
+        heavy = lambda f: [SbFighterSnapshot(gobj=k + 1, x=-20.0 + 30.0 * k, y=0.0, grounded=True, floor_group=0x8000, slot=k,
+                                             weight=110.0, facing=1.0) for k in range(2)]
+        state = self._field_state(heavy, entries, 150)
+        nodes = self._nodes(state, sand=True)
+        self.assertGreater(max(d for _, _, d in nodes), 3.0)
+        live = SbPoolLive(sands=self.lib.sb_test_ground(state, 1))
+        box, tri, loops = self._pool(doc, live)
+        self._check_surface(loops, nodes, lambda y: y + 14.0)
+        self.assertTrue(all(lp["mode"] == 3 for lp in loops))  # above
+        self.assertTrue(all(b["mode"] == 0 for b in box))      # what is drawn does not collide
+        self.assertEqual(sum(b["w"] for b in box), 90.0)       # one column a segment, no gap and no overlap
+        for b in box:
+            self.assertAlmostEqual(b["y"] - b["h"] / 2, -28.0, places=3)
+            self.assertEqual(b["r"], 0.0)
+        # the crater field: one wide shape after 8 others' worth of slots, dug all over
+        one = [(SB_BH_CRATER, 0, 0x8000, 0x8000, 0, 0.0, -24.0, 300.0, 48.0, 0.0, 0.0, 0.0)]
+        dig = lambda f: [self._crater_fighter(x=-140.0 + 11.0 * (f % 26), y=0.0, slot=0, hit=dict(
+            x=-140.0 + 11.0 * (f % 26), y=0.0, radius=60.0, damage=14.0, angle=270, kbg=0, bkb=0, index=0)
+            if f % 21 == 0 else None)]
+        state = self._field_state(dig, one, 130)
+        nodes = self._nodes(state)
+        doc = {"name": "Crater", "shapes": [{"kind": "box", "solidity": "solid", "texture": "grass", "x": 0, "y": -24,
+                                             "w": 300, "h": 48, "ledges": True, "behaviour": {"type": "crater"}}]}
+        box, tri, loops = self._pool(doc, SbPoolLive(ground=self.lib.sb_test_ground(state, 0)))
+        self._check_surface(loops, nodes, lambda y: y)
+        self.assertEqual([lp["mode"] for lp in loops], [1] + [3] * (len(loops) - 2) + [1])  # walls at its own ends only
+        self.assertEqual([bool(lp["ledges"]) for lp in loops], [True] + [False] * (len(loops) - 2) + [True])
+        self.assertLessEqual(len(box), 56)
+        self.assertTrue(all(abs(b["y"] - b["h"] / 2 + 48.0) < 1e-3 for b in box))
+        self.assertTrue(any(b["tint"] == 0x01A8784E for b in box) and any(b["tint"] == 0 for b in box))
+        # undug: a single box
+        flat = self._field_state(lambda f: [self._crater_fighter(x=9999.0)], one, 1)
+        box, tri, loops = self._pool(doc, SbPoolLive(ground=self.lib.sb_test_ground(flat, 0)))
+        self.assertEqual((len(box), len(tri)), (1, 0))
+
+    def test_liquids_conveyors_and_fallen_towers_in_the_pool(self):
+        """Water is see-through strips riding waves over a see-through body, joined end to end and moving; lava the same
+        but solid to look at; neither collides. A conveyor's texture runs its way. A toppled tower lying down is solid
+        from above only, standing from all sides."""
+        water = lambda kind: {"name": "W", "shapes": [{"kind": "box", "solidity": "deco", "texture": "water", "x": 0, "y": -80,
+                                                       "w": 600, "h": 150, "depth": 400, "behaviour": {"type": kind}}]}
+        frames = [self._pool(water("water"), SbPoolLive(frame=f)) for f in (0, 30)]
+        for box, tri, loops in frames:
+            self.assertEqual((len(tri), len(loops)), (0, 0))
+            self.assertTrue(all(b["mode"] == 0 and b["skin"][4] < 0.9 for b in box))
+            surface = sorted((b for b in box if b["depth"] > 100), key=lambda b: b["x"])
+            self.assertGreaterEqual(len(surface), 8)
+            ends = [(b["x"] - math.cos(b["r"]) * b["w"] / 2, b["y"] - math.sin(b["r"]) * b["w"] / 2,
+                     b["x"] + math.cos(b["r"]) * b["w"] / 2, b["y"] + math.sin(b["r"]) * b["w"] / 2) for b in surface]
+            for a, b in zip(ends, ends[1:]):
+                self.assertAlmostEqual(a[2], b[0], places=2)
+                self.assertAlmostEqual(a[3], b[1], places=2)
+            self.assertTrue(all(-8.0 < e[1] < -4.9 for e in ends))
+        a, b = frames[0][0], frames[1][0]
+        self.assertNotEqual([q["y"] for q in a], [q["y"] for q in b])
+        self.assertNotEqual([q["skin"][2] for q in a], [q["skin"][2] for q in b])
+        self.assertTrue(all(q["skin"][4] == 1.0 for q in self._pool(water("lava"), SbPoolLive(frame=9))[0]))
+        self.assertTrue(self._pool(water("water"), SbPoolLive(), boxes=2)[0])  # short of slots: fewer, wider strips
+
+        belt = {"name": "B", "shapes": [{"kind": "box", "solidity": "solid", "texture": "stone", "x": 0, "y": -10, "w": 200,
+                                         "h": 20, "behaviour": {"type": "conveyor", "speed": -5}}]}
+        u = [self._pool(belt, SbPoolLive(frame=f))[0][0] for f in (0, 1)]
+        self.assertEqual(u[0]["mode"], 1)
+        self.assertAlmostEqual((u[1]["skin"][2] - u[0]["skin"][2]) * 200.0, 5.0 * -1.0 if u[1]["skin"][2] < 0 else 5.0, places=3)
+
+        tower = {"name": "T", "shapes": [{"kind": "box", "solidity": "solid", "texture": "stone", "x": 0, "y": 30, "w": 12,
+                                          "h": 60, "behaviour": {"type": "topple"}}]}
+        self.assertEqual([b["mode"] for b in self._pool(tower, SbPoolLive())[0]], [1])
+        down = SbPoolLive()
+        down.angle[0] = -math.pi / 2
+        self.assertEqual([b["mode"] for b in self._pool(tower, down)[0]], [3])
+
+    def test_lava_and_rams_hit(self):
+        """Foundry Line's lava burns whoever touches it upward (10%, 90 degrees, base 90, growth 50), Night Express'
+        front rams right whichever way its victim faces (20%, base 60, growth 80); each fighter again 30 frames on, and
+        nobody holding a ledge is rammed."""
+        state = ctypes.create_string_buffer(65536)
+        blob = pack_sbb2("Hazards", [(SB_BH_LAVA, 0, 0x8000, 0x8000, 0, 0.0, -60.0, 400.0, 20.0, 0.0, 0.0, 0.0),
+                                     (SB_BH_RAM, 0, 0x8001, 0x8001, 0, 125.0, -30.0, 4.0, 40.0, 0.0, 0.0, 0.0)], [],
+                         title_card=False)
+        self.assertEqual(self.lib.sb_load_table(state, blob, len(blob)), 2)
+        self.lib.sb_hazard_contact.argtypes = [ctypes.c_void_p, ctypes.c_uint8, ctypes.c_bool, ctypes.c_float,
+                                               ctypes.POINTER(SbHurtCapsule), ctypes.c_uint32, ctypes.POINTER(SbStageHit)]
+        self.lib.sb_hazard_contact.restype = ctypes.c_bool
+        hit = SbStageHit()
+        def touch(x, y, slot=0, facing=1.0, ledge=False):
+            cap = (SbHurtCapsule * 1)(SbHurtCapsule(ax=x, ay=y, bx=x, by=y + 10.0, radius=3.0))
+            return self.lib.sb_hazard_contact(state, slot, ledge, facing, cap, 1, ctypes.byref(hit))
+        self.assertFalse(touch(0.0, -46.0))  # 4 above its top, 3 thick
+        self.assertTrue(touch(0.0, -48.0))
+        self.assertEqual((hit.damage, hit.angle, hit.bkb, hit.kbg, hit.element), (10, 90, 90, 50, 1))
+        self.assertFalse(touch(0.0, -48.0))
+        noone = (SbFighterSnapshot * 1)()
+        for _ in range(30):
+            self.lib.sb_step_frame(state, noone, 0, ctypes.byref(SbHostOps()), None)
+        self.assertTrue(touch(0.0, -48.0))
+        # a stage hit launches backwards from the facing: 140 facing right is 40 to the right
+        self.assertTrue(touch(129.0, -30.0, slot=2, facing=1.0))
+        self.assertEqual((hit.damage, hit.angle, hit.bkb, hit.kbg), (20, 140, 60, 80))
+        self.assertTrue(touch(129.0, -30.0, slot=3, facing=-1.0))
+        self.assertEqual(hit.angle, 40)
+        self.assertFalse(touch(129.0, -30.0, slot=4, ledge=True))
+        doc = {"name": "x", "shapes": [{"kind": "box", "solidity": "deco", "texture": "lava", "x": 0, "y": 0, "w": 40, "h": 20,
+                                        "behaviour": b} for b in ({"type": "lava"}, {"type": "water"}, {"type": "ram"},
+                                                                  {"type": "ram", "dir": "left"})]}
+        saved, _ed = self._resave(doc)
+        self.assertEqual([s["behaviour"] for s in saved["shapes"]], [s["behaviour"] for s in doc["shapes"]])
+        self.assertEqual([s["behaviour"] for s in stagedoc.unpack(stagedoc.pack(saved))["shapes"]],
+                         [s["behaviour"] for s in doc["shapes"]])
+
+    def _resave(self, doc):
+        path, out = os.path.join(self.tmp, "re.json"), os.path.join(self.tmp, "re_out.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(doc, f)
+        ed = ctypes.create_string_buffer(ED_BUF_SIZE)
+        self.assertGreaterEqual(self.lib.sb_editor_load_json(ed, path.encode()), 0)
+        self.assertEqual(self.lib.sb_editor_save_json(ed, out.encode()), 0)
+        with open(out, encoding="utf-8") as f:
+            return json.load(f), ed
+
+    def test_stage_points_load(self):
+        """A stage's own start points (4 to 6), respawn, items, camera and blast zone load and save; a file without them
+        keeps the defaults, and a stage with four points gets the last two from those."""
+        doc = {"name": "P", "blast": [-250, 250, 220, -150], "camera": [-180, 180, 140, -80], "camera_distance": [200, 900],
+               "spawns": [[-50, 5], [50, 5], [-30, 5], [30, 5], [-10, 5], [10, 5]], "respawn": [3, 99],
+               "items": [[0, 60], [-20, 30]], "shapes": [{"kind": "box", "solidity": "solid", "texture": "grass", "x": 0,
+                                                          "y": -10, "w": 200, "h": 20}],
+               "objects": [{"kind": "item", "item": "heart", "respawn": 12, "x": 0, "y": 40}]}
+        saved, ed = self._resave(doc)
+        for k in ("blast", "camera", "camera_distance", "spawns", "respawn", "items"):
+            self.assertEqual(saved[k], doc[k], k)
+        four, _ = self._resave(dict(doc, spawns=doc["spawns"][:4]))
+        self.assertEqual(four["spawns"], doc["spawns"][:4])
+        bare = {"name": "P", "shapes": doc["shapes"], "objects": doc["objects"]}
+        plain, _ = self._resave(bare)
+        self.assertEqual((plain["spawns"], plain["respawn"], plain["items"]), ([[-60, 10], [60, 10], [-20, 10], [20, 10]], [0, 80], []))
+        # hostile numbers stay in range
+        wild, _ = self._resave(dict(doc, spawns=[[1e30, -1e30]] * 6, blast=[1], items=[[k, k] for k in range(500)]))
+        self.assertEqual((wild["spawns"][0], wild["blast"]), ([2000, -2000], [-240, 240, 200, -140]))
+
+    def test_example_stages_start_six(self):
+        """The stages Melee Unlocked ships give the game six start points, a left one then its mirror image, apart."""
+        for name in ("barrel_roll", "crater_field", "crumble_tiles", "gravity_flip", "log_roll", "pendulum_pit", "portal_gap",
+                     "quicksand_pit", "rope_bridge", "seesaw", "topple_towers", "twin_pendulum", "vine_swing"):
+            with open(os.path.join(REPO, "examples", name + ".json")) as f:
+                doc = json.load(f)
+            spawns = doc["spawns"]
+            self.assertEqual(len(spawns), 6, name)
+            for left, right in zip(spawns[::2], spawns[1::2]):
+                self.assertEqual((left[0], left[1]), (-right[0], right[1]), name)
+                self.assertLess(left[0], 0, name)
+            self.assertGreaterEqual(min(math.dist(a, b) for i, a in enumerate(spawns) for b in spawns[:i]), 14.0, name)
+            self.assertEqual([[float(v) for v in p] for p in self._resave(doc)[0]["spawns"]], [[float(v) for v in p] for p in spawns])
+
+    def test_polygon_behaviours_have_a_size(self):
+        """A polygon's effect is told the size of its corners' box: Portal Gap's portals are polygons."""
+        doc = {"name": "x", "shapes": [{"kind": "polygon", "solidity": "deco", "texture": "lava", "x": 5, "y": 6,
+                                        "points": [[-10, 0], [0, 7], [10, 0], [0, -7]], "behaviour": {"type": "portal", "pair": 0}}]}
+        _, ed = self._resave(doc)
+        out = ctypes.create_string_buffer(4096)
+        self.assertGreater(self.lib.sb_editor_build_sbb2(ed, out, 4096), 0)
+        self.assertEqual(struct.unpack_from(">ffff", out.raw, 36 + 8), (5.0, 6.0, 20.0, 14.0))
 
     def test_bumper_hits(self):
         """Smash Pinball's bumpers: a hurtbox touching the capsule inscribed in the shape is hit away from it (10%,
