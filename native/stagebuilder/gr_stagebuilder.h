@@ -82,7 +82,7 @@
 #define SB_WEAR_DOWN_SIN          (-0.5f) /* a hit is downward when sin(angle) <= this */
 #define SB_WEAR_HIT_REACH         6.0f    /* a hitbox wears the shape within its radius + this of the top */
 #define SB_WEAR_HIT_COOLDOWN      20u     /* frames before the same fighter's hits wear it again */
-#define SB_WEAR_SHAKE_AMP         1.2f    /* shake at full wear, from half wear */
+#define SB_WEAR_SHAKE_AMP         1.2f    /* shake at full wear, from half wear: down and back, so no gap opens beside it */
 #define SB_WEAR_SHAKE_SPEED       1.3f    /* radians per frame */
 #define SB_WEAR_DARKEST           0.45f   /* tint at full wear */
 #define SB_WEAR_FALL_G            0.35f   /* per frame per frame, while it falls without collision */
@@ -164,6 +164,10 @@
 #define SB_SEESAW_LAUNCH_CD       60u
 #define SB_SEESAW_ATK_CD          20u
 #define SB_SEESAW_REACH           6.0f    /* a hitbox pushes it within its radius + this of the plank */
+#define SB_SEESAW_HANG_IN         5.0f    /* whoever hangs from a ledge this far in from an end of the plank, */
+#define SB_SEESAW_HANG_OUT        25.0f   /* or out, */
+#define SB_SEESAW_HANG_DOWN       45.0f   /* and no lower */
+#define SB_SEESAW_HANG_UP         8.0f    /* or higher than this, hangs from it */
 
 /* Rope bridge, Rope Bridge's tuning (melee-physics-stages tools/physics_stages/rope_bridge.c, RopeBridge.cs).
  * The planks of one chain (param_a) are the bridge, left to right; their ends are its nodes, the outer two pinned. */
@@ -354,15 +358,16 @@ static inline void sb_vine_pivot(float x, float y, float h, float rot, float* px
 /* Crater, Crater Field's ground (melee-physics-stages tools/physics_stages/crater_field.c, CraterField.cs). Every
  * crater shape without the switch flag is part of the one field, left to right. Each is cut into thin segments (at
  * most SB_CRATER_MAX_SEGS over the field) whose ends are nodes, so the ground bends smoothly however few shapes it is
- * drawn with; only its surface moves, its bottom stays where it was drawn, and SB_CRATER_KEEP of it is always left.
+ * drawn with; only its surface moves, its bottom stays where it was drawn. A segment dug to SB_CRATER_KEEP of its bottom
+ * all the way across is a hole (sb_crater_hole), neither drawn nor solid, until the switch raises it again.
  * Jumping off it and landing on it dent it, hard landings (weight x falling speed squared over SB_CRATER_IMPACT_E) and
  * downward attacks that touch it (angle 181..359, strength over SB_CRATER_HIT_MIN) dig bowls; nothing is ever raised
  * but by the switch, and a slope limit widens craters as they deepen. SB_CRATER_BURIED items are buried at random spots
  * and depths (the stage's own seeded RNG, so the same on every client) and pop out once the ground over one is dug down
  * to it. The crater shape with the switch flag is the switch: an attack on it refills the field, lifting fighters caught
  * under the rising ground, then buries a new set. The live pool draws the field (SbPoolLive.ground). */
-#define SB_CRATER_MAX_SEGS        56u     /* what the pool's box slots can draw beside a stage's other shapes */
-#define SB_CRATER_KEEP            4.0f    /* the field is never dug thinner than this */
+#define SB_CRATER_MAX_SEGS        42u     /* what the pool's outline loops hold, solid above and below, a corner each: 6 x 7 */
+#define SB_CRATER_KEEP            4.0f    /* the ground is dug no thinner than this: there it breaks open */
 #define SB_CRATER_SEG_MIN         2.0f    /* segments no narrower than this */
 #define SB_CRATER_JUMP_DIG        1.6f    /* a jump's dent, */
 #define SB_CRATER_LAND_DIG        1.0f    /* an ordinary landing's, */
@@ -433,10 +438,13 @@ static inline void sb_vine_pivot(float x, float y, float h, float rot, float* px
 
 /* Orb, Gravity Flip's switch (melee-physics-stages tools/physics_stages/gravity_flip.c, GravityFlip.cs). The stage
  * is two copies facing each other across the horizontal line through the orb's centre. Hits on the orb (a circle, its
- * hitbox swept from last frame) charge it by strength; at SB_ORB_CHARGE every fighter is mirrored across that line
+ * hitbox swept from last frame) charge it by their damage; at SB_ORB_CHARGE every fighter is mirrored across that line
  * (SB_FC_MIRROR), and the host draws the match upside down from then on (set_view_flip), so everyone falls "up" onto
- * the other copy on screen. The next full charge turns it back. The orb then rests SB_ORB_COOLDOWN frames. */
-#define SB_ORB_CHARGE             60.0f
+ * the other copy on screen. The next full charge turns it back. The orb then rests SB_ORB_COOLDOWN frames. The pool draws
+ * the damage it still takes, or the seconds it rests, on it with a ring round it (put_gauge), from its counter; the
+ * camera always frames it. */
+#define SB_ORB_CHARGE             35.0f   /* damage */
+#define SB_ORB_CAM_EXT            22.0f
 #define SB_ORB_LAG_K              0.5f    /* hitlag as for half the hit's damage */
 #define SB_ORB_HIT_CD             20u
 #define SB_ORB_COOLDOWN           600u
@@ -463,6 +471,17 @@ static inline void sb_vine_pivot(float x, float y, float h, float rot, float* px
 #define SB_COUNTER_WHOLE          0x8000u
 #define SB_COUNTER_WHITE          0x4000u
 #define SB_COUNTER_AMBER          0x2000u
+#define SB_COUNTER_FLIP           0x1000u /* the match is drawn upside down: so is the number */
+
+/* What fighters throw up going into and out of water (a deco box with the water effect): SB_SPLASHES at once, the oldest
+ * goes first. age: frames since, 0 none; shape: the water's (its place in the stage). */
+#define SB_SPLASHES               3u
+#define SB_SPLASH_FRAMES          40u
+#define SB_SPLASH_MIN_V           0.3f    /* crossing the surface slower than this makes none */
+typedef struct SbSplash {
+    float   x, size;
+    uint8_t age, shape, pad[2];
+} SbSplash;
 
 #define SB_HDR_FLAG_TITLE_CARD 0x0001u
 #define SB_NO_INDEX            0xFFFFu
@@ -490,7 +509,7 @@ typedef enum SbBehaviourKind {
     SB_BH_BUMPER    = 19,
     SB_BH_ORB       = 20,
     SB_BH_LAVA      = 21,
-    SB_BH_WATER     = 22, /* drawn by the live pool as a moving, see-through surface; nothing else */
+    SB_BH_WATER     = 22, /* drawn by the live pool as a moving, see-through surface that splashes (SbSplash); nothing else */
     SB_BH_RAM       = 23,
     SB_BH_COUNT     = 24,
 } SbBehaviourKind;
@@ -626,6 +645,11 @@ typedef struct SbCraterState {
     uint16_t stood;
 } SbCraterState;
 
+/* Whether segment k of the field is dug right through. */
+static inline bool sb_crater_hole(const SbCraterState* c, uint32_t k) {
+    return c->dmax[k] - c->d[k] < 0.05f && c->dmax[k + 1] - c->d[k + 1] < 0.05f;
+}
+
 typedef struct SbObjectState {
     SbObjectDesc desc;
     void*    live_gobj;  /* spawned flipper or item HSD_GObj* (NULL if waiting to respawn) */
@@ -656,12 +680,16 @@ typedef struct SbStageState {
     float    vine_hand[SB_PEND_SLOTS];
     SbSandState sands[SB_MAX_SANDS];
     SbCraterState crater;
-    /* Gravity Flip's orb: its charge, rest and rumble frames, whether gravity is reversed, who charged it last and
-     * per fighter slot the frames until its hits count again. */
+    /* Gravity Flip's orb: its charge, rest and rumble frames, whether gravity is reversed and per
+     * fighter slot the frames until its hits count again. */
     float    orb_charge;
     uint16_t orb_cooldown;
-    uint8_t  orb_quake, orb_flipped, orb_owner;
+    uint8_t  orb_quake, orb_flipped;
     uint8_t  orb_cd[SB_PEND_SLOTS];
+    /* Water: per fighter slot, whether it was seen last frame (0 no, 1 dry, else 2 + the behaviour index of the water it
+     * was in), and the splashes. */
+    uint8_t  wet[SB_PEND_SLOTS];
+    SbSplash splash[SB_SPLASHES];
 } SbStageState;
 
 typedef struct SbHitboxSnapshot {

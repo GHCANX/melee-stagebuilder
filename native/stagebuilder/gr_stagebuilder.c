@@ -302,7 +302,6 @@ int sb_load_table(SbStageState* st, const uint8_t* data, uint32_t len) {
     build_bridges(st);
     build_sands(st);
     build_crater(st);
-    st->orb_owner = SB_PEND_NO_OWNER;
     return (int)(keep_bh + keep_ob);
 }
 
@@ -810,6 +809,11 @@ static void step_seesaw(SbBehaviourState* bs, const SbFighterSnapshot* fighters,
                 bs->launch_cd[slot] = SB_SEESAW_LAUNCH_CD;
             }
         }
+        if (ft->on_ledge) { /* hanging from an end of the plank weighs on it there */
+            float yl = -dx * s + dy * c, out = fabsf(xl) - half_len;
+            if (out > -SB_SEESAW_HANG_IN && out < SB_SEESAW_HANG_OUT && yl > -SB_SEESAW_HANG_DOWN && yl < half_th + SB_SEESAW_HANG_UP)
+                alpha -= w * (xl < 0.0f ? -half_len : half_len) * SB_SEESAW_WEIGHT_K;
+        }
         if (ft->grounded) {
             bs->air_mask &= (uint16_t)~bit;
             bs->last_vy[slot] = 0.0f;
@@ -1256,12 +1260,12 @@ static void step_worn_crumble(SbBehaviourState* bs, uint16_t index, uint32_t sto
                 bs->phase = SB_PHASE_SHAKING; /* cracked: the crack sounds once */
                 if (ops && ops->play_sound) ops->play_sound(ctx, SB_WEAR_SFX_CRACK);
             }
-            float dx = 0.0f;
+            float dy = 0.0f;
             if (bs->phase == SB_PHASE_SHAKING && wmax > half) {
                 float amt = (float)(bs->timer - half) / (float)(wmax - half);
-                dx = SB_WEAR_SHAKE_AMP * amt * sinf((float)((uint32_t)bs->age + 7u * index) * SB_WEAR_SHAKE_SPEED);
+                dy = -SB_WEAR_SHAKE_AMP * amt * fabsf(sinf((float)((uint32_t)bs->age + 7u * index) * SB_WEAR_SHAKE_SPEED * 0.5f));
             }
-            wear_offset(bs, dx, 0.0f, ops, ctx);
+            wear_offset(bs, 0.0f, dy, ops, ctx);
             float lvl = 1.0f - (1.0f - SB_WEAR_DARKEST) * ((float)bs->timer / (float)wmax);
             uint32_t c = (uint32_t)(255.0f * lvl);
             wear_set_tint(bs, bs->timer ? (0x01000000u | (c << 16) | (c << 8) | c) : 0u, ops, ctx);
@@ -2048,17 +2052,28 @@ static void step_sand(SbStageState* st, SbSandState* q, const SbFighterSnapshot*
 
 /* ---- Crater field (Crater Field: tools/physics_stages/crater_field.c in melee-physics-stages) ---- */
 
-/* The ground's height under x and how deep it is dug there, false off the field. */
-static bool crater_surf(const SbCraterState* c, float x, float* y, float* depth) {
+/* The segment of the field under x, or -1 off it. */
+static int crater_seg(const SbCraterState* c, float x) {
     uint8_t n = c->n > SB_CRATER_MAX_SEGS ? (uint8_t)SB_CRATER_MAX_SEGS : c->n;
-    if (!n || !(x >= c->rx[0] && x < c->rx[n])) return false;
-    uint32_t k = 0;
-    while (k + 1u < n && x >= c->rx[k + 1]) k++;
+    if (!n || !(x >= c->rx[0] && x < c->rx[n])) return -1;
+    int k = 0;
+    while (k + 1 < (int)n && x >= c->rx[k + 1]) k++;
+    return k;
+}
+
+/* How deep the field is dug at x in segment k. */
+static float crater_depth(const SbCraterState* c, int k, float x, float* u) {
     float span = c->rx[k + 1] - c->rx[k];
-    float u = clampf_nan(span > 0.01f ? (x - c->rx[k]) / span : 0.0f, 0.0f, 1.0f);
-    float d = c->d[k] + (c->d[k + 1] - c->d[k]) * u;
+    *u = clampf_nan(span > 0.01f ? (x - c->rx[k]) / span : 0.0f, 0.0f, 1.0f);
+    return c->d[k] + (c->d[k + 1] - c->d[k]) * *u;
+}
+
+/* The ground's height under x, false off the field and over a hole in it. */
+static bool crater_surf(const SbCraterState* c, float x, float* y) {
+    int k = crater_seg(c, x);
+    if (k < 0 || sb_crater_hole(c, (uint32_t)k)) return false;
+    float u, d = crater_depth(c, k, x, &u);
     *y = c->ry[k] + (c->ry[k + 1] - c->ry[k]) * u - d;
-    if (depth) *depth = d;
     return true;
 }
 
@@ -2119,7 +2134,7 @@ static void step_crater(SbStageState* st, const SbFighterSnapshot* fighters, uin
         float lv = clampf_nan(c->last_vy[slot], -SB_CRATER_VY_MAX, SB_CRATER_VY_MAX);
         /* falling last frame and now stopped (landed, or bounced or slowed by more than half) at the ground: dig by
          * the impact's energy, weight x speed^2 */
-        if (lv < 0.0f && crater_surf(c, x, &sy, NULL) && fabsf(y - sy) <= SB_CRATER_NEAR_TOL &&
+        if (lv < 0.0f && crater_surf(c, x, &sy) && fabsf(y - sy) <= SB_CRATER_NEAR_TOL &&
             (ft->grounded || vy - lv > -lv * 0.5f)) {
             float e = clampf_nan(ft->weight, 0.0f, 1000.0f) * lv * lv;
             float dig = (e - SB_CRATER_IMPACT_E) * SB_CRATER_IMPACT_K;
@@ -2128,7 +2143,7 @@ static void step_crater(SbStageState* st, const SbFighterSnapshot* fighters, uin
         }
         /* pushing off it to jump dents it too */
         uint16_t bit = (uint16_t)(1u << slot);
-        bool near_it = crater_surf(c, x, &sy, NULL) && fabsf(y - sy) <= SB_CRATER_JUMP_TOL;
+        bool near_it = crater_surf(c, x, &sy) && fabsf(y - sy) <= SB_CRATER_JUMP_TOL;
         if ((c->stood & bit) && !ft->grounded && near_it && vy > SB_CRATER_JUMP_VY && !ft->damaged && !ft->busy &&
             !ft->state_owns_pos) crater_dig(c, x, SB_CRATER_JUMP_DIG, SB_CRATER_STEP_R);
         c->stood = ft->grounded && near_it ? (uint16_t)(c->stood | bit) : (uint16_t)(c->stood & ~bit);
@@ -2156,7 +2171,7 @@ static void step_crater(SbStageState* st, const SbFighterSnapshot* fighters, uin
             const SbHitboxSnapshot* hb = &ft->hitboxes[h];
             if (hb->angle <= 180 || hb->angle >= 360) continue; /* launches downward only (not 361) */
             float hx = clampf_nan(hb->x, -20000.0f, 20000.0f), hy = clampf_nan(hb->y, -20000.0f, 20000.0f);
-            if (!crater_surf(c, hx, &sy, NULL)) continue;
+            if (!crater_surf(c, hx, &sy)) continue;
             if (hy - clampf_nan(hb->radius, 0.0f, 200.0f) > sy + SB_CRATER_HIT_TOL) continue;
             float str = clampf_nan(hb->damage, 0.0f, 999.0f) + clampf_nan((float)hb->bkb, 0.0f, 999.0f) * SB_PEND_BKB_SCALE
                         + clampf_nan((float)hb->kbg, 0.0f, 999.0f) * SB_PEND_KBG_SCALE;
@@ -2182,8 +2197,10 @@ static void step_crater(SbStageState* st, const SbFighterSnapshot* fighters, uin
         for (uint32_t f = 0; f < fighter_count; f++) {
             const SbFighterSnapshot* ft = &fighters[f];
             float sy = 0.0f;
-            if (ft->state_owns_pos || !crater_surf(c, clampf_nan(ft->x, -20000.0f, 20000.0f), &sy, NULL)) continue;
-            float under = sy - clampf_nan(ft->y, -20000.0f, 20000.0f);
+            float x = clampf_nan(ft->x, -20000.0f, 20000.0f), y = clampf_nan(ft->y, -20000.0f, 20000.0f), under;
+            if (ft->state_owns_pos || !crater_surf(c, x, &sy)) continue;
+            if (y < c->bottom[crater_seg(c, x)]) continue; /* below the field, not in it */
+            under = sy - y;
             if (!(under > (ft->grounded ? SB_CRATER_HIT_TOL : 0.0f) && under < SB_CRATER_PUSH_TOL)) continue;
             if (!ops || !ops->command_fighter) continue;
             SbFighterCommand cmd;
@@ -2211,8 +2228,10 @@ static void step_crater(SbStageState* st, const SbFighterSnapshot* fighters, uin
         float step = (c->rx[n] - c->rx[0]) / 256.0f;
         for (uint32_t b = 0; b < SB_CRATER_BURIED; b++) {
             if (!(c->bur_kind[b] & 0x80u)) continue;
-            float x = c->rx[0] + step * (float)c->bur_xb[b], sy = 0.0f, dug = 0.0f;
-            if (!crater_surf(c, x, &sy, &dug)) continue;
+            float x = c->rx[0] + step * (float)c->bur_xb[b], u;
+            int seg = crater_seg(c, x);
+            if (seg < 0) continue;
+            float dug = crater_depth(c, seg, x, &u), sy = c->ry[seg] + (c->ry[seg + 1] - c->ry[seg]) * u - dug;
             if (dug < (float)c->bur_depth[b]) continue;
             void* g = NULL;
             uint8_t kind = (uint8_t)(c->bur_kind[b] & 0x7Fu);
@@ -2268,12 +2287,7 @@ static void step_orb(SbStageState* st, uint16_t idx, const SbFighterSnapshot* fi
             if (ops && ops->attacker_hit) ops->attacker_hit(ctx, ft->gobj, hb->index, (int32_t)(dmg * SB_ORB_LAG_K));
             st->orb_cd[slot] = (uint8_t)SB_ORB_HIT_CD;
             if (can_charge) {
-                st->orb_charge += dmg + clampf_nan((float)hb->bkb, 0.0f, 999.0f) * SB_PEND_BKB_SCALE
-                                  + clampf_nan((float)hb->kbg, 0.0f, 999.0f) * SB_PEND_KBG_SCALE;
-                if (ft->port != st->orb_owner) {
-                    st->orb_owner = ft->port;
-                    if (ops && ops->set_owner && d->jobj_idx != SB_NO_INDEX) ops->set_owner(ctx, d->jobj_idx, ft->gobj, ft->port);
-                }
+                st->orb_charge += dmg;
                 if (st->orb_charge >= SB_ORB_CHARGE) { flip = true; can_charge = false; }
             }
             break;
@@ -2297,7 +2311,6 @@ static void step_orb(SbStageState* st, uint16_t idx, const SbFighterSnapshot* fi
         st->orb_quake = (uint8_t)SB_ORB_QUAKE;
         st->orb_charge = 0.0f;
         st->orb_cooldown = (uint16_t)SB_ORB_COOLDOWN;
-        st->orb_owner = SB_PEND_NO_OWNER; /* after its rest, the next hit colours it again */
         if (ops && ops->set_tint && d->jobj_idx != SB_NO_INDEX) ops->set_tint(ctx, d->jobj_idx, SB_ORB_REST_TINT);
         if (ops && ops->play_sound) ops->play_sound(ctx, SB_ORB_FLIP_SFX);
     } else if (st->orb_cooldown) {
@@ -2307,16 +2320,56 @@ static void step_orb(SbStageState* st, uint16_t idx, const SbFighterSnapshot* fi
     if (st->orb_quake) st->orb_quake--;
     if (ops && ops->set_view_flip) ops->set_view_flip(ctx, st->orb_flipped != 0, axis2, st->orb_quake);
 
-    /* The counter: the seconds of rest left (amber), else how full it is (white, in percent). */
+    if (ops && ops->set_camera) ops->set_camera(ctx, (uint8_t)(SB_MAX_CAMERAS - 1u), true, ox, oy, clampf_nan(r + SB_ORB_CAM_EXT, 0.0f, 500.0f));
+
+    /* The counter: the seconds of rest left (amber), else the damage it still takes. */
     if (d->jobj_idx != SB_NO_INDEX && ops && ops->set_counter) {
-        uint16_t v = 0;
-        if (st->orb_cooldown) v = (uint16_t)(SB_COUNTER_WHOLE | SB_COUNTER_AMBER | ((st->orb_cooldown + 59u) / 60u));
-        else if (st->orb_charge > 0.0f) {
-            uint32_t pc = (uint32_t)(st->orb_charge * (100.0f / SB_ORB_CHARGE));
-            v = (uint16_t)(SB_COUNTER_WHOLE | SB_COUNTER_WHITE | (pc < 1u ? 1u : pc > 99u ? 99u : pc));
+        uint16_t v = SB_COUNTER_WHOLE | (st->orb_flipped ? SB_COUNTER_FLIP : 0u);
+        if (st->orb_cooldown) v |= (uint16_t)(SB_COUNTER_AMBER | ((st->orb_cooldown + 59u) / 60u));
+        else {
+            float left = SB_ORB_CHARGE - st->orb_charge;
+            uint32_t whole = (uint32_t)left; /* rounded up */
+            v |= (uint16_t)(whole + ((float)whole < left || !whole ? 1u : 0u));
         }
         ops->set_counter(ctx, d->jobj_idx, v);
     }
+}
+
+/* ---- Water ---- */
+
+/* A splash wherever a fighter goes through the surface of a stage's water, either way: bigger the faster it goes. */
+static void step_water(SbStageState* st, const SbFighterSnapshot* fighters, uint32_t fighter_count) {
+    for (uint32_t i = 0; i < SB_SPLASHES; i++)
+        if (st->splash[i].age && ++st->splash[i].age > SB_SPLASH_FRAMES) st->splash[i].age = 0u;
+    uint16_t seen = 0;
+    for (uint32_t f = 0; f < fighter_count; f++) {
+        const SbFighterSnapshot* ft = &fighters[f];
+        uint8_t slot = ft->slot < SB_PEND_SLOTS ? ft->slot : (uint8_t)(SB_PEND_SLOTS - 1u), in = 1u, was = st->wet[slot];
+        if (ft->state_owns_pos) continue;
+        seen |= (uint16_t)(1u << slot);
+        float x = clampf_nan(ft->x, -20000.0f, 20000.0f), y = clampf_nan(ft->y, -20000.0f, 20000.0f);
+        for (uint16_t i = 0; i < st->behav_count && i < SB_MAX_BEHAVIOURS && in == 1u; i++) {
+            const SbBehaviourDesc* d = &st->behaviours[i].desc;
+            if (d->kind != SB_BH_WATER) continue;
+            float hw = clampf_nan(d->w, 1.0f, 4000.0f) * 0.5f, hh = clampf_nan(d->h, 1.0f, 4000.0f) * 0.5f;
+            if (fabsf(x - d->x) < hw && fabsf(y - d->y) < hh) in = (uint8_t)(i + 2u);
+        }
+        st->wet[slot] = in;
+        if (!was || was == in || (in == 1u) == (was == 1u)) continue;
+        const SbBehaviourDesc* d = &st->behaviours[(in > 1u ? in : was) - 2u].desc;
+        float v = fabsf(clampf_nan(ft->vel_y, -50.0f, 50.0f) + clampf_nan(ft->kb_vel_y, -50.0f, 50.0f));
+        if (v < SB_SPLASH_MIN_V || (in == 1u && y < d->y) || !(d->jobj_idx & 0x8000u) || d->jobj_idx == SB_NO_INDEX)
+            continue; /* (a baked shape's water is not the pool's to splash) */
+        uint32_t at = 0;
+        for (uint32_t i = 1; i < SB_SPLASHES; i++) /* a free one, else the oldest */
+            if (st->splash[at].age && (!st->splash[i].age || st->splash[i].age > st->splash[at].age)) at = i;
+        SbSplash* sp = &st->splash[at];
+        sp->x = x;
+        sp->size = clampf_nan(0.6f + v * 0.25f, 0.6f, 1.5f);
+        sp->shape = (uint8_t)(d->jobj_idx & 0x7FFFu);
+        sp->age = 1u;
+    }
+    for (uint32_t s = 0; s < SB_PEND_SLOTS; s++) if (!((seen >> s) & 1u)) st->wet[s] = 0u;
 }
 
 static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters, uint32_t fighter_count,
@@ -2359,6 +2412,7 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
     for (uint32_t c = 0; c < SB_MAX_SANDS; c++)
         if (st->sands[c].n) step_sand(st, &st->sands[c], fighters, fighter_count, ops, ctx);
     step_crater(st, fighters, fighter_count, ops, ctx);
+    step_water(st, fighters, fighter_count);
 
     uint32_t cams = 0; /* pendulum cameras handed out */
     /* 3. Crumble & breakable timers, shake/fall offsets, and fighter-safe regrow; pendulums. */
@@ -2454,8 +2508,8 @@ static void step_behaviours(SbStageState* st, const SbFighterSnapshot* fighters,
                         ops->set_group_enabled(ctx, bs->desc.group_idx, false);
                     }
                 } else if (bs->desc.jobj_idx != SB_NO_INDEX && ops && ops->set_joint_offset) {
-                    float sign = (bs->timer & 2u) ? 1.0f : -1.0f;
-                    ops->set_joint_offset(ctx, bs->desc.jobj_idx, sign * SB_CRUMBLE_SHAKE_AMP, 0.0f);
+                    /* down and back: sideways would open a gap beside it */
+                    ops->set_joint_offset(ctx, bs->desc.jobj_idx, 0.0f, (bs->timer & 2u) ? -SB_CRUMBLE_SHAKE_AMP : 0.0f);
                 }
             } else if (bs->phase == SB_PHASE_SHAKING) {
                 /* Hold accumulated crumble progress (like ISO) and stop jittering while nobody stands on it. */

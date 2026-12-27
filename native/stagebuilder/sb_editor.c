@@ -1059,7 +1059,7 @@ static bool sb_native_behaviour(uint8_t k) {
     return (k >= SB_BH_CRUMBLE && k <= SB_BH_BREAKABLE) || k == SB_BH_PENDULUM || k == SB_BH_SEESAW || k == SB_BH_BRIDGE ||
            k == SB_BH_CANNON || k == SB_BH_TOPPLE || k == SB_BH_PORTAL ||
            k == SB_BH_VINE || k == SB_BH_LOG || k == SB_BH_SAND || k == SB_BH_CRATER || k == SB_BH_BUMPER ||
-           k == SB_BH_ORB || k == SB_BH_LAVA || k == SB_BH_RAM; /* water is only drawn */
+           k == SB_BH_ORB || k == SB_BH_LAVA || k == SB_BH_RAM || k == SB_BH_WATER;
 }
 
 int sb_editor_build_sbb2(const SbEditor* ed, uint8_t* out, uint32_t cap) {
