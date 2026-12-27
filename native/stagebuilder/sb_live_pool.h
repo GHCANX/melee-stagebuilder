@@ -12,6 +12,14 @@
  * the number of slots used.
  */
 
+/* How a box slot's texture lies and how see-through it is: the texture matrix's scale and translation (the pool's unit
+ * cube has u = x and v = -y on its front, v = z on its sides, z -6..6), and 1 solid .. 0 clear. */
+struct SbPoolSkin {
+    float scale_u, scale_v;
+    float move_u, move_v;
+    float alpha;
+};
+
 typedef struct SbLivePoolOps {
     void (*set_slot_transform)(void* ctx, uint16_t slot, float x, float y, float w, float h, float rot_rad, bool visible);
     void (*set_slot_coll_enabled)(void* ctx, uint16_t slot, bool enabled);
@@ -45,6 +53,12 @@ typedef struct SbLivePoolOps {
     void (*set_one_way)(void* ctx, bool outline, uint16_t idx, uint8_t solidity);
     /* A visible slot's colour over its texture: 0 the plain material, else 0x01RRGGBB (SbPoolLive.tint). */
     void (*set_slot_tint)(void* ctx, bool tri, uint16_t slot, uint32_t rgb);
+    /* A visible box slot's skin (scrolling, laid out over the world, see-through), or NULL: as a plain box of its size.
+     * After its transform, texture and tint. */
+    void (*set_slot_skin)(void* ctx, uint16_t slot, const struct SbPoolSkin* skin);
+    /* Which edges of outline loop idx are no ground (bit i: from corner i to the next), so that a fighter falls through
+     * and walks off the ones beside them, and which carry its ledges. After its set_outline's solidity and ledges. */
+    void (*set_outline_edges)(void* ctx, uint8_t idx, uint32_t off, uint32_t ledges);
 } SbLivePoolOps;
 
 #define SB_POOL_NO_OWNER 0xFFFFu
@@ -65,6 +79,11 @@ typedef struct SbPoolLive {
     float    scale_x[SB_ED_MAX_SHAPES];    /* 0 or 1: as drawn; else the shape's width times this about its centre (a
                                             * worn crumble unfolding, a bridge plank stretched between its nodes) */
     uint16_t counter[SB_ED_MAX_SHAPES];    /* 0, or a countdown under it (SB_COUNTER_*: a worn crumble's tenths, a topple's) */
+    /* Appended: Crater Field's ground and the quicksand pits (SB_MAX_SANDS) as the engine has them, which the pool draws
+     * as one bending surface each; NULL: their shapes as they are. */
+    const SbCraterState* ground;
+    const SbSandState* sands;
+    const SbSplash* splash;                /* SB_SPLASHES of them, or NULL */
 } SbPoolLive;
 
 #define SB_POOL_COUNTER_GAP    7.5f        /* a countdown's middle sits this far below its shape (Crumble Tiles) */
@@ -77,6 +96,27 @@ typedef struct SbPoolLive {
 #define SB_POOL_COUNTER_TEXTURE 10u
 #define SB_POOL_RAIL_HEIGHT    7.5f        /* a bridge plank's rope rail runs this far above its top, */
 #define SB_POOL_RAIL_T         0.8f        /* this thick, with a post of the same width at its left end */
+
+#define SB_POOL_TEX_REPEAT     32.0f       /* world units a texture repeats over */
+#define SB_POOL_WATER_COLS     16u         /* lava's surface: at most this many strips across, */
+#define SB_POOL_WATER_COL_W    40.0f       /* about this wide, */
+#define SB_POOL_WATER_SKIN     2.6f        /* this thick, */
+#define SB_POOL_WATER_AMP      1.3f        /* its waves this high either way, */
+#define SB_POOL_WATER_ALPHA    0.78f       /* the surface this solid */
+#define SB_POOL_WATER_BODY     0.55f       /* and the water under it, as seen from the front, this */
+#define SB_POOL_WATER_RIPPLE   0.22f       /* the ripples over water */
+#define SB_POOL_WATER_BOXES    3u
+#define SB_POOL_SPLASH_BOXES   9u          /* a splash: eight drops and a ring of foam */
+#define SB_POOL_SPLASH_TINT    0x01DCF0FFu
+#define SB_POOL_GAUGE_TICKS    12u         /* the ring round a gravity orb: */
+#define SB_POOL_GAUGE_GAP      4.0f        /* this far outside it, */
+#define SB_POOL_GAUGE_READY    0x0128E65Au /* green while it can be hit, */
+#define SB_POOL_GAUGE_REST     0x01E63228u /* red while it rests, */
+#define SB_POOL_GAUGE_OFF      0x01303038u /* and dark where it is spent */
+#define SB_POOL_GAUGE_NUMBER   0x01141420u
+#define SB_POOL_DIGIT_TRIS     28u         /* two digits of seven segments, two triangles each */
+#define SB_POOL_WATER_TINT     0x01E6F8FFu
+#define SB_POOL_WATER_DEEP     0x0196BEE6u
 
 #define SB_POOL_MAX_OUTLINE_VERTS 32u
 

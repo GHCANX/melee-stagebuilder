@@ -32,10 +32,47 @@ typedef struct PoolWriter {
     bool ledges;     /* the shape being written is solid (any type) with ledges on */
     uint8_t solidity; /* SbSolidity of the shape being written (SB_SOLID_FULL for drafts and markers) */
     uint32_t tint;    /* colour of the slots being written (0: the plain material) */
+    const struct SbPoolSkin* skin; /* of the box slots being written (NULL: plain) */
+    bool     split;       /* playing: slots that collide are handed out from the front, drawn-only ones from the back */
+    uint16_t box_back;    /* and how many from the back */
+    uint16_t back_end, tri_end; /* the last of those, and of the triangles, the shape being written may take */
+    uint8_t  mode;        /* SB_POOL_DRAW, or what is left out of a shape's drawing */
 } PoolWriter;
 
+/* A fighter stands on a slot, so while the stage is played a shape's colliding slots and loops must stay its own: a shape
+ * that is gone for now keeps them (SB_POOL_RESERVE: taken, parked, nothing drawn), and one that is drawn away from where
+ * it is solid is written twice, first as collision alone (SB_POOL_SOLID_ONLY). */
+enum { SB_POOL_DRAW = 0, SB_POOL_RESERVE = 1, SB_POOL_SOLID_ONLY = 2 };
+
+/* The drawn-only box and triangle slots a shape takes at most, whatever its effect does to it. While the stage plays each
+ * shape keeps that many of its own: a slot that went from one shape to another would be drawn on its way between the two
+ * on the frames Melee Unlocked makes between the game's own, and flicker. */
+static void drawn_need(const SbEdShape* s, const SbPoolLive* live, bool field, uint16_t field_n, uint32_t* boxes, uint32_t* tris) {
+    uint8_t k = s->behav_kind;
+    bool box = s->kind != 1u && s->kind != 2u && s->kind != 4u, deco = s->solidity == SB_SOLID_DECO;
+    *boxes = 0u;
+    *tris = 0u;
+    if (field) {
+        *boxes = *tris = field_n;
+        return;
+    }
+    if (k == SB_BH_SWING || k == SB_BH_PENDULUM || k == SB_BH_BRIDGE) *tris += 4u; /* the rope, or the rail and its post */
+    if ((k == SB_BH_WATER || k == SB_BH_LAVA) && deco && box) {
+        *boxes = k == SB_BH_LAVA ? 2u * SB_POOL_WATER_COLS : SB_POOL_WATER_BOXES + (live->splash ? SB_SPLASHES * SB_POOL_SPLASH_BOXES : 0u);
+        return;
+    }
+    if (k == SB_BH_ORB) { *boxes += SB_POOL_GAUGE_TICKS; *tris += SB_POOL_DIGIT_TRIS; }
+    if (box && (k == SB_BH_CRUMBLE || k == SB_BH_BRIDGE || k == SB_BH_CONVEYOR)) *boxes += 1u;
+    if (s->kind == 1u) *tris += 4u;
+    else if (s->kind == 2u) *tris += 28u;
+    else if (s->kind == 4u) *tris += s->poly_count > 2u ? 4u * (uint32_t)(s->poly_count - 2u) : 0u;
+    else if (deco) *tris += 2u;
+}
+
+/* What collides of a slot drawn without collision: nothing, while the stage plays (a box slot always has its lines). */
 static void put_one_way(PoolWriter* pw, bool outline, uint16_t idx, bool coll) {
-    if (pw->ops->set_one_way) pw->ops->set_one_way(pw->ctx, outline, idx, coll ? pw->solidity : (uint8_t)SB_SOLID_FULL);
+    uint8_t off = pw->split || pw->solidity == SB_SOLID_DECO ? (uint8_t)SB_SOLID_DECO : (uint8_t)SB_SOLID_FULL;
+    if (pw->ops->set_one_way) pw->ops->set_one_way(pw->ctx, outline, idx, coll ? pw->solidity : off);
 }
 
 /* The kind of a clockwise loop's edge a -> b (stagebuilder/bake.py line_kind): 1 floor, 2 ceiling, 4/8 wall. */
@@ -59,9 +96,29 @@ static void put_depth(PoolWriter* pw, bool tri, uint16_t slot) {
     if (pw->ops->set_slot_tint) pw->ops->set_slot_tint(pw->ctx, tri, slot, pw->tint);
 }
 
+static void park_slot(PoolWriter* pw, uint16_t slot) {
+    const SbLivePoolOps* ops = pw->ops;
+    if (ops->set_slot_transform) ops->set_slot_transform(pw->ctx, slot, 0.0f, -9500.0f, 1.0f, 1.0f, 0.0f, false);
+    if (ops->set_slot_coll_enabled) ops->set_slot_coll_enabled(pw->ctx, slot, false);
+    if (ops->set_slot_owner) ops->set_slot_owner(pw->ctx, slot, SB_POOL_NO_OWNER);
+    if (ops->set_ledges) ops->set_ledges(pw->ctx, false, slot, false);
+    if (ops->set_one_way) ops->set_one_way(pw->ctx, false, slot, (uint8_t)SB_SOLID_FULL);
+}
+
+/* Whether a slot is left for a box that collides, or for one that is only drawn. */
+static bool boxes_left(const PoolWriter* pw, bool coll) {
+    if (pw->split && !coll && pw->box_back >= pw->back_end) return false;
+    return pw->box_used + (pw->split && coll ? pw->back_end : pw->box_back) < pw->box_cap;
+}
+
 static void put_block(PoolWriter* pw, float x, float y, float w, float h, float rot_rad, bool coll) {
-    if (pw->box_used >= pw->box_cap) return;
-    uint16_t slot = pw->box_used++;
+    static const struct SbPoolSkin unseen = { 1.0f, 1.0f, 0.0f, 0.0f, 0.0f };
+    if (!boxes_left(pw, coll) || (pw->mode != SB_POOL_DRAW && !coll)) return;
+    uint16_t slot = pw->split && !coll ? (uint16_t)(pw->box_cap - ++pw->box_back) : pw->box_used++;
+    if (pw->mode == SB_POOL_RESERVE) {
+        park_slot(pw, slot);
+        return;
+    }
     if (pw->ops->set_slot_transform) pw->ops->set_slot_transform(pw->ctx, slot, x, y, w, h, rot_rad, true);
     if (pw->ops->set_slot_texture) pw->ops->set_slot_texture(pw->ctx, false, slot, pw->texture);
     if (pw->ops->set_slot_coll_enabled) pw->ops->set_slot_coll_enabled(pw->ctx, slot, coll);
@@ -69,6 +126,7 @@ static void put_block(PoolWriter* pw, float x, float y, float w, float h, float 
     if (pw->ops->set_ledges) pw->ops->set_ledges(pw->ctx, false, slot, pw->ledges && coll);
     put_one_way(pw, false, slot, coll);
     put_depth(pw, false, slot);
+    if (pw->ops->set_slot_skin) pw->ops->set_slot_skin(pw->ctx, slot, pw->mode == SB_POOL_SOLID_ONLY ? &unseen : pw->skin);
 }
 
 static void put_bar(PoolWriter* pw, float ax, float ay, float bx, float by, bool coll) {
@@ -81,7 +139,7 @@ static void put_bar(PoolWriter* pw, float ax, float ay, float bx, float by, bool
 
 /* A right triangle with its right angle at (px, py) and legs u, v (perpendicular). */
 static void put_right_tri(PoolWriter* pw, float px, float py, float ux, float uy, float vx, float vy) {
-    if (pw->tri_used >= pw->tri_cap || !pw->ops->set_tri_transform) return;
+    if (pw->mode != SB_POOL_DRAW || pw->tri_used >= pw->tri_end || !pw->ops->set_tri_transform) return;
     if (ux * vy - uy * vx < 0.0f) { /* the unit triangle's +y leg is 90 degrees counter-clockwise of its +x leg */
         float tx = ux, ty = uy;
         ux = vx; uy = vy; vx = tx; vy = ty;
@@ -246,6 +304,13 @@ static bool put_outline_loop(PoolWriter* pw, const float pts[][2], uint8_t n) {
         m > SB_POOL_MAX_OUTLINE_VERTS) {
         return false;
     }
+    if (pw->mode == SB_POOL_RESERVE) {
+        uint8_t slot = pw->outline_used++;
+        if (pw->ops->set_ledges) pw->ops->set_ledges(pw->ctx, true, slot, false);
+        if (pw->ops->set_one_way) pw->ops->set_one_way(pw->ctx, true, slot, (uint8_t)SB_SOLID_FULL);
+        pw->ops->set_outline(pw->ctx, slot, NULL, 0u, SB_POOL_NO_OWNER, false);
+        return true;
+    }
     float loop[SB_POOL_MAX_OUTLINE_VERTS][2];
     float area = 0.0f;
     for (uint8_t i = 0; i < n; i++) {
@@ -277,6 +342,7 @@ static bool put_outline_loop(PoolWriter* pw, const float pts[][2], uint8_t n) {
         c++;
     }
     if (pw->ops->set_ledges) pw->ops->set_ledges(pw->ctx, true, pw->outline_used, pw->ledges);
+    if (pw->ops->set_outline_edges) pw->ops->set_outline_edges(pw->ctx, pw->outline_used, 0u, pw->ledges ? 0xFFFFFFFFu : 0u);
     put_one_way(pw, true, pw->outline_used, true);
     pw->ops->set_outline(pw->ctx, pw->outline_used++, &loop[0][0], m, pw->owner, true);
     return true;
@@ -443,6 +509,7 @@ static void put_rope(PoolWriter* pw, const SbEdShape* s, float ox, float oy, flo
     pw->texture = (uint8_t)SB_POOL_ROPE_TEXTURE;
     pw->ledges = false;
     pw->tint = 0u; /* the rope keeps its wood colour */
+    pw->depth = 4.0f; /* thinner than what hangs on it, or their faces share a plane and flicker */
     put_fill(pw, q, 4);
     pw->texture = tex;
     pw->ledges = ledges;
@@ -482,8 +549,8 @@ static void put_rails(PoolWriter* pw, const SbEdShape* s, float sx, float sy, fl
 static const uint8_t k_seg7[10] = { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
 
 /* A countdown centred on (cx, cy), in front of the stage (value: SB_COUNTER_*): tenths of a second ("2.0" .. "0.1",
- * a worn crumble's) or a whole number (a topple's), one or two digits. */
-static void put_counter(PoolWriter* pw, float cx, float cy, uint16_t value) {
+ * a worn crumble's) or a whole number (a topple's), one or two digits; up -1: upside down. */
+static void put_digits(PoolWriter* pw, float cx, float cy, uint16_t value, float up) {
     uint16_t v = (uint16_t)(value & SB_COUNTER_VALUE);
     bool whole = (value & SB_COUNTER_WHOLE) != 0u;
     if (v == 0u || pw->tri_cap == 0u) return;
@@ -493,10 +560,7 @@ static void put_counter(PoolWriter* pw, float cx, float cy, uint16_t value) {
     uint32_t rects = whole ? 0u : 1u; /* the point, and every lit segment: drawn whole or not at all */
     for (uint8_t d = 2u - nd; d < 2u; d++)
         for (int k = 0; k < 7; k++) rects += (k_seg7[digit[d]] >> k) & 1u;
-    if ((uint32_t)pw->tri_used + 2u * rects > pw->tri_cap) return;
-    uint32_t tint = pw->tint;
-    if (value & SB_COUNTER_WHITE) pw->tint = SB_POOL_COUNTER_WHITE;
-    else if (value & SB_COUNTER_AMBER) pw->tint = SB_POOL_COUNTER_AMBER;
+    if ((uint32_t)pw->tri_used + 2u * rects > pw->tri_end) return;
     float h = SB_POOL_COUNTER_H, w = SB_POOL_COUNTER_W, t = SB_POOL_COUNTER_T, gap = 2.0f * t;
     float x0[2] = { cx - gap * 0.5f - w, cx + gap * 0.5f };
     if (nd == 1u) x0[1] = cx - w * 0.5f;
@@ -508,7 +572,8 @@ static void put_counter(PoolWriter* pw, float cx, float cy, uint16_t value) {
         };
         for (int k = 0; k < 7; k++) {
             if (!((k_seg7[digit[d]] >> k) & 1u)) continue;
-            float q[4][2] = { { seg[k][0], seg[k][1] }, { seg[k][2], seg[k][1] }, { seg[k][2], seg[k][3] }, { seg[k][0], seg[k][3] } };
+            float y0 = cy + (seg[k][1] - cy) * up, y1 = cy + (seg[k][3] - cy) * up;
+            float q[4][2] = { { seg[k][0], y0 }, { seg[k][2], y0 }, { seg[k][2], y1 }, { seg[k][0], y1 } };
             put_rect(pw, q);
         }
     }
@@ -517,7 +582,301 @@ static void put_counter(PoolWriter* pw, float cx, float cy, uint16_t value) {
                             { cx + t * 0.5f, cy - h * 0.5f + t }, { cx - t * 0.5f, cy - h * 0.5f + t } };
         put_rect(pw, dot);
     }
+}
+
+static void put_counter(PoolWriter* pw, float cx, float cy, uint16_t value) {
+    uint32_t tint = pw->tint;
+    if (value & SB_COUNTER_WHITE) pw->tint = SB_POOL_COUNTER_WHITE;
+    else if (value & SB_COUNTER_AMBER) pw->tint = SB_POOL_COUNTER_AMBER;
+    put_digits(pw, cx, cy, value, 1.0f);
     pw->tint = tint;
+}
+
+/* Water and lava, over what is seen of the liquid from the front; nothing in them collides. Lava is solid: a surface of
+ * strips that ride slow waves, each as deep as the shape. Water is see-through, so what stands in it shows, and strips
+ * would show too where they meet: it is one level sheet the size of the shape, swelling as a whole, with a second fainter
+ * one over it whose ripples run the other way, as Great Bay's sea. */
+static float lava_height(float x, float len, uint32_t frame) {
+    float t = (float)(frame % 72000u) * 0.4f;
+    return SB_POOL_WATER_AMP * (0.65f * sinf(x * (6.2831853f / len) + t * (6.2831853f / 240.0f)) +
+                                0.35f * sinf(x * (6.2831853f / (len * 0.61f)) - t * (6.2831853f / 150.0f)));
+}
+
+static float wrap_repeat(float v) { return fmodf(v, SB_POOL_TEX_REPEAT); }
+
+static bool put_water(PoolWriter* pw, const SbEdShape* s, uint32_t frame) {
+    float t = (float)(frame % 72000u), depth = pw->depth, z = pw->z, w = s->w;
+    float swell = 0.5f * SB_POOL_WATER_AMP * sinf(t * (6.2831853f / 240.0f));
+    float top = s->y + s->h * 0.5f - SB_POOL_WATER_AMP + swell, bottom = s->y - s->h * 0.5f;
+    float h = top - SB_POOL_WATER_SKIN * 0.5f - bottom, drift = t * 0.16f;
+    if (h < 1.0f || !boxes_left(pw, false)) return false;
+    uint32_t tint = pw->tint;
+    struct SbPoolSkin skin = { SB_POOL_TEX_REPEAT / w, SB_POOL_TEX_REPEAT / h, -wrap_repeat(drift * 0.5f) / w, 0.0f, SB_POOL_WATER_BODY };
+    pw->skin = &skin;
+    pw->depth = 1.0f;
+    pw->z = z + depth * 0.5f - 1.5f; /* what is seen of it from the front, just behind the surface's edge */
+    pw->tint = SB_POOL_WATER_DEEP;
+    put_block(pw, s->x, bottom + h * 0.5f, w, h, 0.0f, false);
+    pw->depth = depth;
+    pw->z = z;
+    pw->tint = SB_POOL_WATER_TINT;
+    skin.scale_v = 12.0f * SB_POOL_TEX_REPEAT / depth;
+    skin.move_u = -wrap_repeat(drift) / w;
+    skin.move_v = -wrap_repeat(drift * 1.7f) * 12.0f / depth;
+    skin.alpha = SB_POOL_WATER_ALPHA;
+    put_block(pw, s->x, top, w, SB_POOL_WATER_SKIN, 0.0f, false);
+    skin.scale_u *= 2.3f;
+    skin.scale_v *= 2.3f;
+    skin.move_u = wrap_repeat(drift * 0.8f) / w;
+    skin.move_v = wrap_repeat(drift * 0.6f) * 12.0f / depth;
+    skin.alpha = SB_POOL_WATER_RIPPLE;
+    pw->depth = depth - 2.0f;
+    put_block(pw, s->x, top + SB_POOL_WATER_SKIN * 0.5f + 0.25f, w - 2.0f, 0.1f, 0.0f, false);
+    pw->skin = NULL;
+    pw->tint = tint;
+    pw->z = z;
+    pw->depth = depth;
+    return true;
+}
+
+static bool put_liquid(PoolWriter* pw, const SbEdShape* s, uint32_t frame) {
+    bool lava = s->behav_kind == SB_BH_LAVA;
+    if (s->solidity != SB_SOLID_DECO || s->kind == 1u || s->kind == 2u || s->kind == 4u || s->rot_deg != 0.0f) return false;
+    if (!lava) return put_water(pw, s, frame);
+    uint32_t room = (uint32_t)((pw->split ? pw->back_end : pw->box_cap - pw->box_used) - pw->box_back) / 2u, cols = (uint32_t)(s->w / SB_POOL_WATER_COL_W);
+    if (cols > SB_POOL_WATER_COLS) cols = SB_POOL_WATER_COLS;
+    if (cols > room) cols = room;
+    if (cols < 1u) cols = 1u;
+    if (room < 1u || s->h < 8.0f) return false;
+    float cw = s->w / (float)cols, len = cw * 4.0f > 170.0f ? cw * 4.0f : 170.0f;
+    float left = s->x - s->w * 0.5f, top = s->y + s->h * 0.5f - SB_POOL_WATER_AMP, bottom = s->y - s->h * 0.5f;
+    float drift = (float)(frame % 72000u) * 0.05f;
+    float z = pw->z, depth = pw->depth;
+    struct SbPoolSkin skin;
+    pw->skin = &skin;
+    /* the body first, so the surface goes over it: a thin sheet at the front, a strip under each strip of surface */
+    for (uint32_t pass = 0; pass < 2u; pass++) {
+        for (uint32_t k = 0; k < cols; k++) {
+            float x0 = left + cw * (float)k, x1 = x0 + cw, xm = (x0 + x1) * 0.5f;
+            float y0 = top + lava_height(x0, len, frame), y1 = top + lava_height(x1, len, frame);
+            if (pass == 0u) {
+                float h = (y0 + y1) * 0.5f - SB_POOL_WATER_SKIN * 0.5f - bottom, cy = bottom + h * 0.5f;
+                skin.scale_u = SB_POOL_TEX_REPEAT / cw;
+                skin.scale_v = SB_POOL_TEX_REPEAT / h;
+                skin.move_u = -wrap_repeat(xm + drift * 0.5f) / cw;
+                skin.move_v = wrap_repeat(cy) / h;
+                skin.alpha = 1.0f;
+                pw->depth = 1.0f;
+                pw->z = z + depth * 0.5f - 1.5f; /* its front just behind the surface's */
+                put_block(pw, xm, cy, cw, h, 0.0f, false);
+            } else {
+                float dx = x1 - x0, dy = y1 - y0, l = sqrtf(dx * dx + dy * dy);
+                skin.scale_u = SB_POOL_TEX_REPEAT / l;
+                skin.scale_v = 12.0f * SB_POOL_TEX_REPEAT / depth;
+                skin.move_u = -wrap_repeat(xm + drift) / l;
+                skin.move_v = -wrap_repeat(drift * 1.7f) * 12.0f / depth;
+                skin.alpha = 1.0f;
+                pw->depth = depth;
+                pw->z = z;
+                put_block(pw, xm, (y0 + y1) * 0.5f, l, SB_POOL_WATER_SKIN, atan2f(dy, dx), false);
+            }
+        }
+    }
+    pw->skin = NULL;
+    pw->z = z;
+    pw->depth = depth;
+    return true;
+}
+
+/* A conveyor: a box whose texture runs with it, laid out over the world. */
+static bool put_conveyor(PoolWriter* pw, const SbEdShape* s, float x, float y, float rot, bool coll, uint32_t frame) {
+    if (s->kind == 1u || s->kind == 2u || s->kind == 4u || !(s->w > 1.0f) || !(s->h > 1.0f)) return false;
+    float v = s->behav_a == 0.0f ? SB_DEFAULT_CONVEYOR_SPEED : s->behav_a;
+    if (!(v >= -SB_MAX_SPEED && v <= SB_MAX_SPEED)) v = 0.0f;
+    struct SbPoolSkin skin = { SB_POOL_TEX_REPEAT / s->w, SB_POOL_TEX_REPEAT / s->h,
+                               -wrap_repeat(-fmodf(v * (float)(frame % 72000u), SB_POOL_TEX_REPEAT)) / s->w, 0.0f, 1.0f };
+    pw->skin = &skin;
+    put_block(pw, x, y, s->w, s->h, rot, coll);
+    pw->skin = NULL;
+    return true;
+}
+
+/* A bending field of ground (Crater Field's, a quicksand pit): n segments between nodes at x, their tops at y, each
+ * reaching down to its bottom, which never moves. gone: segments dug right through (NULL: none), neither drawn nor solid.
+ * Its surface is one unbroken line: outline loops that share their end nodes, solid from above; a field solid from every
+ * side is solid from below too, and gets walls at its own ends. Each loop always holds the same segments and each segment
+ * is always drawn by the same slots, so nothing moves but the ground: a box a segment and a triangle on each sloped one.
+ * dug: per segment, whether it shows bare earth (NULL: never). */
+#define SB_POOL_FIELD_MAX 64u
+static void put_field(PoolWriter* pw, const float* x, const float* y, const float* bottom, uint8_t n, const bool* dug,
+                      const bool* gone, uint32_t earth) {
+    if (n < 1u || n > SB_POOL_FIELD_MAX) return;
+    uint8_t mode = pw->solidity;
+    bool ledges = pw->ledges, under = mode == SB_SOLID_FULL || mode == SB_SOLID_TOPBOTTOM;
+    /* the outline: fewer, longer steps when the loops left cannot hold every node */
+    uint32_t loops = pw->outline_cap > pw->outline_used && pw->ops->set_outline && pw->outline_verts >= 5u &&
+                     pw->outline_verts <= SB_POOL_MAX_OUTLINE_VERTS ? (uint32_t)(pw->outline_cap - pw->outline_used) : 0u;
+    uint32_t m = pw->outline_verts, per = !loops ? 0u : under ? m / 2u - 1u : m - 3u;
+    if (mode != SB_SOLID_DECO && loops) {
+        uint32_t stride = (n + loops * per - 1u) / (loops * per);
+        for (uint32_t at = 0; at < n;) {
+            float pts[SB_POOL_MAX_OUTLINE_VERTS][2], down[SB_POOL_MAX_OUTLINE_VERTS];
+            uint32_t c = 0, first = at, off = 0, v; /* c edges along the top, off: the edges that are no ground */
+            float low = bottom[at];
+            pts[0][0] = x[at]; pts[0][1] = y[at];
+            down[0] = bottom[at];
+            while (c < per && at < n) {
+                uint32_t to = at + stride < n ? at + stride : n;
+                bool hole = gone != NULL;
+                for (uint32_t j = at; j < to; j++) {
+                    if (bottom[j] < low) low = bottom[j];
+                    if (gone && !gone[j]) hole = false;
+                }
+                if (hole) off |= 1u << c;
+                at = to;
+                c++;
+                pts[c][0] = x[at]; pts[c][1] = y[at];
+                down[c] = bottom[at - 1u];
+            }
+            v = c + 1u;
+            uint32_t back = under ? c + 1u : 2u; /* corners along the bottom, right to left */
+            for (uint32_t k = 1; v + back < m; k++, v++) { /* the corners left over go on the wall at its right */
+                float u = (float)k / (float)(m - back - c);
+                pts[v][0] = x[at];
+                pts[v][1] = y[at] + ((under ? down[c] : low) - y[at]) * u;
+            }
+            if (under) {
+                for (uint32_t k = 0; k <= c; k++, v++) {
+                    pts[v][0] = pts[c - k][0];
+                    pts[v][1] = down[c - k];
+                    if (k < c && ((off >> (c - 1u - k)) & 1u)) off |= 1u << v;
+                }
+            } else {
+                pts[v][0] = x[at]; pts[v++][1] = low;
+                pts[v][0] = x[first]; pts[v++][1] = low;
+            }
+            pw->solidity = mode == SB_SOLID_FULL ? (uint8_t)SB_SOLID_TOPBOTTOM : mode;
+            /* its ledges: the far ends of the field's first and last top edges, no others */
+            uint32_t edge = !ledges ? 0u : (first == 0u ? 1u : 0u) | (at >= n ? 1u << (c - 1u) : 0u);
+            pw->ledges = edge != 0u;
+            uint8_t slot = pw->outline_used;
+            put_outline_loop(pw, pts, (uint8_t)v);
+            if (pw->ops->set_outline_edges) pw->ops->set_outline_edges(pw->ctx, slot, off, edge);
+        }
+        pw->solidity = mode;
+        pw->ledges = false;
+        for (uint32_t k = 0; mode == SB_SOLID_FULL && k < 2u; k++) { /* its walls: an unseen box under each end */
+            uint32_t i = k ? n - 1u : 0u;
+            float w = x[i + 1] - x[i], h = (y[i] < y[i + 1] ? y[i] : y[i + 1]) - 0.5f - bottom[i];
+            pw->mode = (gone && gone[i]) || h < 0.5f ? SB_POOL_RESERVE : SB_POOL_SOLID_ONLY;
+            put_block(pw, (x[i] + x[i + 1]) * 0.5f, bottom[i] + h * 0.5f, w, h, 0.0f, true);
+            pw->mode = SB_POOL_DRAW;
+        }
+    } else if (mode != SB_SOLID_DECO) { /* no loops: a bar a segment, its top on the surface */
+        for (uint32_t k = 0; k < n; k++) {
+            float dx = x[k + 1] - x[k], dy = y[k + 1] - y[k], l = sqrtf(dx * dx + dy * dy);
+            float t = SB_POOL_SOLID_EDGE;
+            if (l < 0.01f) continue;
+            if (gone && gone[k]) pw->mode = SB_POOL_RESERVE;
+            put_block(pw, (x[k] + x[k + 1]) * 0.5f + dy / l * t * 0.5f, (y[k] + y[k + 1]) * 0.5f - dx / l * t * 0.5f, l, t,
+                      atan2f(dy, dx), true);
+            pw->mode = SB_POOL_DRAW;
+        }
+    }
+    pw->ledges = false;
+    pw->solidity = (uint8_t)SB_SOLID_DECO;
+    uint32_t tint = pw->tint;
+    float z = pw->z;
+    for (uint32_t k = 0; k < n; k++) {
+        float lo = y[k] < y[k + 1] ? y[k] : y[k + 1];
+        /* a hair wider and higher than its segment, so no sky shows through where two meet, and every other one a hair
+         * nearer, so that their faces do not share a plane */
+        float w = x[k + 1] - x[k] + 0.08f, h = lo - bottom[k] + 0.04f, cx = (x[k] + x[k + 1]) * 0.5f, cy = bottom[k] + h * 0.5f;
+        bool here = !(gone && gone[k]);
+        pw->tint = dug && dug[k] ? earth : tint;
+        pw->z = z + (k & 1u ? 0.04f : 0.0f);
+        if (here && w > 0.01f && h > 0.05f && boxes_left(pw, false)) {
+            struct SbPoolSkin skin = { SB_POOL_TEX_REPEAT / w, SB_POOL_TEX_REPEAT / h, -wrap_repeat(cx) / w,
+                                       wrap_repeat(cy) / h, 1.0f };
+            pw->skin = &skin;
+            put_block(pw, cx, cy, w, h, 0.0f, false);
+            pw->skin = NULL;
+        } else if (pw->split && boxes_left(pw, false)) {
+            park_slot(pw, (uint16_t)(pw->box_cap - ++pw->box_back));
+        }
+        uint32_t hi = y[k] > y[k + 1] ? k : k + 1u, lw = hi == k ? k + 1u : k;
+        uint16_t tri = pw->tri_used;
+        pw->z = z + (k & 1u ? 0.12f : 0.08f);
+        if (here) put_right_tri(pw, x[hi], lo, x[lw] - x[hi], 0.0f, 0.0f, y[hi] - lo);
+        if (pw->split && pw->tri_used == tri && tri < pw->tri_end) {
+            pw->ops->set_tri_transform(pw->ctx, tri, 0.0f, -9500.0f, 1.0f, 1.0f, 0.0f, false);
+            pw->tri_used++;
+        }
+    }
+    pw->z = z;
+    pw->tint = tint;
+    pw->solidity = mode;
+    pw->ledges = ledges;
+}
+
+/* Whether shape i is part of a field of ground the engine has (a crater's or a pit's), and how many segments it draws:
+ * the first of a field's shapes draws all of it. */
+static bool ground_segments(const SbEditor* ed, uint16_t i, const SbPoolLive* live, uint16_t* segs) {
+    const SbEdShape* s = &ed->doc.shapes[i];
+    bool crater = s->behav_kind == SB_BH_CRATER && !(s->behav_cw & SB_CRATER_FLAG_SWITCH);
+    *segs = 0;
+    if (!crater && s->behav_kind != SB_BH_SAND) return false;
+    int pit = crater ? 0 : (int)(s->behav_a + 0.5f);
+    if (crater ? (!live->ground || !live->ground->n || live->ground->n > SB_CRATER_MAX_SEGS)
+               : (!live->sands || pit < 0 || pit >= (int)SB_MAX_SANDS || !live->sands[pit].n ||
+                  live->sands[pit].n > SB_SAND_MAX_SEGS)) return false;
+    for (uint16_t j = 0; j < i; j++) {
+        const SbEdShape* o = &ed->doc.shapes[j];
+        if (crater ? o->behav_kind == SB_BH_CRATER && !(o->behav_cw & SB_CRATER_FLAG_SWITCH)
+                   : o->behav_kind == SB_BH_SAND && (int)(o->behav_a + 0.5f) == pit) return true;
+    }
+    *segs = crater ? live->ground->n : live->sands[pit].n;
+    return true;
+}
+
+/* Draws the field shape i is part of, once. False: no field to draw, so it is drawn as it is. */
+static bool put_ground(PoolWriter* pw, const SbEditor* ed, uint16_t i, const SbPoolLive* live) {
+    const SbEdShape* s = &ed->doc.shapes[i];
+    uint16_t segs;
+    if (!ground_segments(ed, i, live, &segs)) return false;
+    if (!segs) return true;
+    bool crater = s->behav_kind == SB_BH_CRATER;
+    int pit = crater ? 0 : (int)(s->behav_a + 0.5f);
+    pw->z = s->z;
+    pw->depth = s->depth > 0.0f ? s->depth : SB_ED_DEFAULT_DEPTH;
+    pw->texture = (uint8_t)(s->texture % 16u);
+    pw->solidity = s->solidity < SB_SOLIDITY_COUNT ? s->solidity : (uint8_t)SB_SOLID_FULL;
+    pw->ledges = s->solidity != SB_SOLID_DECO && (s->flags & SB_SHAPE_LEDGES) != 0u;
+    float y[SB_POOL_FIELD_MAX + 1u], bottom[SB_POOL_FIELD_MAX];
+    if (crater) {
+        const SbCraterState* c = live->ground;
+        bool dug[SB_POOL_FIELD_MAX], gone[SB_POOL_FIELD_MAX];
+        for (uint32_t k = 0; k <= c->n; k++) y[k] = c->ry[k] - c->d[k];
+        for (uint32_t k = 0; k < c->n; k++) dug[k] = c->d[k] + c->d[k + 1] > 2.0f * SB_CRATER_DUG_LEVEL;
+        for (uint32_t k = 0; k < c->n; k++) gone[k] = sb_crater_hole(c, k);
+        put_field(pw, c->rx, y, c->bottom, c->n, dug, gone, SB_CRATER_EARTH_TINT);
+    } else {
+        const SbSandState* q = &live->sands[pit];
+        for (uint32_t k = 0; k <= q->n; k++) y[k] = q->ry[k] + s->h * 0.5f - q->d[k];
+        for (uint32_t k = 0; k < q->n; k++) bottom[k] = (q->ry[k] + q->ry[k + 1]) * 0.5f - s->h * 0.5f;
+        put_field(pw, q->rx, y, bottom, q->n, NULL, NULL, 0u);
+    }
+    return true;
+}
+
+/* A bridge plank's floor: a box whose top runs from right above one of its nodes to right above the other, so that
+ * neighbours' tops always meet, however they are turned, and the outer ones meet the cliffs. What is seen of the plank
+ * turns about its middle, and opens and closes gaps at its corners. */
+static void put_plank_floor(PoolWriter* pw, const SbEdShape* s, float x, float y, float rot) {
+    pw->solidity = s->solidity < SB_SOLIDITY_COUNT ? s->solidity : (uint8_t)SB_SOLID_FULL;
+    pw->ledges = (s->flags & SB_SHAPE_LEDGES) != 0u;
+    float hh = s->h * 0.5f;
+    put_block(pw, x + sinf(rot) * hh, y + hh - cosf(rot) * hh, s->w, s->h, rot, true);
 }
 
 /* ghost: drawn like a decoration (filled, no collision), as a falling worn crumble. */
@@ -538,6 +897,8 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
     float local[SB_ED_MAX_POLY_PTS][2];
     uint8_t n = 0;
     pw->texture = (uint8_t)(s->texture % 16u);
+    if ((s->behav_kind == SB_BH_WATER || s->behav_kind == SB_BH_LAVA) && put_liquid(pw, s, live ? frame : 0u)) return;
+    if (s->behav_kind == SB_BH_CONVEYOR && put_conveyor(pw, s, sx, sy, rot, coll, live ? frame : 0u)) return;
     if (s->kind == 4u && s->poly_count >= 3u) {
         n = s->poly_count > SB_ED_MAX_POLY_PTS ? (uint8_t)SB_ED_MAX_POLY_PTS : s->poly_count;
         for (uint8_t i = 0; i < n; i++) { local[i][0] = s->poly_pts[i][0]; local[i][1] = s->poly_pts[i][1]; }
@@ -557,7 +918,7 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
             local[i][1] = s->h * 0.5f * sinf(a);
         }
         n = 16;
-    } else if (solid || pw->tri_cap == 0u) {
+    } else if (solid || pw->tri_cap == 0u || (pw->split && ghost && boxes_left(pw, false))) {
         put_block(pw, sx, sy, s->w, s->h, rot, coll);
         if (coll && pw->solidity == SB_SOLID_BELOW && pw->ledges) {
             float hw = s->w * 0.5f, hh = s->h * 0.5f;
@@ -590,6 +951,79 @@ static void put_shape(PoolWriter* pw, const SbEdShape* s, bool live, uint32_t fr
     if (coll && pw->solidity == SB_SOLID_BELOW && pw->ledges) put_ledge_stubs(pw, world, n);
 }
 
+/* The shape is written: what it left of its drawn-only slots is parked, and the next one's start after them. */
+static void end_shape(PoolWriter* pw) {
+    if (!pw->split) return;
+    while (pw->box_back < pw->back_end) park_slot(pw, (uint16_t)(pw->box_cap - ++pw->box_back));
+    for (; pw->tri_used < pw->tri_end; pw->tri_used++)
+        if (pw->ops->set_tri_transform) pw->ops->set_tri_transform(pw->ctx, pw->tri_used, 0.0f, -9500.0f, 1.0f, 1.0f, 0.0f, false);
+}
+
+/* The gravity orb's state, so it can be read at a glance: a ring of ticks round it and a number on it. Ready: a green
+ * ring that empties as it is hit, and the damage it still takes. Resting: a red ring that fills, and the seconds left.
+ * While the match is drawn upside down so is this, to be read the right way up. */
+static void put_gauge(PoolWriter* pw, const SbEdShape* s, uint16_t value) {
+    bool rest = (value & SB_COUNTER_AMBER) != 0u;
+    float up = (value & SB_COUNTER_FLIP) ? -1.0f : 1.0f, full = rest ? SB_ORB_COOLDOWN / 60.0f : SB_ORB_CHARGE;
+    float part = (float)(value & SB_COUNTER_VALUE) / full, r = (s->w > s->h ? s->w : s->h) * 0.5f + SB_POOL_GAUGE_GAP;
+    if (rest) part = 1.0f - part;
+    uint32_t lit = (uint32_t)(part * (float)SB_POOL_GAUGE_TICKS + 0.999f);
+    float depth = s->depth > 0.0f ? s->depth : SB_ED_DEFAULT_DEPTH;
+    pw->texture = (uint8_t)SB_POOL_COUNTER_TEXTURE;
+    pw->ledges = false;
+    pw->solidity = (uint8_t)SB_SOLID_DECO;
+    float z = pw->z; /* the orb's */
+    pw->depth = 4.0f;
+    for (uint32_t k = 0; k < SB_POOL_GAUGE_TICKS; k++) { /* clockwise from the top */
+        float a = 6.2831853f * ((float)k + 0.5f) / (float)SB_POOL_GAUGE_TICKS, sn = sinf(a), c = cosf(a) * up;
+        pw->tint = k < lit ? (rest ? SB_POOL_GAUGE_REST : SB_POOL_GAUGE_READY) : SB_POOL_GAUGE_OFF;
+        put_block(pw, s->x + sn * r, s->y + c * r, r * 0.4f, 2.0f, atan2f(-sn, c), false);
+    }
+    pw->z = z + depth * 0.5f + 1.0f; /* the number, in front of the orb */
+    pw->depth = 1.0f;
+    pw->tint = rest ? SB_POOL_COUNTER_AMBER : SB_POOL_GAUGE_NUMBER;
+    put_digits(pw, s->x, s->y, value, up);
+    pw->tint = 0u;
+}
+
+/* What a fighter throws up going into or out of water (SbSplash): drops that fly apart and fall back, and a ring of foam
+ * that spreads on the surface. */
+static void put_splashes(PoolWriter* pw, const SbEdShape* s, uint16_t shape, const SbSplash* list) {
+    float top = s->y + s->h * 0.5f - SB_POOL_WATER_AMP;
+    pw->texture = (uint8_t)SB_POOL_COUNTER_TEXTURE;
+    pw->ledges = false;
+    pw->solidity = (uint8_t)SB_SOLID_DECO;
+    for (uint32_t i = 0; i < SB_SPLASHES; i++) {
+        const SbSplash* sp = &list[i];
+        uint16_t end = (uint16_t)(pw->box_back + SB_POOL_SPLASH_BOXES); /* each splash has its own slots too */
+        bool on = sp->age && sp->age <= SB_SPLASH_FRAMES && sp->shape == shape;
+        float t = (float)sp->age, u = t / (float)SB_SPLASH_FRAMES, size = sp->size;
+        for (uint32_t k = 0; k + 1u < SB_POOL_SPLASH_BOXES && pw->box_back < pw->back_end; k++) {
+            /* each drop's speed aside and up, its size and its place in depth */
+            static const float drop[SB_POOL_SPLASH_BOXES - 1u][4] = {
+                { -0.12f, 1.95f, 2.6f, 2.0f }, { 0.24f, 1.7f, 3.2f, -3.0f }, { -0.42f, 1.45f, 2.9f, 5.0f }, { 0.52f, 1.6f, 2.1f, 4.0f },
+                { -0.7f, 1.2f, 2.2f, -4.0f }, { 0.8f, 1.05f, 2.7f, 1.0f }, { -0.3f, 1.0f, 3.4f, -1.0f }, { 0.05f, 1.35f, 3.6f, 0.0f } };
+            const float* p = drop[k];
+            float dx = p[0] * t * size, dy = (p[1] * t - 0.055f * t * t) * size, d = p[2] * size * (1.0f - 0.6f * u);
+            pw->tint = SB_POOL_SPLASH_TINT;
+            pw->z = p[3];
+            pw->depth = d;
+            if (on && dy > -d) put_block(pw, sp->x + dx, top + dy, d, d, p[0] * t * 0.3f, false);
+            else park_slot(pw, (uint16_t)(pw->box_cap - ++pw->box_back));
+        }
+        if (on && pw->box_back < pw->back_end) {
+            struct SbPoolSkin foam = { 1.0f, 1.0f, 0.0f, 0.0f, 0.75f * (1.0f - u) };
+            pw->skin = &foam;
+            pw->z = 0.0f;
+            pw->depth = (10.0f + 1.1f * t) * size;
+            put_block(pw, sp->x, top + SB_POOL_WATER_SKIN * 0.5f + 0.4f, (10.0f + 1.1f * t) * size, 0.6f, 0.0f, false);
+            pw->skin = NULL;
+        }
+        while (pw->box_back < end && pw->box_back < pw->back_end) park_slot(pw, (uint16_t)(pw->box_cap - ++pw->box_back));
+    }
+    pw->tint = 0u;
+}
+
 uint16_t sb_live_pool_sync2(const SbEditor* ed, uint16_t box_capacity, uint16_t tri_capacity,
                             const SbLivePoolOps* ops, void* ctx, uint16_t* tris_used) {
     return sb_live_pool_sync_live(ed, box_capacity, tri_capacity, ops, ctx, tris_used, NULL);
@@ -608,7 +1042,9 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
     if (!ed || !ops) return 0u;
     PoolWriter pw = { ops, ctx, box_capacity, 0u, ops->set_tri_transform ? tri_capacity : 0u, 0u,
                       (uint8_t)SB_POOL_EDIT_TEXTURE, SB_POOL_NO_OWNER, 0.0f, SB_POOL_DRAFT_DEPTH,
-                      live ? live->outlines : 0u, 0u, live ? live->outline_verts : 0u, false, (uint8_t)SB_SOLID_FULL, 0u };
+                      live ? live->outlines : 0u, 0u, live ? live->outline_verts : 0u, false, (uint8_t)SB_SOLID_FULL, 0u, NULL,
+                      false, 0u, 0u, 0u, (uint8_t)SB_POOL_DRAW };
+    pw.tri_end = pw.tri_cap;
     if (ed->active) {
         for (uint8_t p = 0; p < SB_ED_MAX_PLAYERS; p++) {
             const SbPlayerState* pl = &ed->players[p];
@@ -617,19 +1053,61 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         }
     }
     bool playing = !ed->active;
+    pw.split = playing && live;
     for (uint16_t i = 0; i < ed->doc.shape_count && i < SB_ED_MAX_SHAPES; i++) {
         /* In playtest, a crumbled or broken shape is gone (its slots stay hidden, and with them its collision)
          * and a crumbling one shakes or falls by its offset. */
-        if (playing && live && (live->hidden >> i) & 1u) continue;
         /* A baked shape left as baked is drawn (and collides) as baked: the pool only draws it once changed. */
         if (sb_editor_shape_pristine(ed, i)) continue;
+        const SbEdShape* at = &ed->doc.shapes[i];
+        if (pw.split) {
+            uint16_t segs = 0;
+            bool field = ground_segments(ed, i, live, &segs);
+            uint32_t nb, nt;
+            drawn_need(at, live, field, segs, &nb, &nt);
+            uint32_t room = (uint32_t)(pw.box_cap - pw.box_used - pw.box_back);
+            if (nb > room) {
+                nb = room;
+                if (at->solidity != SB_SOLID_DECO) nt += 2u; /* no box left to draw it falling: triangles */
+            }
+            pw.back_end = (uint16_t)(pw.box_back + nb);
+            pw.tri_end = nt < (uint32_t)(pw.tri_cap - pw.tri_used) ? (uint16_t)(pw.tri_used + nt) : pw.tri_cap;
+            pw.owner = i;
+        }
+        bool gone = playing && live && ((live->hidden >> i) & 1u), ghost = playing && live && ((live->ghost >> i) & 1u);
+        if (gone || ghost) { /* its slots stay its own until it is back */
+            pw.mode = SB_POOL_RESERVE;
+            put_shape(&pw, &ed->doc.shapes[i], true, live->frame, 0.0f, 0.0f, 0.0f, false);
+            pw.mode = SB_POOL_DRAW;
+            if (gone) { end_shape(&pw); continue; }
+        }
         float ox = (playing && live) ? live->offset[i][0] : 0.0f, oy = (playing && live) ? live->offset[i][1] : 0.0f;
         pw.owner = i;
         pw.tint = (playing && live && (live->tint[i] >> 24) == 1u) ? live->tint[i] : 0u;
+        if (playing && live && put_ground(&pw, ed, i, live)) { end_shape(&pw); continue; }
         const SbEdShape* sh = &ed->doc.shapes[i];
         SbEdShape scaled;
         float k = (playing && live) ? live->scale_x[i] : 0.0f;
-        if (k == k && k > 0.0f && k != 1.0f) { /* narrowed or stretched about its centre */
+        bool narrowed = k == k && k > 0.0f && k != 1.0f;
+        if (playing && live && !ghost && sh->behav_kind == SB_BH_CRUMBLE && (narrowed || pw.tint || ox != 0.0f || oy != 0.0f)) {
+            /* A crumble shakes and unfolds to look at only: until it falls its floor is whole and where it was. */
+            pw.mode = SB_POOL_SOLID_ONLY;
+            put_shape(&pw, sh, true, live->frame, 0.0f, 0.0f, 0.0f, false);
+            pw.mode = SB_POOL_DRAW;
+            ghost = true;
+        }
+        if (playing && live && !ghost && sh->behav_kind == SB_BH_BRIDGE && sh->solidity != SB_SOLID_DECO &&
+            sh->kind != 1u && sh->kind != 2u && sh->kind != 4u && boxes_left(&pw, false)) {
+            float sx = sh->x + ox, sy = sh->y + oy, rot = sh->rot_deg * SB_POOL_DEG2RAD;
+            animate(sh, live->frame, live->angle[i], &sx, &sy, &rot);
+            scaled = *sh;
+            if (narrowed) scaled.w *= k < 0.01f ? 0.01f : k > 4.0f ? 4.0f : k;
+            pw.mode = SB_POOL_SOLID_ONLY;
+            put_plank_floor(&pw, &scaled, sx, sy, rot);
+            pw.mode = SB_POOL_DRAW;
+            ghost = true;
+        }
+        if (narrowed) { /* narrowed or stretched about its centre */
             if (k < 0.01f) k = 0.01f;
             if (k > 4.0f) k = 4.0f;
             scaled = *sh;
@@ -637,9 +1115,20 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
             for (uint8_t p = 0; p < SB_ED_MAX_POLY_PTS; p++) scaled.poly_pts[p][0] *= k;
             sh = &scaled;
         }
+        if (playing && live && sh->behav_kind == SB_BH_TOPPLE && sh->solidity == SB_SOLID_FULL &&
+            fabsf(live->angle[i]) > 1.5f) { /* a tower lying down is a bridge: jump up through it, stand on it */
+            if (sh != &scaled) scaled = *sh;
+            scaled.solidity = (uint8_t)SB_SOLID_ABOVE;
+            sh = &scaled;
+        }
         put_shape(&pw, sh, playing, live ? live->frame : 0u, (playing && live) ? live->angle[i] : 0.0f,
-                  ox, oy, playing && live && ((live->ghost >> i) & 1u));
+                  ox, oy, ghost);
+        if (playing && live && at->behav_kind == SB_BH_ORB && live->counter[i]) put_gauge(&pw, at, live->counter[i]);
+        if (playing && live && at->behav_kind == SB_BH_WATER && live->splash) put_splashes(&pw, at, i, live->splash);
+        end_shape(&pw);
     }
+    pw.back_end = pw.box_back;
+    pw.tri_end = pw.tri_cap;
     if (playing && live) {
         /* Worn crumbles' countdowns, under each shape where it rests, in front, after every shape. */
         pw.owner = SB_POOL_NO_OWNER;
@@ -649,7 +1138,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         pw.tint = SB_POOL_COUNTER_TINT;
         pw.depth = 1.0f;
         for (uint16_t i = 0; i < ed->doc.shape_count && i < SB_ED_MAX_SHAPES; i++) {
-            if (!live->counter[i] || ((live->hidden >> i) & 1u)) continue;
+            if (!live->counter[i] || ((live->hidden >> i) & 1u) || ed->doc.shapes[i].behav_kind == SB_BH_ORB) continue;
             const SbEdShape* sh = &ed->doc.shapes[i];
             pw.z = sh->z + (sh->depth > 0.0f ? sh->depth : SB_ED_DEFAULT_DEPTH) * 0.5f + 2.0f;
             put_counter(&pw, sh->x, sh->y - sh->h * 0.5f - SB_POOL_COUNTER_GAP, live->counter[i]);
@@ -672,13 +1161,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
             put_fill(&pw, d, 4);
         }
     }
-    for (uint16_t i = pw.box_used; i < box_capacity; i++) {
-        if (ops->set_slot_transform) ops->set_slot_transform(ctx, i, 0.0f, -9500.0f, 1.0f, 1.0f, 0.0f, false);
-        if (ops->set_slot_coll_enabled) ops->set_slot_coll_enabled(ctx, i, false);
-        if (ops->set_slot_owner) ops->set_slot_owner(ctx, i, SB_POOL_NO_OWNER);
-        if (ops->set_ledges) ops->set_ledges(ctx, false, i, false);
-        if (ops->set_one_way) ops->set_one_way(ctx, false, i, (uint8_t)SB_SOLID_FULL);
-    }
+    for (uint16_t i = pw.box_used; i + pw.box_back < box_capacity; i++) park_slot(&pw, i);
     if (ops->set_tri_transform) {
         for (uint16_t i = pw.tri_used; i < pw.tri_cap; i++) {
             ops->set_tri_transform(ctx, i, 0.0f, -9500.0f, 1.0f, 1.0f, 0.0f, false);
@@ -698,7 +1181,7 @@ uint16_t sb_live_pool_sync_live(const SbEditor* ed, uint16_t box_capacity, uint1
         }
     }
     if (tris_used) *tris_used = pw.tri_used;
-    return pw.box_used;
+    return (uint16_t)(pw.box_used + pw.box_back);
 }
 
 uint16_t sb_live_pool_sync(const SbEditor* ed, uint16_t pool_capacity,

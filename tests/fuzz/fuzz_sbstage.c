@@ -127,7 +127,8 @@ static void hop_scale(void* c, uint16_t j, float sx) {
 }
 static void hop_counter(void* c, uint16_t j, uint16_t v) {
     (void)c;
-    if ((v & SB_COUNTER_VALUE) > 99u || (v & ~(SB_COUNTER_VALUE | SB_COUNTER_WHOLE | SB_COUNTER_WHITE | SB_COUNTER_AMBER))) {
+    if ((v & SB_COUNTER_VALUE) > 99u || (v & ~(SB_COUNTER_VALUE | SB_COUNTER_WHOLE | SB_COUNTER_WHITE | SB_COUNTER_AMBER |
+                                                     SB_COUNTER_FLIP))) {
         fprintf(stderr, "counter %u\n", v);
         abort();
     }
@@ -145,8 +146,10 @@ static void hop_command(void* c, void* f, const SbFighterCommand* cmd) {
     need_finite("command", 10, v);
     for (int i = 0; i < 4; i++)
         if (fabsf(cmd->turn[i]) > 1.001f) { fprintf(stderr, "turn %f\n", cmd->turn[i]); abort(); }
-    if (!f || cmd->flags > 0xFFFu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
-        fabsf(cmd->vy) > 50.0f || cmd->scale < 0.0f || cmd->scale > 1.0f) {
+    bool lean = (cmd->flags & SB_FC_LEAN) != 0u; /* scale is then an angle */
+    if (!f || cmd->flags > 0x1FFFu || fabsf(cmd->dx) > 1000.0f || fabsf(cmd->dy) > 1000.0f || fabsf(cmd->vx) > 50.0f ||
+        fabsf(cmd->vy) > 50.0f || cmd->scale < (lean ? -1.6f : 0.0f) ||
+        cmd->scale > (lean ? 1.6f : 1.0f)) {
         fprintf(stderr, "command %x %f %f %f %f %f\n", cmd->flags, cmd->dx, cmd->dy, cmd->vx, cmd->vy, cmd->scale);
         abort();
     }
@@ -166,8 +169,19 @@ static const SbHostOps k_host = { .apply_conveyor = hop_conveyor, .set_joint_hid
                                   .set_camera = hop_camera, .command_fighter = hop_command,
                                   .spawn_drop = hop_drop, .set_view_flip = hop_view };
 
+static void op_skin(void* c, uint16_t i, const struct SbPoolSkin* sk) {
+    (void)c; (void)i;
+    if (!sk) return;
+    float v[5] = { sk->scale_u, sk->scale_v, sk->move_u, sk->move_v, sk->alpha };
+    need_finite("skin", 5, v);
+}
+
+static void op_edges(void* c, uint8_t i, uint32_t off, uint32_t ledges) {
+    (void)c;
+    if (i >= 6u || ((off | ledges) >> 16 && ledges != 0xFFFFFFFFu)) { fprintf(stderr, "outline edges %u %x %x\n", i, off, ledges); abort(); }
+}
 static const SbLivePoolOps k_ops = { op_slot, op_coll, op_cursor, op_tri, op_tex, op_owner, op_depth,
-                                     op_outline, op_ledges, op_oneway, op_tint };
+                                     op_outline, op_ledges, op_oneway, op_tint, op_skin, op_edges };
 
 /* ---- a stored zip, as the game's export writes it ---- */
 
@@ -271,6 +285,12 @@ static const char k_rich[] =
     "   \"behaviour\": {\"type\": \"bumper\", \"up\": true}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"deco\", \"texture\": \"white\", \"x\": 30, \"y\": 38, \"w\": 14, \"h\": 14,\n"
     "   \"behaviour\": {\"type\": \"orb\"}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"deco\", \"texture\": \"lava\", \"x\": 0, \"y\": -90, \"w\": 300, \"h\": 40,\n"
+    "   \"behaviour\": {\"type\": \"lava\"}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"deco\", \"texture\": \"water\", \"x\": 0, \"y\": -80, \"w\": 300, \"h\": 40,\n"
+    "   \"behaviour\": {\"type\": \"water\"}},\n"
+    "  {\"kind\": \"box\", \"solidity\": \"deco\", \"texture\": \"metal\", \"x\": 60, \"y\": 0, \"w\": 4, \"h\": 30,\n"
+    "   \"behaviour\": {\"type\": \"ram\", \"dir\": \"left\"}},\n"
     "  {\"kind\": \"slab\", \"solidity\": \"platform\", \"texture\": \"wood\", \"x\": -30, \"y\": 60, \"w\": 30, \"h\": 4,\n"
     "   \"behaviour\": {\"type\": \"swing\", \"angle\": 30, \"length\": 50, \"period\": 200}},\n"
     "  {\"kind\": \"circle\", \"solidity\": \"solid\", \"texture\": \"metal\", \"x\": 30, \"y\": 38, \"w\": 20.4, \"h\": 20.4,\n"
@@ -472,6 +492,11 @@ int main(int argc, char** argv) {
                             hit.wdsk);
                     abort();
                 }
+                if (sb_hazard_contact(&st, (uint8_t)(f % 12), false, f & 1 ? 1.0f : -1.0f, &cap, 1, &hit) &&
+                    (hit.damage < 0 || hit.damage > 100 || hit.angle < 0 || hit.angle >= 361 || hit.kbg < 0 || hit.kbg > 200)) {
+                    fprintf(stderr, "iteration %ld: hazard hit %d %d %d\n", i, hit.damage, hit.angle, hit.kbg);
+                    abort();
+                }
                 if (sb_seesaw_launch(&st, (uint8_t)(f % 13), &hit) &&
                     (hit.angle != 90 || hit.wdsk < 0 || hit.wdsk > 255 || hit.damage != 1)) {
                     fprintf(stderr, "iteration %ld: seesaw launch %d %d %d\n", i, hit.damage, hit.angle, hit.wdsk);
@@ -479,6 +504,9 @@ int main(int argc, char** argv) {
                 }
             }
             s_live = NULL;
+            live.ground = &st.crater;
+            live.sands = st.sands;
+            live.splash = st.splash;
         }
         static const uint32_t k_frames[] = { 0u, 1u, 120u, 359u, 100000u, 0xFFFFFFF0u };
         for (size_t f = 0; f < sizeof(k_frames) / sizeof(k_frames[0]); f++) {
