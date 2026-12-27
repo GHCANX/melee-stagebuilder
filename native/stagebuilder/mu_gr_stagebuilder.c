@@ -114,6 +114,7 @@ typedef struct SbRuntimeCtx {
     uint16_t     outline_owner[SB_POOL_MAX_OUTLINES]; /* shape index of each outline loop */
     uint8_t      slot_solidity[SB_POOL_MAX_SLOTS];       /* SbSolidity of each box slot's lines (one-way or not) */
     uint8_t      outline_solidity[SB_POOL_MAX_OUTLINES]; /* and of each outline loop's */
+    uint32_t     outline_off[SB_POOL_MAX_OUTLINES];      /* its edges that are no ground (pool_set_outline_edges) */
     SbPoolLive   live;             /* crumbled / broken shapes and crumble offsets in playtest */
     HSD_ImageDesc* palette[SB_TEXTURES]; /* the bank textures, from the palette joint (NULL: older bake) */
     CmSubject*   cam_subject;
@@ -1482,6 +1483,55 @@ static void pool_set_ledges(void* ctx, bool outline, uint16_t idx, bool ledges) 
     }
 }
 
+/* An outline's edge i runs from its corner i, so a line's edge is its first corner's place in the loop. */
+static void pool_set_outline_edges(void* ctx, uint8_t idx, uint32_t off, uint32_t ledges) {
+    SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
+    if (rc->pool_group_base == SB_NO_INDEX || idx >= rc->live.outlines || idx >= SB_POOL_MAX_OUTLINES) return;
+    rc->outline_off[idx] = off;
+    CollJoint* joints = mpGetGroundCollJoint();
+    CollLine* lines = mpGetGroundCollLine();
+    uint16_t g = (uint16_t)(rc->pool_group_base + rc->box_slots + idx);
+    if (!joints || !lines || !joints[g].inner) return;
+    MapJoint* mj = joints[g].inner;
+    for (int r = 0; r < MapLineGroup_Count; r++) {
+        for (int k = 0; k < mj->ranges[r].count; k++) {
+            MapLine* ml = lines[mj->ranges[r].start + k].x0;
+            uint32_t e = ml ? (uint32_t)(ml->v0_idx - mj->vtx_start) : 32u;
+            if (e < 32u && !((ledges >> e) & 1u)) ml->lo_flags = (u16)(ml->lo_flags & ~LINE_FLAG_LEDGE);
+        }
+    }
+}
+
+/* Takes the edges of an outline that are no ground out of its ring: the game walks from a line to the one linked after it
+ * whether that one is on or off, so without this a fighter would walk on over a hole. Redone every frame from the loop
+ * alone, so nothing has to be put back. Whoever stands on such an edge falls. */
+static void sb_break_ring(SbRuntimeCtx* rc, uint16_t idx, MapJoint* mj, CollLine* lines) {
+    int16_t at[SB_POOL_MAX_OUTLINE_VERTS];
+    uint32_t n = (uint32_t)mj->vtx_count, off = rc->outline_off[idx];
+    if (s_play_legacy || n < 3u || n > SB_POOL_MAX_OUTLINE_VERTS) return;
+    for (uint32_t e = 0; e < n; e++) at[e] = -1;
+    for (int r = 0; r < MapLineGroup_Count; r++) {
+        for (int k = 0; k < mj->ranges[r].count; k++) {
+            int id = mj->ranges[r].start + k;
+            uint32_t e = lines[id].x0 ? (uint32_t)(lines[id].x0->v0_idx - mj->vtx_start) : n;
+            if (e < n) at[e] = (int16_t)id;
+        }
+    }
+    for (uint32_t e = 0; e < n; e++) {
+        if (at[e] < 0) continue;
+        uint32_t next = (e + 1u) % n, prev = (e + n - 1u) % n;
+        bool gone = ((off >> e) & 1u) != 0u;
+        lines[at[e]].x0->next_id0 = gone || ((off >> next) & 1u) ? -1 : at[next];
+        lines[at[e]].x0->prev_id0 = gone || ((off >> prev) & 1u) ? -1 : at[prev];
+        if (!gone) continue;
+        lines[at[e]].flags &= ~(u32)LINE_FLAG_ENABLED;
+        for (HSD_GObj* fg = HSD_GObjPLinkHead[HSD_GOBJ_PLINK_FIGHTER]; fg != NULL; fg = fg->next) {
+            Fighter* fp = GET_FIGHTER(fg);
+            if (fp && fp->ground_or_air == GA_Ground && fp->coll_data.floor.index == at[e]) ftCo_Fall_Enter(fg);
+        }
+    }
+}
+
 static void pool_set_one_way(void* ctx, bool outline, uint16_t idx, uint8_t solidity) {
     SbRuntimeCtx* rc = (SbRuntimeCtx*)ctx;
     if (outline ? idx >= SB_POOL_MAX_OUTLINES : idx >= SB_POOL_MAX_SLOTS) return;
@@ -1527,6 +1577,7 @@ static void sb_apply_one_way(SbRuntimeCtx* rc) {
                 cl->flags = drop ? (cl->flags | LINE_FLAG_PLATFORM) : (cl->flags & ~(u32)LINE_FLAG_PLATFORM);
             }
         }
+        if (outline) sb_break_ring(rc, idx, mj, lines);
     }
 }
 
@@ -1682,6 +1733,7 @@ static const SbLivePoolOps k_pool_ops = {
     .set_one_way           = pool_set_one_way,
     .set_slot_tint         = pool_set_slot_tint,
     .set_slot_skin         = pool_set_slot_skin,
+    .set_outline_edges     = pool_set_outline_edges,
 };
 
 /* Clears the effects' playtest state, keeping the outline capacity read from the baked file. */
@@ -1730,6 +1782,7 @@ static void sb_pool_sync(SbRuntimeCtx* rc) {
     rc->live.frame = rc->play_frame;
     rc->live.ground = &rc->state.crater;
     rc->live.sands = rc->state.sands;
+    rc->live.splash = rc->state.splash;
     sb_live_pool_sync_live(&rc->editor, rc->box_slots, rc->tri_slots, &k_pool_ops, rc, NULL, &rc->live);
     sb_apply_one_way(rc);
     sb_link_floors(rc);

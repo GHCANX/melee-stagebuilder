@@ -444,6 +444,7 @@ the shape about its own centre by the angle it reached. Each frame:
 
 - every fighter standing on it (its floor is the shape) tips it by weight × distance from the centre
   (`SB_SEESAW_WEIGHT_K`), and one that has just landed kicks it by weight × fall speed × distance;
+- a fighter hanging from the ledge at one of its ends weighs on that end;
 - an attack within reach of the plank pushes it by its strength (as the pendulum's) × the vertical part of its angle
   × distance, once per `SB_SEESAW_ATK_CD` frames per fighter;
 - a spring pulls it toward level, it is damped and its speed limited, and it stops at `tilt` degrees either way
@@ -511,9 +512,9 @@ A pair more than 1000 units apart either way sends nobody (the host moves a figh
 The host does the move through `command_fighter`: a teleport, the new `SB_FC_TURN` (its own speed and knockback times
 a 2×2 matrix) and `SB_FC_REFRESH` (FallSpecial to Fall). A round or polygon portal turns slowly in the live pool;
 its face stays as drawn. `examples/portal_gap.json` is Portal Gap: a metal deck with a soft platform over each half,
-an orange portal in the left pit paired with one over the middle, so a fighter who falls in drops back onto the stage
-with the same speed (and one who flies into the top one comes out of the pit), and a blue portal off each side, mirrored, so a fighter launched out of one side comes out of
-the other still flying outward and can be KO'd off the far side. The portals are octagons, not circles: a round fill
+and a portal in each corner of the map, paired across it: the bottom left one (orange) with the top right one, the
+bottom right one (blue) with the top left one, so a fighter who falls in beside the stage drops back in from above on the
+other side with the same speed. The portals are octagons, not circles: a round fill
 costs 28 triangle slots, an octagon 12.
 
 ### Vine
@@ -552,8 +553,7 @@ the weight of whoever stands on it (about 3 units for a 100-weight fighter), a l
 speed, and it bobs on a 2-unit swell every 4 seconds, from 9 units below where it is drawn to 4 above. A hit that
 touches it changes the spin by its torque about the centre (strength as the pendulum counts it) and pushes it up or
 down, with the hit sound and no hitlag. `examples/log_roll.json` is Log Roll: a 112-wide wooden drum half-sunk in water,
-with a soft platform on each side, in a `water` shape (below). Not ported: Great Bay's splash where fighters cross the
-water line.
+with a soft platform on each side, in a `water` shape (below).
 
 ### Sand
 
@@ -581,9 +581,12 @@ over each side.
 `crater` shapes (`{"type": "crater"}`) are Crater Field's ground (melee-physics-stages
 `tools/physics_stages/crater_field.c`, `CraterField.cs`), run by `gr_stagebuilder.c` (`step_crater`) and drawn by the
 live pool. The stage's crater shapes together are one field, sorted left to right and cut into thin segments (at least 2
-wide, at most 56 over the field), however few and wide the shapes are; the points where segments meet are nodes. Only the
-surface moves: the bottom stays where it was drawn, and 4 units of ground are always left. It is drawn as the quicksand
-is, as one unbroken surface.
+wide, at most 42 over the field), however few and wide the shapes are; the points where segments meet are nodes. Only the
+surface moves: the bottom stays where it was drawn. A segment dug to 4 units of its bottom from end to end is a hole
+(`sb_crater_hole`): not drawn, and no ground from above or below, so there is a gap down to the blast zone. The field is
+one unbroken surface otherwise, held by six outline loops of seven segments each, and every segment always has the same
+loop edge, box and triangle, so nothing is drawn or stood on in two places. The host takes a hole's edges out of their
+loop (`set_outline_edges`), and whoever stands on one falls.
 
 - **Steps.** Jumping off the ground dents it 1.6 deep, and an ordinary landing 1 deep, 10 either way.
 - **Digging.** A downward attack (angle 181 to 359, not the Sakurai angle) whose hitbox reaches within 2 units of the
@@ -604,7 +607,7 @@ is, as one unbroken surface.
   the field refills, and amber as it rises back over 150 frames; then a new set of items is buried away from the old
   spots.
 
-`examples/crater_field.json` is Crater Field: one grass field 320 wide and 48 deep on a stone bed, between the side blast
+`examples/crater_field.json` is Crater Field: one grass field 320 wide and 48 deep over nothing, between the side blast
 zones, with a metal platform over the middle carrying the switch. Put the field last in `shapes`: it takes the box slots
 the others leave. Not ported: the outer walls that followed the end nodes and Hyrule Temple's dynamics wind.
 
@@ -615,9 +618,12 @@ hazard callback as the pendulum (`sb_hazard_contact`): 10%, straight up, growth 
 (`{"type": "ram", "dir": "left"` or `"right"}`) hits the same way, 20% at 40°, growth 80, base 60, away to its side: the
 front of a train. Each hits the same fighter again 30 frames later. The numbers are ours, not read from Brinstar's file.
 
-A `water` shape (`{"type": "water"}`) is only drawn. The live pool draws water and lava alike (`put_liquid`): a surface of
-strips riding slow waves and drifting, over a body behind it; water is see-through, so what stands in it shows. They take
-up to 32 box slots each. A `conveyor`'s texture runs the way it carries, at its speed.
+A `water` shape (`{"type": "water"}`) is only drawn. The live pool draws lava (`put_liquid`) as a surface of
+strips riding slow waves and drifting, over a body behind it, up to 32 box slots. Water (`put_water`) is see-through, so
+seams would show: it is one sheet the size of the shape that swells as a whole, with fainter ripples drifting the other
+way over it and one body under it. A fighter going through its surface, either way, throws up drops and a ring of foam
+(`step_water`, `SbSplash`; three at once), as Great Bay's splash where fighters cross the water line; no sound.
+A `conveyor`'s texture runs the way it carries, at its speed.
 
 ### Bumper
 
@@ -635,21 +641,22 @@ frames after a hit (`set_tint`).
 An `orb` shape (`{"type": "orb"}`) is Gravity Flip's switch (melee-physics-stages `tools/physics_stages/gravity_flip.c`,
 `GravityFlip.cs`), run by `gr_stagebuilder.c` (`step_orb`; one orb a stage). Build the stage as two copies facing each
 other across the horizontal line through the orb's centre. A hitbox that sweeps through the orb (from where it was
-last frame) gives its attacker hitlag for half its damage and, unless the orb is resting, charges it by its strength
-(damage + base knockback × 0.10 + growth × 0.05); each fighter's hits count again 20 frames later, and whoever charged
-it last owns it (`set_owner`: their colour on it). At 60 gravity reverses: every fighter that is not dead, reviving, on
+last frame) gives its attacker hitlag for half its damage and, unless the orb is resting, charges it by its damage;
+each fighter's hits count again 20 frames later. At 35 gravity reverses: every fighter that is not dead, reviving, on
 a ledge or in a grab is mirrored across the line (`SB_FC_MIRROR`: its height kept clear of the surface by its ECB plus
 1, its vertical speeds turned round, a standing one put in Fall with its ground speed), and the host draws the match
 upside down from then on (`set_view_flip`, which also mirrors the camera on the change and rumbles it for 30 frames),
-so everyone falls "up" onto the other copy on screen. The orb then rests 600 frames; its counter shows how full it is
-(white, in percent), then the seconds of rest left (amber). The next full charge turns everything back.
+so everyone falls "up" onto the other copy on screen. The orb then rests 600 frames. The next full charge
+turns everything back. The live pool draws its state on it (`put_gauge`): ready, it is bright, with the damage it still
+takes and a green ring that empties as it is hit; resting, it is grey, with the seconds left in amber and a red ring
+that fills. The number is turned over with the match, and the match camera always frames the orb (`set_camera`).
 
 In Melee Unlocked the upside-down view is the CObj flag `0x00100000` on the match camera, set every frame by the host;
 the decomp hook (`stagebuilder-native.patch`) negates that camera's view matrix y row and swaps front and back face
 culling while it draws. `examples/gravity_flip.json` is Gravity Flip: a stone block with a soft platform each side,
 the same hanging upside down above it (its platforms drawn only), and the orb between them. Differences: the flip
-sound is a common one instead of Brinstar Depths' rock sound, the orb shows its charge as a number instead of a ring,
-and the revive platform starts from the stage's respawn point as usual.
+sound is a common one instead of Brinstar Depths' rock sound, and the revive platform
+starts from the stage's respawn point as usual.
 
 ### Rope bridge
 
@@ -672,8 +679,9 @@ turned every frame to follow the two nodes at its ends. A bridge has three modes
 Every value is clamped and the state lives in the match's heap, so rollback restores it. `examples/rope_bridge.json`
 is Rope Bridge: ten wooden planks between two cliffs, with a platform over each cliff and one above the middle, a stone
 anchor post on each cliff edge, and a cloud platform riding Randall's loop in the gap below (a `loop` shape). Each
-plank is stretched between its two nodes (`set_joint_scale`, as the old planks' joint scale) and carries a rope rail
-7.5 above its top with a post at its left end, drawn by the live pool. Not ported: the puff the old stage showed when
+plank is stretched between its two nodes (`set_joint_scale`, as the old planks' joint scale), its floor runs from
+right above one node to right above the other, so the planks' floors and the cliffs always meet (`put_plank_floor`), and
+carries a rope rail 7.5 above its top with a post at its left end, drawn by the live pool. Not ported: the puff the old stage showed when
 a plank snaps (Yoshi's Island 64's own effect); the snap sound plays instead.
 
 ### Loop
@@ -705,7 +713,7 @@ classic crumble. Each fighter standing on it, or hanging on its ledge with its n
 (3 behind, at most 40 below the top), wears it a point a frame. A downward hit on its top (sin(angle) at most -0.5, not
 the Sakurai angle, within the hitbox's radius + 6 of the top) with strength 8 or more (damage + bkb x 0.10 + kbg x
 0.05, as the pendulum) wears it strength x `meteor`, once every 20 frames per fighter. From half wear it cracks
-(sound 0x5A, once), shakes up to 1.2 units and darkens to 45% (the pool's `set_slot_tint`, through the host's
+(sound 0x5A, once), shakes down and back up to 1.2 units and darkens to 45% (the pool's `set_slot_tint`, through the host's
 `set_tint`); at `wear` it falls (sound 0x56): it stops colliding but is still drawn (`set_solid`, `SbPoolLive.ghost`)
 and drops at 0.35 per frame per frame for 50 frames, then it is gone. It comes back `period` frames later (default 240)
 once no fighter is within 6 units of it. The host reads the ledge from the fighter's state (`ftCo_MS_CliffCatch` and

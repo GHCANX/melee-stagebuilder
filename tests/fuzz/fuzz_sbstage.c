@@ -127,7 +127,8 @@ static void hop_scale(void* c, uint16_t j, float sx) {
 }
 static void hop_counter(void* c, uint16_t j, uint16_t v) {
     (void)c;
-    if ((v & SB_COUNTER_VALUE) > 99u || (v & ~(SB_COUNTER_VALUE | SB_COUNTER_WHOLE | SB_COUNTER_WHITE | SB_COUNTER_AMBER))) {
+    if ((v & SB_COUNTER_VALUE) > 99u || (v & ~(SB_COUNTER_VALUE | SB_COUNTER_WHOLE | SB_COUNTER_WHITE | SB_COUNTER_AMBER |
+                                                     SB_COUNTER_FLIP))) {
         fprintf(stderr, "counter %u\n", v);
         abort();
     }
@@ -175,8 +176,12 @@ static void op_skin(void* c, uint16_t i, const struct SbPoolSkin* sk) {
     need_finite("skin", 5, v);
 }
 
+static void op_edges(void* c, uint8_t i, uint32_t off, uint32_t ledges) {
+    (void)c;
+    if (i >= 6u || ((off | ledges) >> 16 && ledges != 0xFFFFFFFFu)) { fprintf(stderr, "outline edges %u %x %x\n", i, off, ledges); abort(); }
+}
 static const SbLivePoolOps k_ops = { op_slot, op_coll, op_cursor, op_tri, op_tex, op_owner, op_depth,
-                                     op_outline, op_ledges, op_oneway, op_tint, op_skin };
+                                     op_outline, op_ledges, op_oneway, op_tint, op_skin, op_edges };
 
 /* ---- a stored zip, as the game's export writes it ---- */
 
@@ -501,6 +506,7 @@ int main(int argc, char** argv) {
             s_live = NULL;
             live.ground = &st.crater;
             live.sands = st.sands;
+            live.splash = st.splash;
         }
         static const uint32_t k_frames[] = { 0u, 1u, 120u, 359u, 100000u, 0xFFFFFFF0u };
         for (size_t f = 0; f < sizeof(k_frames) / sizeof(k_frames[0]); f++) {
