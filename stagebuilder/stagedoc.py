@@ -54,7 +54,7 @@ All values are big-endian (GameCube). Coordinates are Melee world units, y up.
                  +00 type u8      BEHAVIOURS: 0 none, 1 move, 2 spin, 3 crumble, 4 bounce, 5 conveyor,
                                   6 breakable, 7 swing, 8 pendulum, 9 seesaw, 10 bridge, 11 cannon, 12 loop,
                                   13 topple, 14 portal, 15 vine, 16 log, 17 sand,
-                                  18 crater, 19 bumper, 20 orb
+                                  18 crater, 19 bumper, 20 orb, 21 lava, 22 water, 23 ram
                  +01 flags u8     bit0 spin clockwise / topple falls right / portal mirrors /
                                   crater switch / bumper up, bit1 spin eases in /
                                   portal is an exit only
@@ -131,13 +131,17 @@ left to right, drawn level, best "above" slabs: their ends are nodes, the outer 
 sinks it under your weight, slows you and weakens your jumps; stand on it 1.25 s and you are stuck for 2 s (mash jump
 to get out sooner), and knocked down on it you are buried; then you are safe from it for 4 s. Where nobody stands it
 rises back (Quicksand Pit; needs the native module).
-"crater" shapes {"type": "crater"} are the segments of a field of ground (at most 48), left to right, drawn level,
-best solid boxes as deep as they can be dug: downward attacks and hard landings dig craters into it, a segment dug
-through is a hole, and six items buried at random spots pop out when dug down to. A crater shape with "switch": true
+"crater" shapes {"type": "crater"} make one field of ground, best a single wide solid box as deep as it can be dug (it is
+cut into thin segments by itself), last in "shapes": jumps and landings dent its surface, downward attacks and hard
+landings dig craters into it, and six items buried at random spots pop out when dug down to. A crater shape with "switch": true
 is the switch: hit it and the field refills (Crater Field; needs the native module).
 A "bumper" shape {"type": "bumper", "up"} is a pinball bumper, the capsule inscribed in its shape (best a circle): any
 fighter touching it is hit away from it (10%, set knockback 155), or with "up": true straight up (6%, 185) as a plunger
 pad; it flashes, and hits the same fighter again 20 frames later (Smash Pinball; needs the native module).
+A "lava" shape {"type": "lava"} (best a deco box) burns any fighter touching it: 10%, straight up. A "water" shape
+{"type": "water"} is only drawn. In the game both have a moving surface of waves, and water is see-through. A "ram"
+shape {"type": "ram", "dir": "left" or "right" (default)} hits any fighter touching it that way, 20%, as a train's front
+does. Lava, water and rams need the native module.
 An "orb" shape {"type": "orb"} (best a deco circle; one a stage) is Gravity Flip's switch: build the stage as two
 copies mirrored across the line through its centre. Hits charge it by strength; full, everyone is mirrored across
 that line and the match is drawn upside down, so they fall "up" onto the other copy; the next full charge turns it
@@ -193,9 +197,11 @@ LIGHTS = dict(day=[255, 255, 255], morning=[255, 236, 200], dusk=[255, 170, 125]
               cave=[150, 138, 120], ice=[185, 220, 255], toxic=[160, 240, 135], inferno=[255, 120, 90])
 FLAG_LEDGES, FLAG_MIRROR = 1, 2
 BEHAVIOURS = ["none", "move", "spin", "crumble", "bounce", "conveyor", "breakable", "swing", "pendulum", "seesaw", "bridge",
-              "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater", "bumper", "orb"]
+              "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater", "bumper", "orb",
+              "lava", "water", "ram"]
 # Behaviours only the native module runs (a .sbstage using one needs it).
-NATIVE_ONLY = {"pendulum", "seesaw", "bridge", "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater", "bumper", "orb"}
+NATIVE_ONLY = {"pendulum", "seesaw", "bridge", "cannon", "loop", "topple", "portal", "vine", "log", "sand", "crater", "bumper", "orb",
+               "lava", "water", "ram"}
 MAX_PORTAL_PAIR = 7        # gr_stagebuilder.h SB_PORTAL_MAX_PAIRS - 1
 MAX_TOPPLE_DAMAGE = 999.0  # gr_stagebuilder.h SB_TOPPLE_MAX_DAMAGE
 MAX_LOOP = 1000.0
@@ -327,7 +333,13 @@ def _behaviour(v, what, centre=(0.0, 0.0)):
         if v.get("clockwise"):
             raise DocError(f"{what}: a crater takes switch, not clockwise")
         flags = BHF_CW if v.get("switch") else 0
-    elif ty in (15, 16, 20):
+    elif ty == 23:
+        if v.get("dir", "right") not in ("left", "right"):
+            raise DocError(f"{what}: dir 'left' or 'right'")
+        if v.get("clockwise"):
+            raise DocError(f"{what}: a ram takes dir, not clockwise")
+        flags = BHF_CW if v.get("dir") == "left" else 0
+    elif ty in (15, 16, 20, 21, 22):
         if v.get("clockwise"):
             raise DocError(f"{what}: a {BEHAVIOURS[ty]} takes no clockwise")
         flags = 0
@@ -401,8 +413,8 @@ def normalize(doc, max_shapes=MAX_SHAPES, max_props=MAX_PROPS, max_items=MAX_ITE
     b, c = out["blast"], out["camera"]
     if not (b[0] <= c[0] and c[1] <= b[1] and c[2] <= b[2] and b[3] <= c[3]):
         raise DocError("camera bounds must lie inside the blast zone")
-    if len(d["spawns"]) != 4:
-        raise DocError("spawns: exactly 4 [x, y] points")
+    if not 4 <= len(d["spawns"]) <= 6:
+        raise DocError("spawns: 4 to 6 [x, y] points")
     out["spawns"] = [_xy(p, f"spawns[{i}]") for i, p in enumerate(d["spawns"])]
     out["respawn"] = _xy(d["respawn"], "respawn")
     if len(d["items"]) > max_items:
@@ -517,7 +529,7 @@ def pack(doc):
     b[0x20:0x23] = bytes(d["light"])
     struct.pack_into(">4f", b, 0x24, *d["blast"])
     struct.pack_into(">4f", b, 0x34, *d["camera"])
-    for i, (x, y) in enumerate(d["spawns"]):
+    for i, (x, y) in enumerate(d["spawns"][:4]):  # the console form holds four
         struct.pack_into(">2f", b, 0x44 + 8 * i, x, y)
     struct.pack_into(">2f", b, 0x64, *d["respawn"])
     for i, (x, y) in enumerate(d["items"]):
@@ -623,6 +635,8 @@ def unpack(b):
                 bh["switch"] = True
             elif ty == 19 and fl & BHF_CW:
                 bh["up"] = True
+            if BEHAVIOURS[ty] == "ram" and fl & BHF_CW:
+                bh["dir"] = "left"
             elif ty == 14:
                 bh["pair"] = int(round(ba))
                 if fl & BHF_CW:

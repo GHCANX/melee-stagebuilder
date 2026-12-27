@@ -166,6 +166,9 @@ typedef struct SbEdDoc {
     SbEdShape  shapes[SB_ED_MAX_SHAPES];
     SbEdProp   props[SB_ED_MAX_PROPS];
     SbEdObject objects[SB_ED_MAX_OBJECTS];
+    float      spawns56[2][2];   /* appended: where players 5 and 6 start (used when spawn_count is 6), */
+    uint8_t    spawn_count;      /* 4, 5 or 6. Points go left, right: 1, 3 and 5 on one side, 2, 4 and 6 on the other */
+    uint8_t    pad2[3];
 } SbEdDoc;
 
 typedef struct SbEditorInput {
@@ -322,6 +325,11 @@ SB_API bool sb_editor_undo(SbEditor* ed);
 SB_API bool sb_editor_redo(SbEditor* ed);
 SB_API bool sb_editor_mirror_selected(SbEditor* ed, uint8_t port);
 SB_API bool sb_poly_crosses(const float pts[][2], uint8_t n);
+
+/* Where the stage starts player place (0..5); fewer points than players: those already there, moved in towards each other. */
+void sb_editor_spawn(const SbEdDoc* d, uint32_t place, float out[2]);
+/* The start points, respawn, camera limits and blast zone a new stage has. */
+void sb_editor_default_points(SbEdDoc* d);
 
 SB_API int  sb_editor_save_json(const SbEditor* ed, const char* path);
 /* Reads the launched stage (SB_BASE_STAGE) into ed->baked: returns how many shapes, or -1. Call after

@@ -428,6 +428,7 @@ fixed limits. Added:
 | `backgrounds` | 1 to 3 of `sky`, `space`, `sunset`, `night`, `host` (Battlefield's own); replaces `background` |
 | `item_rates` | `{item name: frequency}` for `grGroundParam` (names: `stagedoc.ITEMS`) |
 | `camera_distance` | `[min, max]` camera zoom distance |
+| `spawns` | 4 to 6 start points, a left one then its right one, the nearest pair first. The game takes the blast lines, camera, start, respawn and item points from the file; the console baker uses the first four |
 | `items` | up to 20 item spawn points |
 
 Behaviours `move` (`dx`, `dy`, `period`), `spin` (`period`, `clockwise`, `pivot`) and `swing` (`angle`, `length`, `period`)
@@ -490,28 +491,27 @@ A `topple` shape (`{"type": "topple", "damage", "falls", "period"}`) is one of T
 The counts are whole numbers, so `set_counter` takes a value with flags (`SB_COUNTER_WHOLE`, `SB_COUNTER_WHITE`,
 `SB_COUNTER_AMBER`); a worn crumble's tenths are unchanged. `examples/topple_towers.json` is Topple Towers: two brick
 cliffs with a pit between them, a stone pillar on each inner edge that falls toward the middle, the two halves meeting
-as a bridge flush with the cliff tops, and a soft platform over each cliff. One difference from the old stage: lying
-down, the pillar is a solid box, so fighters below can't jump up through it (the old fallen half was a floor only).
+as a bridge flush with the cliff tops, and a soft platform over each cliff. Standing, a pillar is solid from every side;
+lying down it is solid from above only (the live pool), so fighters below can jump up through it.
 
 ### Portal
 
 A `portal` shape (`{"type": "portal", "pair", "mirror", "exit"}`) is one of Portal Gap's portals (melee-physics-stages
-`tools/physics_stages/portal_gap.c`, `PortalGap.cs`), run by `gr_stagebuilder.c` (`step_portals`). Its mouth is the
-line through its centre along its width, turned by its rotation, and its front is its own +y side. Each frame every
-fighter's feet are traced from where they were last frame: one that crosses a mouth from the front to the back,
-within its width, is sent to the other portal with the same `pair` (0..7). It comes out behind that portal's mouth,
-as far along it and 4 units further past it, and its own speed and knockback are turned the same way: along the
-mouth stays along the mouth (flipped when the exit has `mirror`), into the mouth comes out of the back of the other.
-A helpless fighter (after an up-B) is put in Fall with its speeds kept exactly, so it can act again. Then it waits
-30 frames before any portal takes it again; both portals pulse wider for 12 frames and a sound plays. A portal with
-`exit` sends nobody, and fighters on a ledge, grabbing, grabbed or reviving are left alone. A pair more than 1000
-units apart either way sends nobody (the host moves a fighter at most that far).
+`tools/physics_stages/portal_gap.c`, `PortalGap.cs`), run by `gr_stagebuilder.c` (`step_portals`). Its whole face
+works: the ellipse inscribed in the shape, turned by its rotation. A fighter whose body touches it anywhere, from any
+side (the frame's flight is traced, so a fast one can't skip it), is sent to the other portal with the same `pair`
+(0..7) and comes out of that face where it went into this one. Its own speed and knockback turn by the angle between
+the two portals, flipped along the width when the exit has `mirror`, and it gets its double jump back. A helpless
+fighter (after an up-B) is put in Fall, so it can act again. No portal takes it again until it has come clear of all
+of them and 12 frames have passed, so it never bounces between the two; both portals pulse wider for 12 frames and a
+sound plays. A portal with `exit` sends nobody, and fighters on a ledge, grabbing, grabbed or reviving are left alone.
+A pair more than 1000 units apart either way sends nobody (the host moves a fighter at most that far).
 
 The host does the move through `command_fighter`: a teleport, the new `SB_FC_TURN` (its own speed and knockback times
 a 2×2 matrix) and `SB_FC_REFRESH` (FallSpecial to Fall). A round or polygon portal turns slowly in the live pool;
-its mouth stays as drawn. `examples/portal_gap.json` is Portal Gap: a metal deck with a soft platform over each half,
-an orange portal in the left pit whose exit hangs over the middle, so a fighter who falls in drops back onto the stage
-with the same speed, and a blue portal off each side, mirrored, so a fighter launched out of one side comes out of
+its face stays as drawn. `examples/portal_gap.json` is Portal Gap: a metal deck with a soft platform over each half,
+an orange portal in the left pit paired with one over the middle, so a fighter who falls in drops back onto the stage
+with the same speed (and one who flies into the top one comes out of the pit), and a blue portal off each side, mirrored, so a fighter launched out of one side comes out of
 the other still flying outward and can be KO'd off the far side. The portals are octagons, not circles: a round fill
 costs 28 triangle slots, an octagon 12.
 
@@ -520,18 +520,19 @@ costs 28 triangle slots, an octagon 12.
 A `vine` shape (`{"type": "vine"}`) is one of Vine Swing's vines (melee-physics-stages
 `tools/physics_stages/vine_swing.c`, `VineSwing.cs`), run by `gr_stagebuilder.c` (`step_vines`) and drawn by the
 live pool, which swings it about the middle of its top edge (`sb_vine_pivot`). It is as long as the shape is tall,
-starts at the angle it is drawn at (within 75°), and swings as a pendulum under 0.12 units/frame² of gravity:
+starts at the angle it is drawn at (within 75°), and swings as a pendulum under 0.07 units/frame² of gravity:
 
 - **grab**: an airborne fighter holding L or R while jumping or falling, or air dodging, whose hand (the top of its
   ECB, from the snapshot's `mid_y`) comes within 9 units of the vine (no closer than 16 to the pivot) grabs it there.
-  It is put in Fall with one jump used, and the vine takes on its speed (averaged with anyone already on it).
-- **riding**: every frame the rider is moved so its hand is on its grip, with the swing's speed and no knockback, and
-  its stick pumps the swing (0.035 a frame at full tilt). The swing is damped (0.997 ridden, 0.985 empty), limited
-  to 4.2 units a frame at the grip and to 75° either way. Shielding again keeps it on.
-- **letting go**: a jump (the double jump, or a character's own jump with X, Y or stick up) adds 0.8 of the swing's
-  speed plus 0.6 up and gives the double jump back; stick down (not a down-air) drops with the swing; a hit, a grab
-  or anything but falling or an aerial lets go. It can't grab again for 20 frames.
-- **attacks** that touch a vine (other than the one held) push it the way the attacker faces, by strength × 0.0016,
+  It is put in Fall with one jump used, and the vine takes on 0.7 of its speed (averaged with anyone already on it).
+- **riding**: every frame the rider is put with the middle of its body on the vine where it caught it, on the vine as it
+  is drawn that frame, with the swing's speed and no knockback, and its model is turned to the vine's angle
+  (`SB_FC_LEAN`). Its stick pumps the swing (0.016 a frame at full tilt). The swing is damped (0.997 ridden, 0.985
+  empty), limited to 2 units a frame at the grip and to 75° either way. Shielding again keeps it on.
+- **letting go**: a jump (the double jump, or a character's own jump with X, Y or stick up) adds 0.6 of the swing's
+  speed plus 0.4 up and gives the double jump back; stick down (not a down-air) drops with 0.6 of the swing; a hit, a
+  grab or anything but falling or an aerial lets go. It can't grab again for 20 frames.
+- **attacks** that touch a vine (other than the one held) push it the way the attacker faces, by strength × 0.001,
   with the hitbox's sound and no hitlag.
 
 The snapshot carries the fighter's motion id and held buttons for this (`motion`, `held`), and the host's
@@ -550,7 +551,8 @@ the weight of whoever stands on it (about 3 units for a 100-weight fighter), a l
 speed, and it bobs on a 2-unit swell every 4 seconds, from 9 units below where it is drawn to 4 above. A hit that
 touches it changes the spin by its torque about the centre (strength as the pendulum counts it) and pushes it up or
 down, with the hit sound and no hitlag. `examples/log_roll.json` is Log Roll: a 112-wide wooden drum half-sunk in water,
-with a soft platform on each side. Not ported: Great Bay's splash where fighters cross the water line.
+with a soft platform on each side, in a `water` shape (below). Not ported: Great Bay's splash where fighters cross the
+water line.
 
 ### Sand
 
@@ -560,8 +562,9 @@ live pool. All segments with the same `pit` (0 or 1, so two pits per stage) make
 right and the points where neighbouring segments meet become nodes (at most 16 segments a pit), with the two outer
 nodes pinned level. A fighter standing on the sand presses the two nodes under it down by weight × 0.0056 a frame (at
 most 0.7), to 16 units deep; nodes nobody stands on rise back at full depth over 8 seconds, and every node is pulled
-8% a frame toward its neighbours, so the sand sinks into a bowl. Each segment is moved, turned and stretched to follow
-its two nodes, as a rope bridge plank does.
+8% a frame toward its neighbours, so the sand sinks into a bowl. The live pool draws the pit as one unbroken surface
+through the nodes, solid from above along all of it and filled down to a bottom that doesn't move (`put_field`), so
+nobody falls between two segments.
 
 On the sand a fighter keeps 86% of its ground speed a frame, down to 70% at full depth, and a jump off it loses up to
 45% of its height. After 75 frames on the sand (counting down twice as fast off it) a fighter standing, walking,
@@ -576,32 +579,44 @@ over each side.
 
 `crater` shapes (`{"type": "crater"}`) are Crater Field's ground (melee-physics-stages
 `tools/physics_stages/crater_field.c`, `CraterField.cs`), run by `gr_stagebuilder.c` (`step_crater`) and drawn by the
-live pool. Every crater shape is a segment of the stage's one field (at most 48), sorted left to right; the points
-where neighbouring segments meet are nodes, and each can be dug as deep as the shallower segment beside it is tall.
+live pool. The stage's crater shapes together are one field, sorted left to right and cut into thin segments (at least 2
+wide, at most 56 over the field), however few and wide the shapes are; the points where segments meet are nodes. Only the
+surface moves: the bottom stays where it was drawn, and 4 units of ground are always left. It is drawn as the quicksand
+is, as one unbroken surface.
 
+- **Steps.** Jumping off the ground dents it 1.6 deep, and an ordinary landing 1 deep, 10 either way.
 - **Digging.** A downward attack (angle 181 to 359, not the Sakurai angle) whose hitbox reaches within 2 units of the
   ground, with strength (damage + base knockback × 0.10 + growth × 0.05) of 8 or more, digs a bowl half its strength
   deep (at most 24) and 14 + 0.6 × depth wide either way, with its hit sound; that fighter's attacks dig again after 20
   frames. A fighter falling onto the ground (its own and its knockback's speed, so meteors count) digs by weight ×
   speed² over 540, × 0.016. The ground sinks toward what was dug at 2 units a frame and never rises by itself; a slope
   limit (a step at most 1.5 × the node spacing) lowers the higher side, so craters widen as they deepen. Ground dug
-  deeper than 1.5 turns from grass to earth (a tint), and a segment dug as deep as it is tall is a hole: hidden, with
-  no collision.
+  deeper than 1.5 turns from grass to earth (a tint).
 - **Buried items.** Six items (Mr. Saturn, crate, barrel, capsule, Goomba, ReDead or Octorok) are buried at random
   spots across the field, 8 to 51 deep. Once the ground over one is dug down to it, it pops out 4 units above the
-  ground, rising at 2.2 (the game's item-drop spawner, so enemies work); one under a hole is lost. The spots come from
+  ground, rising at 2.2 (the game's item-drop spawner, so enemies work). The spots come from
   the stage's own random generator, saved in the stage state and seeded by the field's layout, so every client and
   replay agrees.
 - **The switch.** The crater shape with `"switch": true` is the switch, not a segment. Any attack that touches it
-  (hitlag by its damage) refills the field: the ground rises back at 0.6 units a frame, holes close, and fighters up
+  (hitlag by its damage) refills the field: the ground rises back at 0.6 units a frame, and fighters up
   to 40 units under the rising ground are lifted onto it. The switch is red when ready, grey and pressed down while
   the field refills, and amber as it rises back over 150 frames; then a new set of items is buried away from the old
   spots.
 
-`examples/crater_field.json` is Crater Field: forty 8-wide grass segments 126 deep between the side blast zones, with
-a metal platform over the middle carrying the switch. Each segment follows its two nodes by moving, turning and
-stretching (the old stage sheared it, so its sides stayed upright). Not ported: the outer walls that followed the end
-nodes (the end segments' own sides stand in for them) and Hyrule Temple's dynamics wind.
+`examples/crater_field.json` is Crater Field: one grass field 320 wide and 48 deep on a stone bed, between the side blast
+zones, with a metal platform over the middle carrying the switch. Put the field last in `shapes`: it takes the box slots
+the others leave. Not ported: the outer walls that followed the end nodes and Hyrule Temple's dynamics wind.
+
+### Lava, water and rams
+
+A `lava` shape (`{"type": "lava"}`, best a deco box) burns any fighter whose hurtbox touches it, through the same stage
+hazard callback as the pendulum (`sb_hazard_contact`): 10%, straight up, growth 50, base knockback 90, fire. A `ram`
+(`{"type": "ram", "dir": "left"` or `"right"}`) hits the same way, 20% at 40°, growth 80, base 60, away to its side: the
+front of a train. Each hits the same fighter again 30 frames later. The numbers are ours, not read from Brinstar's file.
+
+A `water` shape (`{"type": "water"}`) is only drawn. The live pool draws water and lava alike (`put_liquid`): a surface of
+strips riding slow waves and drifting, over a body behind it; water is see-through, so what stands in it shows. They take
+up to 32 box slots each. A `conveyor`'s texture runs the way it carries, at its speed.
 
 ### Bumper
 
@@ -612,12 +627,7 @@ for a slab. A fighter whose hurtbox touches it is hit as a stage hazard (`sb_pen
 callback the pendulum uses): 10% with growth 110 and set knockback 155, launched from the capsule's core through the
 contact point; with `"up": true` (the plunger pad) 6%, growth 100 and set knockback 185, straight up whichever way the
 fighter faces. A raised shield is left alone. It hits the same fighter again 20 frames later, and flashes white for 8
-frames after a hit (`set_tint`). `examples/smash_pinball.json` is Smash Pinball: a
-cabinet with a domed glass top, three octagonal bumpers, a plunger chute on the right where everyone starts with the
-pad at its bottom, two drop-through side platforms, return ramps either side of the centre drain, and two flippers
-that rise and sink over the drain (`move`). Differences: the flippers move on a fixed 8-second cycle instead of
-Fountain of Dreams' own platform timing, the hits use the normal element instead of the old fire sparks, and the
-stage spawns no Flipper items (the editor does not load `objects` yet).
+frames after a hit (`set_tint`).
 
 ### Orb
 
